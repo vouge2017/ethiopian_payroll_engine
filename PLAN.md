@@ -10,8 +10,9 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 ### Issue #103: request hook no longer creates draft payroll runs (2026-11-28)
 
 - State: implemented, locally tested on SQLite. Branch
-  `fix/103-no-auto-draft-in-request-hook`, based on `origin/main` @ `1e50416`.
-  Draft PR only; not merged, not deployed, no live database touched.
+  `fix/103-no-auto-draft-in-request-hook`, based on `origin/main` @ `1e50416`;
+  implementation commit `c233e50`. Draft PR only; not merged, not deployed, no
+  live database touched.
 - Root cause: the `proactive_checks` `before_request` hook in
   `payroll_engine/__init__.py` called `prepare_monthly_draft` on any
   authenticated request once the real day of month was 28 or later. That
@@ -1655,7 +1656,8 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   from `payroll_engine/__init__.py`; compliance nudges unchanged. Added
   `tests/test_no_auto_draft_in_request.py` with two date-pinned regression
   tests (both fail before the fix). Branch
-  `fix/103-no-auto-draft-in-request-hook`, based on `origin/main` @ `1e50416`.
+  `fix/103-no-auto-draft-in-request-hook`, based on `origin/main` @ `1e50416`;
+  implementation commit `c233e50`.
   BEFORE focused 1 failed / 19 passed; BEFORE full 2030 passed, 1 failed, 7
   errors (all 120s runner timeouts; standalone 229 passed), 275 skipped.
   AFTER focused + new 22 passed; AFTER full 2200 passed, 0 failed, 2 errors

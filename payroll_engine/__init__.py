@@ -405,7 +405,6 @@ def create_app():
         flask_session['_last_active'] = now
 
     # Daily retention purge — runs once per day (DB-backed, survives restart)
-    _last_draft_check = [None]  # monthly draft preparation
     _last_nudge_check = [None]  # compliance nudges
 
     @app.before_request
@@ -442,7 +441,7 @@ def create_app():
 
     @app.before_request
     def proactive_checks():
-        """Run proactive checks: monthly draft prep + compliance nudges.
+        """Run proactive checks: compliance nudges.
 
         Uses the same once-per-day pattern as daily_retention_purge.
         Only runs for authenticated users with a company.
@@ -459,16 +458,6 @@ def create_app():
 
         today = date.today()
         today_str = today.isoformat()
-
-        # Monthly draft preparation (on 28th+ of each month)
-        if today.day >= 28 and _last_draft_check[0] != today_str:
-            _last_draft_check[0] = today_str
-            try:
-                from .services.proactive import prepare_monthly_draft
-
-                prepare_monthly_draft(company_id)
-            except Exception:
-                logger.exception('Monthly draft preparation failed')
 
         # Compliance nudges (once per day)
         if _last_nudge_check[0] != today_str:

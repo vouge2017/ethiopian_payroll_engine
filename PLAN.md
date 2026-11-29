@@ -7,6 +7,39 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Issue #103: request hook no longer creates draft payroll runs (2026-11-28)
+
+- State: implemented, locally tested on SQLite. Branch
+  `fix/103-no-auto-draft-in-request-hook`, based on `origin/main` @ `1e50416`;
+  implementation commit `c233e50`. Draft PR only; not merged, not deployed, no
+  live database touched.
+- Root cause: the `proactive_checks` `before_request` hook in
+  `payroll_engine/__init__.py` called `prepare_monthly_draft` on any
+  authenticated request once the real day of month was 28 or later. That
+  created a `PayrollRun` with `status='draft'` and `run_date=date.today()`.
+  `create_review` in `payroll_engine/services/worksheet_review.py` matches an
+  existing run by `run_date` in the period and returned that draft instead of
+  creating the worksheet review, which broke the fixed-November synthetic
+  month test from 2026-11-28 onward.
+- Change: removed the monthly draft block and the now-unused
+  `_last_draft_check` from the hook. Compliance nudges are unchanged.
+  `payroll_engine/services/proactive.py` and `tests/test_proactive.py` were not
+  edited. No payroll calculation, rate, threshold or money path changed.
+- New `tests/test_no_auto_draft_in_request.py` (2 tests, both fail before the
+  change): with `payroll_engine.date` patched to 2026-11-28, a logged-in GET on
+  `/payroll/spreadsheet` leaves zero `PayrollRun` rows, and
+  `complete_month()` from `tests/helpers_synthetic_month.py` completes.
+- Tests: BEFORE focused `test_synthetic_month_acceptance.py` +
+  `test_proactive.py`: **1 failed, 19 passed**. BEFORE full
+  `run_tests.py --continue`: **2030 passed, 1 failed, 7 errors, 275 skipped**
+  (4073.1s); all 7 errors are the runner's 120s per-file timeouts and the same
+  7 files pass standalone (**229 passed, 0 failed**). AFTER focused + new:
+  **22 passed**. AFTER full: **2200 passed, 0 failed, 2 errors, 275 skipped**
+  (3355.1s); both errors are the same 120s timeouts and the 2 files pass
+  standalone (**62 passed, 0 failed**). ruff check/format and
+  `git diff --check` clean.
+- Next: push the branch, open the PR, then Instinct review. No merge.
+
 ### Plan truth-up: merged PRs and open issues (2026-11-27, documentation only)
 
 - PR #95 (issue #85 annual leave accrual) merged 2026-11-23; issue #85
@@ -1617,6 +1650,20 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 ---
 
 ## 5. Log
+
+- 2026-11-28 — AI session (OpenCode) — Issue #103: removed the request-hook
+  monthly draft preparation (`prepare_monthly_draft` and `_last_draft_check`)
+  from `payroll_engine/__init__.py`; compliance nudges unchanged. Added
+  `tests/test_no_auto_draft_in_request.py` with two date-pinned regression
+  tests (both fail before the fix). Branch
+  `fix/103-no-auto-draft-in-request-hook`, based on `origin/main` @ `1e50416`;
+  implementation commit `c233e50`.
+  BEFORE focused 1 failed / 19 passed; BEFORE full 2030 passed, 1 failed, 7
+  errors (all 120s runner timeouts; standalone 229 passed), 275 skipped.
+  AFTER focused + new 22 passed; AFTER full 2200 passed, 0 failed, 2 errors
+  (both 120s runner timeouts; standalone 62 passed), 275 skipped. SQLite only;
+  no live database or production access. Draft PR; no merge, awaiting
+  Instinct review.
 
 - 2026-11-28 — AI session (OpenCode) — PLAN.md correction, documentation
   only, no code changes: issue #97 is closed (code merged via PR #100 on

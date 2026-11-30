@@ -22,8 +22,9 @@ def test_login_loads_tokens_after_legacy_css(app):
     html = app.test_client().get('/auth/login', follow_redirects=True).get_data(as_text=True)
     tok = re.search(r'<link[^>]+tokens-2026\.css\?v=[^>]*>', html)
     assert tok, 'login must link tokens-2026.css with a ?v= cache-bust'
-    assert html.index('design-system.css') < html.index('tokens-2026.css'), \
+    assert html.index('design-system.css') < html.index('tokens-2026.css'), (
         'tokens must load after design-system.css so they win'
+    )
     assert '<meta name="theme-color" content="#11282B">' in html
 
 
@@ -31,7 +32,7 @@ def test_login_loads_tokens_after_legacy_css(app):
 def test_every_layout_links_tokens(tpl):
     path = os.path.join(os.path.dirname(__file__), '..', 'payroll_engine', 'templates', tpl)
     src = open(path, encoding='utf-8').read()
-    assert "css/tokens-2026.css" in src
+    assert 'css/tokens-2026.css' in src
     assert src.index('product-polish.css') < src.index('tokens-2026.css')
 
 

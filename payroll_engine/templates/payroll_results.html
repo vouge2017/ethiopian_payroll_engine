@@ -169,21 +169,31 @@
                             <th>{{ _('gross') }} (ETB)</th>
                             <th>Tax (ETB)</th>
                             <th>Pension (ETB)</th>
+                            <th>Other deductions (ETB)</th>
                             <th>{{ _('net') }} (ETB)</th>
                             <th>{{ _('download') }}</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {% for p in run.payslips %}
-                        {% if p.payslip_type == 'regular' %}
+                        {% for view in deduction_views %}
+                        {% set p = view.payslip %}
                         <tr class="payslip-row" data-payslip-id="{{ p.id }}" style="cursor:pointer" onclick="toggleCalcFlow({{ p.id }})">
                             <td data-label="#">{{ loop.index }}</td>
                             <td data-label="Name">{{ p.employee.name }} <small class="text-muted">({{ p.employee.employee_id }})</small></td>
                             <td data-label="Department">{{ p.employee.department or '-' }}</td>
-                            <td data-label="Gross">{{ '%.2f'|format(p.gross_salary) }}</td>
-                            <td data-label="Tax">{{ '%.2f'|format(p.tax) }}</td>
-                            <td data-label="Pension">{{ '%.2f'|format(p.employee_pension) }}</td>
-                            <td data-label="Net Pay"><strong>{{ '%.2f'|format(p.net_pay) }}</strong></td>
+                            <td data-label="Gross">{{ '%.2f'|format(view.gross) }}</td>
+                            <td data-label="Tax">{{ '%.2f'|format(view.tax) }}</td>
+                            <td data-label="Pension">{{ '%.2f'|format(view.pension) }}</td>
+                            <td data-label="Other deductions">{{ '%.2f'|format(view.other_deductions) }}</td>
+                            <td data-label="Net Pay">
+                                <strong>{{ '%.2f'|format(view.net) }}</strong>
+                                {% if view.difference is not none %}
+                                <div class="small text-danger" data-reconciliation-warning>
+                                    Does not add up: difference {{ '%.2f'|format(view.difference) }}
+                                    {%- if view.malformed %} (some stored deduction details could not be read){% endif %}
+                                </div>
+                                {% endif %}
+                            </td>
                             <td data-label="Download">
                                 {% if run.status in ('completed', 'locked') %}
                                 <a href="{{ url_for('payroll.download_payslip', payslip_id=p.id) }}" class="btn btn-sm btn-outline-primary btn-approve-lg" onclick="event.stopPropagation()">
@@ -193,7 +203,7 @@
                             </td>
                         </tr>
                         <tr class="calc-flow-row" id="calc-flow-{{ p.id }}" style="display:none">
-                            <td colspan="8" class="p-0">
+                            <td colspan="9" class="p-0">
                                 <div class="p-3 bg-light">
                                     <div class="d-flex justify-content-between align-items-center mb-2">
                                         <strong><i class="bi bi-calculator me-1"></i>{{ p.employee.name }} — Calculation Flow</strong>
@@ -226,12 +236,48 @@
                                         (Income Tax Proclamation No. 979/2016).
                                     </div>
                                     {% endif %}
+                                    <div class="mt-3 small" data-deduction-breakdown>
+                                        <div class="fw-semibold mb-1">Deductions from net pay (as stored)</div>
+                                        {% if view.lines %}
+                                        <ul class="list-unstyled mb-2">
+                                            {% for line in view.lines %}
+                                            <li>{{ line.label }}: −ETB {{ '%.2f'|format(line.amount) }}</li>
+                                            {% endfor %}
+                                        </ul>
+                                        {% else %}
+                                        <div class="text-muted mb-2">No deductions stored for this payslip.</div>
+                                        {% endif %}
+                                        <div class="border-top pt-2" data-reconciliation-line>
+                                            Gross {{ '%.2f'|format(view.gross) }} - Tax {{ '%.2f'|format(view.tax) }}
+                                            - Employee pension {{ '%.2f'|format(view.pension) }}
+                                            - Other deductions {{ '%.2f'|format(view.other_deductions) }}
+                                            = Net {{ '%.2f'|format(view.net) }}
+                                        </div>
+                                        {% if view.difference is not none %}
+                                        <div class="text-danger" data-reconciliation-warning>
+                                            Does not add up: difference {{ '%.2f'|format(view.difference) }}
+                                            {%- if view.malformed %} (some stored deduction details could not be read){% endif %}
+                                        </div>
+                                        {% elif view.malformed %}
+                                        <div class="text-danger">Some stored deduction details could not be read.</div>
+                                        {% endif %}
+                                    </div>
                                 </div>
                             </td>
                         </tr>
-                        {% endif %}
                         {% endfor %}
                     </tbody>
+                    <tfoot class="table-light">
+                        <tr data-totals-row>
+                            <td colspan="3" class="fw-semibold">Totals</td>
+                            <td data-label="Gross" data-total="gross" class="fw-semibold">{{ '%.2f'|format(deduction_totals.gross) }}</td>
+                            <td data-label="Tax" data-total="tax" class="fw-semibold">{{ '%.2f'|format(deduction_totals.tax) }}</td>
+                            <td data-label="Pension" data-total="pension" class="fw-semibold">{{ '%.2f'|format(deduction_totals.pension) }}</td>
+                            <td data-label="Other deductions" data-total="other_deductions" class="fw-semibold">{{ '%.2f'|format(deduction_totals.other_deductions) }}</td>
+                            <td data-label="Net Pay" data-total="net" class="fw-semibold">{{ '%.2f'|format(deduction_totals.net) }}</td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
                 </table>
             </div>
             {% else %}

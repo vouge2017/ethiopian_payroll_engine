@@ -6,7 +6,7 @@ import os
 import uuid
 import zipfile
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from flask import (
     Blueprint,
@@ -2624,6 +2624,84 @@ def batch_payslips():
     )
 
 
+_DISPLAY_CENT = Decimal('0.01')
+
+
+def _display_money(value):
+    """A stored money value as cents, or None when it cannot be read."""
+    if value is None or value == '':
+        return Decimal('0.00')
+    try:
+        return Decimal(str(value)).quantize(_DISPLAY_CENT, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+
+
+def _payslip_deduction_view(payslip):
+    """Display-only breakdown of the deductions saved on one payslip.
+
+    Reads the stored leave reductions and ``deduction_details``; it never
+    recalculates anything from earnings, tax or pension. Unreadable stored
+    entries are flagged rather than silently dropped, so the screen can show
+    a gap instead of plugging it.
+    """
+    lines = []
+    malformed = False
+    other = Decimal('0.00')
+
+    for label, field in (
+        ('Unpaid leave', 'unpaid_leave_reduction'),
+        ('Sick leave', 'sick_leave_reduction'),
+    ):
+        amount = _display_money(getattr(payslip, field, None))
+        if amount is None:
+            malformed = True
+            amount = Decimal('0.00')
+        other += amount
+        if amount > 0:
+            lines.append({'label': label, 'amount': amount})
+
+    details = getattr(payslip, 'deduction_details', None)
+    if details:
+        if not isinstance(details, list):
+            malformed = True
+        else:
+            for detail in details:
+                if not isinstance(detail, dict):
+                    malformed = True
+                    continue
+                amount = _display_money(detail.get('amount'))
+                if amount is None:
+                    malformed = True
+                    continue
+                other += amount
+                label = detail.get('label') or detail.get('type_label') or detail.get('type') or 'Deduction'
+                lines.append({'label': str(label), 'amount': amount})
+
+    figures = []
+    for value in (payslip.gross_salary, payslip.tax, payslip.employee_pension, payslip.net_pay):
+        money = _display_money(value)
+        if money is None:
+            malformed = True
+            money = Decimal('0.00')
+        figures.append(money)
+    gross, tax, pension, net = figures
+
+    other = other.quantize(_DISPLAY_CENT, rounding=ROUND_HALF_UP)
+    difference = (gross - tax - pension - other - net).quantize(_DISPLAY_CENT, rounding=ROUND_HALF_UP)
+    return {
+        'payslip': payslip,
+        'gross': gross,
+        'tax': tax,
+        'pension': pension,
+        'other_deductions': other,
+        'net': net,
+        'lines': lines,
+        'malformed': malformed,
+        'difference': abs(difference) if abs(difference) > _DISPLAY_CENT else None,
+    }
+
+
 @payroll_bp.route('/payroll/runs/<int:run_id>')
 @login_required
 @role_required('owner', 'accountant')
@@ -2644,11 +2722,25 @@ def payroll_run_detail(run_id):
 
     costs = [employer_cost(payslip) for payslip in run.payslips]
     total_employer_cost = round(sum(costs), 2) if costs and all(cost is not None for cost in costs) else None
+
+    # Display only: sum the same stored figures the table shows so its totals
+    # row always equals the rows above it. Employer pension stays out of this.
+    deduction_views = [
+        _payslip_deduction_view(payslip) for payslip in run.payslips if payslip.payslip_type == 'regular'
+    ]
+    deduction_totals = {
+        key: sum((view[key] for view in deduction_views), Decimal('0.00')).quantize(
+            _DISPLAY_CENT, rounding=ROUND_HALF_UP
+        )
+        for key in ('gross', 'tax', 'pension', 'other_deductions', 'net')
+    }
     return render_template(
         'payroll_results.html',
         run=run,
         unlock_history=unlock_history,
         total_employer_cost=total_employer_cost,
+        deduction_views=deduction_views,
+        deduction_totals=deduction_totals,
         year=date.today().year,
     )
 

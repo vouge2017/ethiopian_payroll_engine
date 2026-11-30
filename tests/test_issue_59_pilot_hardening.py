@@ -116,7 +116,7 @@ def test_newer_draft_does_not_change_any_deadline_period(app, signed_in_client, 
         )
 
     dashboard = _request_with_periods(signed_in_client, monkeypatch, '/', '2026-07-01')
-    assert 'ERCA: 2 days overdue' in dashboard
+    assert 'ERCA Tax Filing is 2 days overdue' in dashboard
     assert 'Overdue by 2 days' in dashboard
 
     companies = _request_with_periods(signed_in_client, monkeypatch, '/companies', '2026-07-01')
@@ -149,7 +149,7 @@ def test_explicit_completed_period_is_used_by_banner_and_both_cards(app, signed_
         f'/?run_id={selected_id}',
         '2026-06-01',
     )
-    assert 'ERCA: 1 days remaining' in dashboard
+    assert 'ERCA Tax Filing is due in 1 day' in dashboard
     assert 'Due in 1 days' in dashboard
 
     companies = _request_with_periods(
@@ -174,7 +174,7 @@ def test_no_completed_runs_uses_today_for_all_deadline_displays(app, signed_in_c
 
     today = date.today().isoformat()
     dashboard = _request_with_periods(signed_in_client, monkeypatch, '/', today, default_days=1)
-    assert 'ERCA: 1 days remaining' in dashboard
+    assert 'ERCA Tax Filing is due in 1 day' in dashboard
     assert 'Due in 1 days' in dashboard
     companies = _request_with_periods(signed_in_client, monkeypatch, '/companies', today, default_days=1)
     assert 'ERCA: 1d' in companies

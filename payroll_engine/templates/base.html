@@ -275,16 +275,29 @@
             {% endif %}
         {% endwith %}
 
-        <!-- Deadline Alerts -->
-        {% if deadline_alerts is defined and deadline_alerts %}
-        <div class="px-4 pt-4">
-            {% for alert in deadline_alerts %}
-            <div class="alert alert-{{ alert.severity }} alert-dismissible fade show py-2 mb-2 animate-fade-in" role="alert">
-                <i class="bi bi-exclamation-triangle me-2"></i><strong>Deadline:</strong> {{ alert.message }}
-                <button type="button" class="btn-close btn-close-sm" data-bs-dismiss="alert"></button>
+        <!-- Deadline command strip: one urgent item, never a stacked alert. -->
+        {% if deadline_strip %}
+        <section class="deadline-strip" role="status" aria-live="polite">
+            <div class="deadline-strip__text">
+                <div class="deadline-strip__headline">
+                    {% if deadline_strip.overdue %}
+                    {{ deadline_strip.label }} is {{ deadline_strip.days_left|abs }} {{ 'day' if deadline_strip.days_left|abs == 1 else 'days' }} overdue
+                    {% elif deadline_strip.days_left == 0 %}
+                    {{ deadline_strip.label }} is due today
+                    {% else %}
+                    {{ deadline_strip.label }} is due in {{ deadline_strip.days_left }} {{ 'day' if deadline_strip.days_left == 1 else 'days' }}
+                    {% endif %}
+                </div>
+                <div class="deadline-strip__subline">Due {{ deadline_strip.due_date }}{% if deadline_strip.more_count %} - {{ deadline_strip.more_count }} more {{ 'deadline' if deadline_strip.more_count == 1 else 'deadlines' }} {{ 'needs' if deadline_strip.more_count == 1 else 'need' }} attention{% endif %}</div>
             </div>
-            {% endfor %}
-        </div>
+            <div class="deadline-strip__actions">
+                <span class="deadline-strip__chip {% if deadline_strip.overdue %}is-overdue{% else %}is-due-soon{% endif %}">{{ 'OVERDUE' if deadline_strip.overdue else 'DUE SOON' }}</span>
+                <a class="deadline-strip__link" href="{{ url_for('main.index') }}">View deadlines <span aria-hidden="true">→</span></a>
+                {% if not deadline_strip.overdue %}
+                <button type="button" class="deadline-strip__dismiss" data-deadline-dismiss aria-label="Dismiss deadline strip">&times;</button>
+                {% endif %}
+            </div>
+        </section>
         {% endif %}
 
         <div class="workspace-date"><span>Today · Ethiopian / Gregorian</span><strong>{{ today_eth }}</strong></div>
@@ -307,6 +320,14 @@
 if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
+
+// Deadline strip: only the non-urgent strip renders a dismiss control.
+document.addEventListener('click', (event) => {
+    const dismiss = event.target.closest && event.target.closest('[data-deadline-dismiss]');
+    if (!dismiss) return;
+    const strip = dismiss.closest('.deadline-strip');
+    if (strip) strip.remove();
+});
 
 // Theme Toggle
 function toggleTheme() {

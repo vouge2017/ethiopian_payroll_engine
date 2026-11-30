@@ -983,16 +983,16 @@ def create_app():
         return {'workspace_company': company, 'workspace_role': role}
 
     @app.context_processor
-    def inject_deadline_alerts():
-        """Inject deadline notification banner data for authenticated users."""
+    def inject_deadline_strip():
+        """Inject the single most urgent deadline for the command strip."""
         from flask import session as flask_session
         from flask_login import current_user
 
         try:
             if not current_user.is_authenticated or not current_user.company_id:
-                return {'deadline_alerts': []}
+                return {'deadline_strip': None}
             company_id = flask_session.get('active_company_id', current_user.company_id)
-            from payroll_engine.compliance import get_upcoming_deadlines
+            from payroll_engine.compliance import get_company_deadlines, get_upcoming_deadlines
             from payroll_engine.models import Company
             from payroll_engine.payroll_periods import payroll_date_for_run, select_completed_payroll_run
 
@@ -1001,20 +1001,42 @@ def create_app():
             selected_run = select_completed_payroll_run(company_id, selected_run_id)
             payroll_date = payroll_date_for_run(selected_run)
             deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date)
-            alerts = []
-            for key in deadlines:
+            labels = get_company_deadlines(company)
+
+            # Keep the old three-day window, including overdue items. The
+            # enumeration order is a stable tie-break for equal days_left.
+            candidates = []
+            for index, key in enumerate(deadlines):
                 if not key.endswith('_days_left'):
                     continue
-                ftype = key.replace('_days_left', '')
                 days = deadlines[key]
-                if days <= 3:
-                    severity = 'danger' if days < 0 else 'warning'
-                    label = ftype.upper().replace('_', ' ')
-                    msg = f'{label}: {abs(days)} days overdue' if days < 0 else f'{label}: {days} days remaining'
-                    alerts.append({'message': msg, 'severity': severity})
-            return {'deadline_alerts': alerts}
+                if days > 3:
+                    continue
+                ftype = key[: -len('_days_left')]
+                candidates.append((days, index, ftype, deadlines.get(f'{ftype}_deadline')))
+
+            if not candidates:
+                return {'deadline_strip': None}
+
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            days, _, ftype, due = candidates[0]
+            if ftype == 'disbursement':
+                label = 'Salary disbursement'
+            else:
+                label = labels.get(ftype, {}).get('label') or ftype.replace('_', ' ').title()
+            due_date = date.fromisoformat(due).strftime('%d %b %Y') if due else ''
+            return {
+                'deadline_strip': {
+                    'label': label,
+                    'days_left': days,
+                    'overdue': days < 0,
+                    'due_date': due_date,
+                    'more_count': len(candidates) - 1,
+                }
+            }
         except Exception:
-            return {'deadline_alerts': []}
+            current_app.logger.exception('Could not build the deadline strip')
+            return {'deadline_strip': None}
 
     @app.context_processor
     def inject_sidebar_counts():

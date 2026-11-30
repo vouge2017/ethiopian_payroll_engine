@@ -26,6 +26,39 @@ html { scroll-padding-block: 80px 100px; }
 @media (max-width: 800px) {
   .workspace-date { justify-content: flex-start; padding: 8px 16px 0; }
 }
+
+/* Deadline command strip: one urgent deadline, flat pine surface, gold edge. */
+.deadline-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 24px;
+  border-left: 3px solid var(--brand-accent-gold);
+  background-color: var(--bg-sidebar);
+  color: var(--text-inverse);
+}
+.deadline-strip__text { min-width: 0; }
+.deadline-strip__headline { font-weight: 700; line-height: 1.4; }
+.deadline-strip__subline { opacity: .72; font-size: .8125rem; }
+.deadline-strip__actions { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
+.deadline-strip__chip { padding: 4px 10px; border-radius: 9999px; font-size: .75rem; font-weight: 700; letter-spacing: .04em; }
+.deadline-strip__chip.is-overdue { background-color: var(--color-danger-light); color: var(--color-danger-text); }
+.deadline-strip__chip.is-due-soon { background-color: var(--color-warning-light); color: var(--color-warning-text); }
+.deadline-strip__link { display: inline-flex; align-items: center; min-height: 40px; padding: 8px 14px; border-radius: var(--radius-md); background-color: var(--text-inverse); color: var(--bg-sidebar); font-weight: 600; text-decoration: none; }
+.deadline-strip__link:hover { background-color: var(--brand-primary-light); }
+.deadline-strip__dismiss { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; padding: 0; border: 0; border-radius: var(--radius-md); background-color: transparent; color: var(--text-inverse); font-size: 1.25rem; line-height: 1; }
+.deadline-strip__dismiss:hover { background-color: var(--bg-sidebar-hover); }
+.deadline-strip__link:focus-visible,
+.deadline-strip__dismiss:focus-visible { outline: 2px solid var(--brand-accent-gold); outline-offset: 2px; }
+@media (max-width: 767.98px) {
+  .deadline-strip { flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 16px; }
+  .deadline-strip__actions { flex-wrap: wrap; justify-content: space-between; }
+  .deadline-strip__link,
+  .deadline-strip__dismiss { min-height: 48px; }
+  .deadline-strip__dismiss { min-width: 48px; }
+}
+
 .sidebar .sidebar-footer { background: var(--bg-sidebar); }
 .skip-link { position: fixed; top: 8px; left: 8px; z-index: var(--z-modal); padding: 12px 16px; border-radius: var(--radius-md); color: var(--text-inverse); background: var(--brand-primary); transform: translateY(-200%); }
 .skip-link:focus { transform: translateY(0); }

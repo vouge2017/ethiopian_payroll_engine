@@ -8,12 +8,17 @@ in v0.
 Enforcement model (derived, stateless):
     stored status   | condition                          | effective
     ----------------+------------------------------------+-----------
+    suspended       | operator override                  | suspended
+    any other       | plan costs 0 ETB (Free)            | active
     trialing        | no trial_end OR now <= trial_end   | trialing
     trialing        | trial expired                      | past_due
     active          | paid_until >= today                | active
     active          | today-grace <= paid_until < today  | past_due
     active          | paid_until < today - grace         | suspended
-    suspended       | operator override                  | suspended
+
+A plan that costs nothing is never gated: trial expiry, an empty paid_until
+and a stale paid_until do not make it past_due or suspended. The operator's
+stored 'suspended' override is still checked first and still wins.
 
 The request gate (see enforce_billing_gate) turns these into:
     active/trialing -> full access
@@ -100,6 +105,12 @@ def effective_billing_status(company, today=None):
 
     if stored == 'suspended':
         return 'suspended'
+
+    # A plan that costs 0 ETB is never gated. This is the Free tier: it has
+    # no invoice to settle, so trial expiry or a stale paid_until must not
+    # turn it read-only. The operator's suspension above still wins.
+    if get_plan(company)['monthly_etb'] == 0:
+        return 'active'
 
     if stored == 'active':
         paid_until = _as_date(getattr(company, 'paid_until', None))

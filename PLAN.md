@@ -7,6 +7,21 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### UI redesign step 1: Stitch v3 design frozen + 2026 tokens (2026-11-30)
+
+- State: implemented, locally tested on SQLite. Branch `feat/ui-tokens-2026`,
+  based on `origin/main` @ `9aa4377`. Draft PR only; not merged, not deployed.
+- Owner instruction (2026-11-30): freeze the Stitch v3 design and start the
+  redesign. Design reference in `docs/design/stitch-v3/` (27 mockups with sample
+  numbers, design system, known mockup issues, build order).
+- `payroll_engine/static/css/tokens-2026.css` loads after the legacy CSS on
+  `base.html`, `auth/auth-base.html`, `auth/onboarding-base.html` and re-skins
+  every screen (teal #0B5F66, pine nav #11282B, slate ink, 12/8/4 radii, one
+  shadow, semantic chips). Light-only overrides; dark mode kept. Theme colour
+  in manifest/meta updated. No layout, route, model or payroll logic change.
+- Tests: `tests/test_design_tokens_2026.py` (5). Focused run with cache-bust and
+  auth-layout tests: 27 passed.
+
 ### Issue #103: request hook no longer creates draft payroll runs (2026-11-28)
 
 - State: implemented, locally tested on SQLite. Branch
@@ -1651,6 +1666,9 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
+- 2026-11-30 — Hark — UI redesign step 1: added `docs/design/stitch-v3/`
+  (frozen design) and `static/css/tokens-2026.css` linked on all three base
+  layouts; `tests/test_design_tokens_2026.py`. Branch `feat/ui-tokens-2026`.
 - 2026-11-28 — AI session (OpenCode) — Issue #103: removed the request-hook
   monthly draft preparation (`prepare_monthly_draft` and `_last_draft_check`)
   from `payroll_engine/__init__.py`; compliance nudges unchanged. Added

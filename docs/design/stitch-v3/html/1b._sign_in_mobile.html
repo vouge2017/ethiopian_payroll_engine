@@ -1,0 +1,186 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign In (Mobile) — EthioPayroll</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'nav': '#11282B',
+        'on-nav': '#FFFFFF',
+        'primary': '#0B5F66',
+        'primary-hover': '#08494F',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#CEE7EB',
+        'on-primary-container': '#071F22',
+        'surface': '#F7F8FA',
+        'on-surface': '#0F172A',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#0F172A',
+        'surface-subtle': '#E9F3F4',
+        'on-surface-muted': '#475569',
+        'outline': '#E2E8F0',
+        'outline-strong': '#CBD5E1',
+        'success': '#146C40',
+        'on-success': '#FFFFFF',
+        'success-container': '#C2FFD2',
+        'on-success-container': '#00210F',
+        'paid': '#146C40',
+        'on-paid': '#FFFFFF',
+        'paid-container': '#C2FFD2',
+        'on-paid-container': '#00210F',
+        'error': '#B42318',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFEDEA',
+        'on-error-container': '#410000',
+        'warning': '#7A4D00',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFEEDE',
+        'on-warning-container': '#2A1800',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E7F2FF',
+        'on-info-container': '#001D32',
+        'filed': '#6D28D9',
+        'on-filed': '#FFFFFF',
+        'filed-container': '#F7EDFF',
+        'on-filed-container': '#250059',
+        'draft-container': '#F1F5F9',
+        'on-draft-container': '#3F465C',
+        'accent-gold': '#C99A2E',
+        'on-accent-gold': '#261900',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+        'sidebar': '248px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'ethiopic': ['"Noto Sans Ethiopic"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', fontWeight: '600' }],
+        'body-md': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md-mobile': ['16px', { lineHeight: '24px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '500' }],
+        'ethiopic-md': ['15px', { lineHeight: '24px', fontWeight: '400' }],
+        'ethiopic-sm': ['13px', { lineHeight: '20px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'drawer-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+Ethiopic:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-[884px] flex flex-col justify-between p-md" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <!-- Top Brand & Language -->
+    <header class="flex items-center justify-between gap-sm">
+      <div class="flex items-center gap-sm">
+        <div class="w-9 h-9 rounded-md bg-primary flex items-center justify-center shrink-0">
+          <svg viewBox="0 0 20 20" class="w-5 h-5 text-accent-gold fill-current" aria-hidden="true"><rect x="3" y="3" width="3" height="14" rx="1"></rect><rect x="3" y="3" width="14" height="3" rx="1"></rect><rect x="3" y="8.5" width="11" height="3" rx="1"></rect><rect x="3" y="14" width="14" height="3" rx="1"></rect></svg>
+        </div>
+        <span data-design-text-token="title-md" class="font-title text-title-md text-on-surface">EthioPayroll</span>
+      </div>
+
+      <div role="group" aria-label="Interface language" class="inline-flex items-center rounded-md border border-outline bg-surface-card p-xs gap-xs">
+        <button type="button" class="px-sm py-xs rounded-sm bg-primary-container text-on-primary-container font-label text-label-md">EN</button>
+        <button type="button" class="px-sm py-xs rounded-sm text-on-surface-muted font-ethiopic text-ethiopic-sm">አማ</button>
+        <button type="button" class="px-sm py-xs rounded-sm text-on-surface-muted font-label text-label-md">OM</button>
+      </div>
+    </header>
+
+    <!-- Main Form Card -->
+    <main class="flex flex-col gap-lg my-lg">
+      <div class="bg-primary text-on-primary rounded-lg p-md flex flex-col gap-xs">
+        <p data-design-text-token="title-md" class="font-title text-title-md">Payroll that follows Ethiopian law, explained.</p>
+        <p data-design-text-token="body-sm" class="font-body text-body-sm text-primary-container">30 Nov 2026 · ህዳር 21, 2019</p>
+      </div>
+
+      <div class="bg-surface-card border border-outline rounded-lg p-md shadow-sm flex flex-col gap-md">
+        <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-surface">Sign in</h1>
+
+        <div role="tablist" aria-label="Sign in method" class="grid grid-cols-2 gap-xs p-xs rounded-md bg-surface border border-outline">
+          <button type="button" role="tab" aria-selected="true" class="min-h-12 rounded-sm bg-surface-card text-on-surface shadow-sm font-label text-label-lg">Phone (+251)</button>
+          <button type="button" role="tab" aria-selected="false" class="min-h-12 rounded-sm text-on-surface-muted font-label text-label-lg">Email</button>
+        </div>
+
+        <form class="flex flex-col gap-md">
+          <div class="flex flex-col gap-xs">
+            <label for="m-phone" data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Phone number</label>
+            <div class="flex items-stretch">
+              <span class="inline-flex items-center px-md rounded-l-md border border-r-0 border-outline bg-surface text-on-surface-muted font-label text-label-lg tabular-nums">+251</span>
+              <input id="m-phone" type="tel" placeholder="91 123 4567" class="flex-1 min-h-12 rounded-r-md border border-outline bg-surface-card text-body-md-mobile text-on-surface tabular-nums focus:border-primary focus:ring-primary">
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <label for="m-pw" data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Password</label>
+              <a href="#forgot" data-design-text-token="label-md" class="font-label text-label-md text-primary hover:underline">Forgot password?</a>
+            </div>
+            <input id="m-pw" type="password" value="••••••••" class="w-full min-h-12 rounded-md border border-outline bg-surface-card text-body-md-mobile text-on-surface focus:border-primary focus:ring-primary">
+          </div>
+
+          <label class="inline-flex items-center gap-sm">
+            <input type="checkbox" checked class="w-5 h-5 rounded-sm border-outline-strong text-primary focus:ring-primary">
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface">Remember me</span>
+          </label>
+
+          <button type="submit" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full min-h-12 px-lg py-sm rounded-md bg-primary hover:bg-primary-hover text-on-primary">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Sign in</span>
+          </button>
+        </form>
+      </div>
+    </main>
+
+    <footer class="text-center">
+      <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">EthioPayroll · Built for low-bandwidth 3G</p>
+    </footer>
+  </div>
+
+
+</body></html>

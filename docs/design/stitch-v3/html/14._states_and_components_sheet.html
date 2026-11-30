@@ -1,0 +1,277 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>States and Components Sheet — EthioPayroll</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'nav': '#11282B',
+        'on-nav': '#FFFFFF',
+        'primary': '#0B5F66',
+        'primary-hover': '#08494F',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#CEE7EB',
+        'on-primary-container': '#071F22',
+        'surface': '#F7F8FA',
+        'on-surface': '#0F172A',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#0F172A',
+        'surface-subtle': '#E9F3F4',
+        'on-surface-muted': '#475569',
+        'outline': '#E2E8F0',
+        'outline-strong': '#CBD5E1',
+        'success': '#146C40',
+        'on-success': '#FFFFFF',
+        'success-container': '#C2FFD2',
+        'on-success-container': '#00210F',
+        'paid': '#146C40',
+        'on-paid': '#FFFFFF',
+        'paid-container': '#C2FFD2',
+        'on-paid-container': '#00210F',
+        'error': '#B42318',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFEDEA',
+        'on-error-container': '#410000',
+        'warning': '#7A4D00',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFEEDE',
+        'on-warning-container': '#2A1800',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E7F2FF',
+        'on-info-container': '#001D32',
+        'filed': '#6D28D9',
+        'on-filed': '#FFFFFF',
+        'filed-container': '#F7EDFF',
+        'on-filed-container': '#250059',
+        'draft-container': '#F1F5F9',
+        'on-draft-container': '#3F465C',
+        'accent-gold': '#C99A2E',
+        'on-accent-gold': '#261900',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+        'sidebar': '248px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'ethiopic': ['"Noto Sans Ethiopic"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', fontWeight: '600' }],
+        'body-md': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md-mobile': ['16px', { lineHeight: '24px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '500' }],
+        'ethiopic-md': ['15px', { lineHeight: '24px', fontWeight: '400' }],
+        'ethiopic-sm': ['13px', { lineHeight: '20px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'drawer-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+Ethiopic:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased p-xl max-w-7xl mx-auto">
+  <header class="mb-xl pb-md border-b border-outline flex items-center justify-between">
+    <div>
+      <h1 class="font-headline text-headline-lg text-on-surface">EthioPayroll — States &amp; Components Sheet</h1>
+      <p class="font-body text-body-sm text-on-surface-muted">Deep Teal &amp; Evergreen / Charcoal · All interactive states, form controls, feedback, and error pages.</p>
+    </div>
+    <span class="px-sm py-xs rounded-full bg-primary-container text-on-primary-container font-label text-label-md">v2.0 Institutional</span>
+  </header>
+
+  <main class="grid grid-cols-1 lg:grid-cols-2 gap-lg">
+    <!-- 1. Buttons & Status Chips -->
+    <section class="bg-surface-card border border-outline rounded-lg p-lg shadow-sm flex flex-col gap-md">
+      <h2 class="font-title text-title-lg text-on-surface">Buttons &amp; Status Chips</h2>
+      <div class="flex flex-wrap items-center gap-sm">
+        <button type="button" class="min-h-10 px-md py-xs rounded-md bg-primary hover:bg-primary-hover text-on-primary font-label text-label-lg">Primary</button>
+        <button type="button" class="min-h-10 px-md py-xs rounded-md bg-surface-card border border-outline hover:bg-surface text-on-surface font-label text-label-lg">Secondary</button>
+        <button type="button" class="min-h-10 px-md py-xs rounded-md text-primary hover:bg-surface-subtle font-label text-label-lg">Ghost</button>
+        <button type="button" class="min-h-10 px-md py-xs rounded-md bg-error text-on-error font-label text-label-lg">Destructive</button>
+        <button type="button" disabled class="min-h-10 px-md py-xs rounded-md bg-outline text-on-surface-muted cursor-not-allowed font-label text-label-lg">Disabled</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-xs pt-sm border-t border-outline">
+        <span class="px-sm py-xs rounded-full bg-draft-container text-on-draft-container font-label text-label-md">Draft</span>
+        <span class="px-sm py-xs rounded-full bg-info-container text-on-info-container font-label text-label-md">In review</span>
+        <span class="px-sm py-xs rounded-full bg-success-container text-on-success-container font-label text-label-md">Approved</span>
+        <span class="px-sm py-xs rounded-full bg-paid text-on-paid font-label text-label-md">Paid</span>
+        <span class="px-sm py-xs rounded-full bg-filed-container text-on-filed-container font-label text-label-md">Filed</span>
+        <span class="px-sm py-xs rounded-full bg-warning-container text-on-warning-container font-label text-label-md">Needs attention</span>
+        <span class="px-sm py-xs rounded-full bg-error-container text-on-error-container font-label text-label-md">Overdue</span>
+      </div>
+    </section>
+
+    <!-- 2. Form Inputs, Select & Dual Date Picker -->
+    <section class="bg-surface-card border border-outline rounded-lg p-lg shadow-sm flex flex-col gap-md">
+      <h2 class="font-title text-title-lg text-on-surface">Inputs, Select &amp; Ethiopian Date Picker</h2>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-md">
+        <div class="flex flex-col gap-xs">
+          <label for="c-tin" class="font-label text-label-lg text-on-surface">Employee TIN</label>
+          <input id="c-tin" type="text" value="0041298741" class="min-h-10 rounded-md border border-outline bg-surface-card text-body-sm tabular-nums">
+          <span class="font-body text-body-sm text-on-surface-muted">10-digit Ministry of Revenue taxpayer number</span>
+        </div>
+        <div class="flex flex-col gap-xs">
+          <label for="c-err" class="font-label text-label-lg text-on-surface">Deduction % (Error)</label>
+          <input id="c-err" type="text" value="38%" class="min-h-10 rounded-md border border-error bg-error-container/30 text-body-sm text-error tabular-nums">
+          <span class="font-label text-label-md text-error">Exceeds 33% statutory limit</span>
+        </div>
+        <div class="flex flex-col gap-xs">
+          <label for="c-bank" class="font-label text-label-lg text-on-surface">Payout Bank</label>
+          <select id="c-bank" class="min-h-10 rounded-md border border-outline bg-surface-card text-body-sm">
+            <option>Commercial Bank of Ethiopia (CBE)</option>
+            <option>Dashen Bank</option>
+          </select>
+        </div>
+        <div class="flex flex-col gap-xs">
+          <label for="c-date" class="font-label text-label-lg text-on-surface">Pay Date</label>
+          <input id="c-date" type="text" value="30 Nov 2026" class="min-h-10 rounded-md border border-outline bg-surface-card text-body-sm">
+          <span class="font-ethiopic text-ethiopic-sm text-on-surface-muted">ህዳር 21, 2019</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Compliance Bar, Toast & Stepper -->
+    <section class="bg-surface-card border border-outline rounded-lg p-lg shadow-sm flex flex-col gap-md">
+      <h2 class="font-title text-title-lg text-on-surface">Compliance Bar, Toast &amp; Stepper</h2>
+      <div class="flex items-center justify-between gap-sm px-md py-sm rounded-lg bg-warning-container border border-outline text-on-warning-container">
+        <span class="font-body text-body-sm">PAYE due 30 Nov 2026 · ህዳር 21, 2019</span>
+        <button type="button" class="min-h-10 px-sm py-xs rounded-md bg-surface-card border border-outline font-label text-label-md text-on-surface">Mark done</button>
+      </div>
+      <div class="flex items-center justify-between gap-sm px-md py-sm rounded-md bg-nav text-on-nav">
+        <span class="font-body text-body-sm">Bank CSV downloaded for 30 CBE employees.</span>
+        <span class="font-label text-label-md text-accent-gold">Undo</span>
+      </div>
+      <ol class="grid grid-cols-5 gap-xs pt-xs">
+        <li class="flex flex-col gap-xs"><div class="h-1.5 rounded-full bg-success"></div><span class="font-label text-label-md text-success">Prepare</span></li>
+        <li class="flex flex-col gap-xs"><div class="h-1.5 rounded-full bg-primary"></div><span class="font-label text-label-md text-primary">Review</span></li>
+        <li class="flex flex-col gap-xs"><div class="h-1.5 rounded-full bg-outline"></div><span class="font-label text-label-md text-on-surface-muted">Approve</span></li>
+        <li class="flex flex-col gap-xs"><div class="h-1.5 rounded-full bg-outline"></div><span class="font-label text-label-md text-on-surface-muted">Pay</span></li>
+        <li class="flex flex-col gap-xs"><div class="h-1.5 rounded-full bg-outline"></div><span class="font-label text-label-md text-on-surface-muted">File</span></li>
+      </ol>
+    </section>
+
+    <!-- 4. Skeleton, Empty State & 404 Error Page -->
+    <section class="bg-surface-card border border-outline rounded-lg p-lg shadow-sm flex flex-col gap-md">
+      <h2 class="font-title text-title-lg text-on-surface">Skeleton, Empty State &amp; 404 Page</h2>
+      <!-- Skeleton -->
+      <div class="flex flex-col gap-xs p-md rounded-md border border-outline bg-surface">
+        <div class="h-4 w-1/3 rounded-sm bg-outline"></div>
+        <div class="h-4 w-2/3 rounded-sm bg-outline"></div>
+      </div>
+      <!-- 404 Error Card -->
+      <div class="p-lg rounded-md border border-outline bg-surface text-center flex flex-col items-center gap-sm">
+        <span class="material-symbols-outlined text-2xl text-on-surface-muted" aria-hidden="true">search_off</span>
+        <h3 class="font-title text-title-md text-on-surface">We couldn&#39;t find that page</h3>
+        <p class="font-body text-body-sm text-on-surface-muted">The payroll run or employee record may have moved.</p>
+        <button type="button" class="min-h-10 px-md py-xs rounded-md bg-primary text-on-primary font-label text-label-lg">Go to dashboard</button>
+      </div>
+    </section>
+
+    <!-- 5. Data Table Row & Mobile Stacked Card Pair -->
+    <section class="bg-surface-card border border-outline rounded-lg p-lg shadow-sm flex flex-col gap-md">
+      <h2 class="font-title text-title-lg text-on-surface">Table Row &amp; Mobile Stacked Card</h2>
+      <div class="border border-outline rounded-md overflow-hidden">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b border-outline bg-surface">
+              <th scope="col" class="py-xs px-sm font-label text-label-md text-on-surface-muted">Employee</th>
+              <th scope="col" class="py-xs px-sm text-right font-label text-label-md text-on-surface-muted">PAYE</th>
+              <th scope="col" class="py-xs px-sm text-right font-label text-label-md text-on-surface-muted">Net</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="py-sm px-sm font-label text-label-lg text-on-surface">Abebe Kebede</td>
+              <td class="py-sm px-sm text-right font-body text-body-sm text-error tabular-nums underline decoration-dotted">(ETB 12,055.00)</td>
+              <td class="py-sm px-sm text-right font-label text-label-lg text-success tabular-nums">ETB 27,624.00</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="border border-outline rounded-md p-md bg-surface flex flex-col gap-xs">
+        <div class="flex items-center justify-between">
+          <span class="font-label text-label-lg text-on-surface">Abebe Kebede · CBE</span>
+          <span class="px-sm py-xs rounded-full bg-success-container text-on-success-container font-label text-label-md">Ready</span>
+        </div>
+        <div class="flex justify-between font-body text-body-sm">
+          <span class="text-on-surface-muted">PAYE Tax</span>
+          <span class="text-error tabular-nums underline decoration-dotted">(ETB 12,055.00)</span>
+        </div>
+        <div class="flex justify-between font-label text-label-lg">
+          <span class="text-on-surface">Net Pay</span>
+          <span class="text-success tabular-nums">ETB 27,624.00</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Confirmation Modal & Explain Drawer Specimen -->
+    <section class="bg-surface-card border border-outline rounded-lg p-lg shadow-sm flex flex-col gap-md">
+      <h2 class="font-title text-title-lg text-on-surface">Modal &amp; Explain Drawer</h2>
+      <div class="border border-outline rounded-md p-md bg-surface flex flex-col gap-sm">
+        <div class="flex items-center justify-between">
+          <span class="font-title text-title-md text-on-surface">Approve November 2026 payroll?</span>
+          <span class="material-symbols-outlined text-xl text-on-surface-muted" aria-hidden="true">close</span>
+        </div>
+        <p class="font-body text-body-sm text-on-surface-muted">Net Pay ETB 958,530.00 · After approval, changes require a correction run.</p>
+        <div class="flex justify-end gap-sm">
+          <button type="button" class="min-h-10 px-sm py-xs rounded-md bg-surface-card border border-outline font-label text-label-md text-on-surface">Cancel</button>
+          <button type="button" class="min-h-10 px-sm py-xs rounded-md bg-primary text-on-primary font-label text-label-md">Approve and lock</button>
+        </div>
+      </div>
+      <div class="border border-outline rounded-md p-md bg-surface-subtle flex flex-col gap-xs">
+        <span class="font-label text-label-md text-primary">Explain PAYE · Proc. 1395/2025</span>
+        <div class="flex justify-between font-body text-body-sm">
+          <span class="text-on-surface-muted">Taxable income (35% on income over ETB 14,000)</span>
+          <span class="font-label text-on-surface tabular-nums">ETB 40,300.00</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+
+</body></html>

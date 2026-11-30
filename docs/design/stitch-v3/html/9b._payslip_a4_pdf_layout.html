@@ -1,0 +1,169 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Payslip A4 PDF — Hirut Tadesse | EthioPayroll</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'nav': '#11282B',
+        'on-nav': '#FFFFFF',
+        'primary': '#0B5F66',
+        'primary-hover': '#08494F',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#CEE7EB',
+        'on-primary-container': '#071F22',
+        'surface': '#F7F8FA',
+        'on-surface': '#0F172A',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#0F172A',
+        'surface-subtle': '#E9F3F4',
+        'on-surface-muted': '#475569',
+        'outline': '#E2E8F0',
+        'outline-strong': '#CBD5E1',
+        'success': '#146C40',
+        'on-success': '#FFFFFF',
+        'success-container': '#C2FFD2',
+        'on-success-container': '#00210F',
+        'paid': '#146C40',
+        'on-paid': '#FFFFFF',
+        'paid-container': '#C2FFD2',
+        'on-paid-container': '#00210F',
+        'error': '#B42318',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFEDEA',
+        'on-error-container': '#410000',
+        'warning': '#7A4D00',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFEEDE',
+        'on-warning-container': '#2A1800',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E7F2FF',
+        'on-info-container': '#001D32',
+        'filed': '#6D28D9',
+        'on-filed': '#FFFFFF',
+        'filed-container': '#F7EDFF',
+        'on-filed-container': '#250059',
+        'draft-container': '#F1F5F9',
+        'on-draft-container': '#3F465C',
+        'accent-gold': '#C99A2E',
+        'on-accent-gold': '#261900',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+        'sidebar': '248px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'ethiopic': ['"Noto Sans Ethiopic"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', fontWeight: '600' }],
+        'body-md': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md-mobile': ['16px', { lineHeight: '24px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '500' }],
+        'ethiopic-md': ['15px', { lineHeight: '24px', fontWeight: '400' }],
+        'ethiopic-sm': ['13px', { lineHeight: '20px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'drawer-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+Ethiopic:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+</head>
+<body class="bg-surface text-on-surface font-body antialiased p-xl">
+  <!-- A4 Sheet Container -->
+  <article class="max-w-3xl mx-auto bg-surface-card border border-outline rounded-lg p-xl shadow-sm flex flex-col gap-lg">
+    <!-- Header -->
+    <header class="flex items-start justify-between pb-md border-b border-outline">
+      <div class="flex items-center gap-sm">
+        <div class="w-10 h-10 rounded-md bg-primary flex items-center justify-center shrink-0">
+          <svg viewBox="0 0 20 20" class="w-5 h-5 text-accent-gold fill-current" aria-hidden="true"><rect x="3" y="3" width="3" height="14" rx="1"></rect><rect x="3" y="3" width="14" height="3" rx="1"></rect><rect x="3" y="8.5" width="11" height="3" rx="1"></rect><rect x="3" y="14" width="14" height="3" rx="1"></rect></svg>
+        </div>
+        <div>
+          <h1 data-design-text-token="title-lg" class="font-title text-title-lg text-on-surface">Test Trading PLC</h1>
+          <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">Bole Sub-City, Addis Ababa · TIN 0041298741</p>
+        </div>
+      </div>
+      <div class="text-right">
+        <p data-design-text-token="title-md" class="font-title text-title-md text-on-surface">PAYSLIP</p>
+        <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">November 2026 · <span class="font-ethiopic">ኅዳር 2019</span></p>
+      </div>
+    </header>
+
+    <!-- Employee & Net Pay -->
+    <section class="grid grid-cols-2 gap-md p-md rounded-md bg-surface border border-outline">
+      <div class="flex flex-col gap-xs">
+        <span class="font-label text-label-md text-on-surface-muted">Employee</span>
+        <p class="font-title text-title-md text-on-surface">Abebe Kebede (ID 0001)</p>
+        <p class="font-body text-body-sm text-on-surface-muted">Senior Sales Lead · CBE ****4821</p>
+      </div>
+      <div class="text-right flex flex-col justify-center">
+        <span class="font-label text-label-md text-on-surface-muted">Net Pay</span>
+        <p class="font-headline text-headline-lg text-success tabular-nums">ETB 27,624.00</p>
+      </div>
+    </section>
+
+    <!-- Earnings & Deductions Columns -->
+    <section class="grid grid-cols-1 md:grid-cols-2 gap-lg">
+      <div class="flex flex-col gap-sm">
+        <h2 class="font-title text-title-md text-on-surface pb-xs border-b border-outline">Earnings</h2>
+        <div class="flex justify-between text-body-sm"><span>Basic salary</span><span class="tabular-nums">ETB 40,300.00</span></div>
+        <div class="flex justify-between text-body-sm"><span>Transport allowance (exempt)</span><span class="tabular-nums">ETB 2,200.00</span></div>
+        <div class="flex justify-between pt-sm border-t border-outline font-label text-label-lg"><span>Total Earnings</span><span class="tabular-nums">ETB 42,500.00</span></div>
+      </div>
+
+      <div class="flex flex-col gap-sm">
+        <h2 class="font-title text-title-md text-on-surface pb-xs border-b border-outline">Deductions</h2>
+        <div class="flex justify-between text-body-sm"><span>PAYE Income Tax (Proc. 1395/2025)</span><span class="text-error tabular-nums">(ETB 12,055.00)</span></div>
+        <div class="flex justify-between text-body-sm"><span>Employee pension 7%</span><span class="text-error tabular-nums">(ETB 2,821.00)</span></div>
+        <div class="flex justify-between pt-sm border-t border-outline font-label text-label-lg"><span>Total Deductions</span><span class="text-error tabular-nums">(ETB 14,876.00)</span></div>
+      </div>
+    </section>
+
+    <!-- Employer Contribution & YTD -->
+    <footer class="pt-md border-t border-outline flex flex-wrap items-center justify-between gap-md text-body-sm text-on-surface-muted">
+      <span>Employer pension 11% (Proclamation No. 1268/2022): <strong class="text-on-surface tabular-nums">ETB 4,433.00</strong></span>
+      <span>YTD Gross: <strong class="text-on-surface tabular-nums">ETB 711,700.00</strong> · YTD PAYE: <strong class="text-on-surface tabular-nums">ETB 132,605.00</strong></span>
+    </footer>
+  </article>
+
+
+</body></html>

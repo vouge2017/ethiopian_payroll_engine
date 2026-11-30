@@ -57,26 +57,26 @@ def _company(**kw):
 
 
 def test_trialing_without_end_is_grandfathered(app):
-    assert effective_billing_status(_company()) == 'trialing'
+    assert effective_billing_status(_company(plan_code='standard')) == 'trialing'
 
 
 def test_trialing_within_window(app):
-    c = _company(trial_ends_at=datetime.utcnow() + timedelta(days=5))
+    c = _company(plan_code='standard', trial_ends_at=datetime.utcnow() + timedelta(days=5))
     assert effective_billing_status(c) == 'trialing'
 
 
 def test_expired_trial_becomes_past_due(app):
-    c = _company(trial_ends_at=datetime.utcnow() - timedelta(days=2))
+    c = _company(plan_code='standard', trial_ends_at=datetime.utcnow() - timedelta(days=2))
     assert effective_billing_status(c) == 'past_due'
 
 
 def test_active_with_future_paid_until(app):
-    c = _company(billing_status='active', paid_until=date.today() + timedelta(days=10))
+    c = _company(plan_code='standard', billing_status='active', paid_until=date.today() + timedelta(days=10))
     assert effective_billing_status(c) == 'active'
 
 
 def test_active_recently_lapsed_is_past_due(app):
-    c = _company(billing_status='active', paid_until=date.today() - timedelta(days=1))
+    c = _company(plan_code='standard', billing_status='active', paid_until=date.today() - timedelta(days=1))
     assert effective_billing_status(c) == 'past_due'
 
 
@@ -84,6 +84,7 @@ def test_active_lapsed_beyond_grace_suspends():
     """Derived suspension works even without touching stored status."""
     c = Company(
         name='Lapsed',
+        plan_code='standard',
         billing_status='active',
         paid_until=date.today() - timedelta(days=BILLING_GRACE_DAYS + 1),
     )
@@ -93,8 +94,47 @@ def test_active_lapsed_beyond_grace_suspends():
 def test_operator_suspend_overrides_everything():
     c = Company(
         name='Killed',
+        plan_code='standard',
         billing_status='suspended',
         paid_until=date.today() + timedelta(days=30),
+    )
+    assert effective_billing_status(c) == 'suspended'
+
+
+# Issue #104: a plan that costs 0 is never past_due/suspended by trial or
+# payment dates. Only an explicit operator suspension still wins.
+
+
+def test_free_plan_expired_trial_stays_active(app):
+    c = _company(plan_code='free', trial_ends_at=datetime.utcnow() - timedelta(days=60))
+    assert effective_billing_status(c) == 'active'
+
+
+def test_free_plan_trialing_stays_active(app):
+    c = _company(
+        plan_code='free',
+        billing_status='trialing',
+        trial_ends_at=datetime.utcnow() + timedelta(days=10),
+    )
+    assert effective_billing_status(c) == 'active'
+
+
+def test_free_plan_active_without_or_past_paid_until_stays_active(app):
+    for paid_until in (None, date.today() - timedelta(days=60)):
+        c = _company(
+            name=f'Free {paid_until}',
+            plan_code='free',
+            billing_status='active',
+            paid_until=paid_until,
+        )
+        assert effective_billing_status(c) == 'active'
+
+
+def test_free_plan_operator_suspend_still_wins(app):
+    c = _company(
+        plan_code='free',
+        billing_status='suspended',
+        trial_ends_at=datetime.utcnow() - timedelta(days=60),
     )
     assert effective_billing_status(c) == 'suspended'
 
@@ -138,14 +178,17 @@ def _login(client, user):
         sess['_fresh'] = True
 
 
-def _owner(company_id=None, platform=False):
+def _owner(company_id=None, platform=False, password=None):
     u = User(
         email=f'{"plat" if platform else "own"}{datetime.utcnow().timestamp()}@t.et',
-        password_hash='x',
         role='owner',
         company_id=company_id,
         is_platform_admin=platform,
     )
+    if password:
+        u.set_password(password)
+    else:
+        u.password_hash = 'x'
     db.session.add(u)
     db.session.commit()
     return u
@@ -153,7 +196,18 @@ def _owner(company_id=None, platform=False):
 
 def test_gate_blocks_writes_when_past_due(app):
     client = app.test_client()
-    c = _company(billing_status='active', paid_until=date.today() - timedelta(days=1))
+    c = _company(plan_code='standard', billing_status='active', paid_until=date.today() - timedelta(days=1))
+    u = _owner(c.id)
+    _login(client, u)
+
+    resp = client.post('/employees/add', data={'name': 'X'})
+    assert resp.status_code == 302
+    assert '/billing' in resp.headers['Location']
+
+
+def test_gate_blocks_paid_plan_with_expired_trial(app):
+    client = app.test_client()
+    c = _company(plan_code='standard', trial_ends_at=datetime.utcnow() - timedelta(days=2))
     u = _owner(c.id)
     _login(client, u)
 
@@ -164,7 +218,7 @@ def test_gate_blocks_writes_when_past_due(app):
 
 def test_gate_redirects_suspended_to_blocked(app):
     client = app.test_client()
-    c = _company(billing_status='suspended')
+    c = _company(plan_code='standard', billing_status='suspended')
     u = _owner(c.id)
     _login(client, u)
 
@@ -179,13 +233,117 @@ def test_gate_redirects_suspended_to_blocked(app):
 
 def test_api_gets_json_402_when_past_due(app):
     client = app.test_client()
-    c = _company(billing_status='active', paid_until=date.today() - timedelta(days=1))
+    c = _company(plan_code='standard', billing_status='active', paid_until=date.today() - timedelta(days=1))
     u = _owner(c.id)
     _login(client, u)
 
     resp = client.post('/api/v1/employees/bulk', json={'employees': [{'name': 'A'}]})
     assert resp.status_code == 402
     assert resp.is_json
+
+
+def test_free_plan_billing_page_has_no_overdue_or_read_only_warning(app):
+    """Issue #104: stale paid_until on a Free plan must not render payment warnings."""
+    client = app.test_client()
+    c = _company(
+        plan_code='free',
+        billing_status='active',
+        trial_ends_at=datetime.utcnow() - timedelta(days=60),
+        paid_until=date.today() - timedelta(days=1),
+    )
+    u = _owner(c.id)
+    _login(client, u)
+
+    resp = client.get('/billing')
+    assert resp.status_code == 200
+    body = resp.get_data(as_text=True).lower()
+    assert 'overdue' not in body
+    assert 'read-only' not in body
+    assert 'settle the invoice' not in body
+    assert 'paid through' not in body
+    assert 'trial ends' not in body
+
+
+def test_free_plan_expired_trial_can_prepare_review_submit_and_approve(app):
+    """Issue #104: the real monthly route chain stays open after the trial."""
+    from helpers import seed_synthetic_payroll_rule
+    from helpers_synthetic_month import Inputs
+
+    from payroll_engine.models import Employee, PayrollRun, Payslip
+
+    seed_synthetic_payroll_rule()
+    c = _company(
+        name='Free Plan Co',
+        plan_code='free',
+        billing_status='trialing',
+        trial_ends_at=datetime.utcnow() - timedelta(days=60),
+    )
+    password = 'TestPass1!'
+    owner = _owner(c.id, password=password)
+
+    period_start = date.today().replace(day=1)
+    employees = [
+        Employee(
+            company_id=c.id,
+            employee_id=f'FREE{i:02d}',
+            name=f'Free Employee {i}',
+            basic_salary=10000,
+            allowances=0,
+            tin=f'000000000{i}',
+            bank_account=f'cbe:100000000{i}',
+            phone=f'091100000{i}',
+            employee_type='monthly',
+        )
+        for i in range(1, 6)
+    ]
+    db.session.add_all(employees)
+    db.session.commit()
+
+    client = app.test_client()
+    _login(client, owner)
+
+    prepare_data = {
+        'period_start': period_start.isoformat(),
+        'action': 'calculate',
+        'emp_id': [str(employee.id) for employee in employees],
+    }
+    for employee in employees:
+        for field in ('ot_day', 'ot_night', 'ot_holiday', 'ot_rest', 'absences', 'advance', 'bonus'):
+            prepare_data[f'emp_{employee.id}_{field}'] = '0'
+
+    prepared = client.post('/payroll/spreadsheet', data=prepare_data)
+    assert prepared.status_code == 302
+    assert '/billing' not in prepared.headers['Location']
+
+    reviewed = client.post('/payroll/spreadsheet/review', data={'period_start': period_start.isoformat()})
+    assert reviewed.status_code == 302
+    assert '/billing' not in reviewed.headers['Location']
+
+    db.session.expire_all()
+    run = PayrollRun.query.filter_by(company_id=c.id, source='spreadsheet').one()
+    assert run.status == 'review'
+    assert client.get(f'/payroll/runs/{run.id}/review').status_code == 200
+
+    submitted = client.post(f'/payroll/runs/{run.id}/submit')
+    assert submitted.status_code == 302
+    assert '/billing' not in submitted.headers['Location']
+    db.session.expire_all()
+    run = PayrollRun.query.filter_by(company_id=c.id, source='spreadsheet').one()
+    assert run.status == 'pending_approval'
+
+    confirmation = client.get(f'/payroll/{run.id}/confirm')
+    assert confirmation.status_code == 200
+    inputs = Inputs(confirmation.get_data(as_text=True)).values
+    approval = {key: inputs[key] for key in ('run_id', 'run_version', 'idempotency_key')}
+    approval['password'] = password
+    approved = client.post('/payroll/approve', data=approval)
+    assert approved.status_code == 302
+    assert '/billing' not in approved.headers['Location']
+
+    db.session.expire_all()
+    run = db.session.get(PayrollRun, run.id)
+    assert run.status == 'completed'
+    assert Payslip.query.filter_by(company_id=c.id, payroll_run_id=run.id).count() == len(employees)
 
 
 def test_tenant_can_submit_payment_reference(app):

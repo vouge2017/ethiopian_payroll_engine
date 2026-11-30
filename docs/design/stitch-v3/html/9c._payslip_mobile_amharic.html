@@ -1,0 +1,201 @@
+<!DOCTYPE html><html lang="am"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>የደመወዝ ደረሰኝ — ሂሩት ታደሰ | EthioPayroll</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'nav': '#11282B',
+        'on-nav': '#FFFFFF',
+        'primary': '#0B5F66',
+        'primary-hover': '#08494F',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#CEE7EB',
+        'on-primary-container': '#071F22',
+        'surface': '#F7F8FA',
+        'on-surface': '#0F172A',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#0F172A',
+        'surface-subtle': '#E9F3F4',
+        'on-surface-muted': '#475569',
+        'outline': '#E2E8F0',
+        'outline-strong': '#CBD5E1',
+        'success': '#146C40',
+        'on-success': '#FFFFFF',
+        'success-container': '#C2FFD2',
+        'on-success-container': '#00210F',
+        'paid': '#146C40',
+        'on-paid': '#FFFFFF',
+        'paid-container': '#C2FFD2',
+        'on-paid-container': '#00210F',
+        'error': '#B42318',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFEDEA',
+        'on-error-container': '#410000',
+        'warning': '#7A4D00',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFEEDE',
+        'on-warning-container': '#2A1800',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E7F2FF',
+        'on-info-container': '#001D32',
+        'filed': '#6D28D9',
+        'on-filed': '#FFFFFF',
+        'filed-container': '#F7EDFF',
+        'on-filed-container': '#250059',
+        'draft-container': '#F1F5F9',
+        'on-draft-container': '#3F465C',
+        'accent-gold': '#C99A2E',
+        'on-accent-gold': '#261900',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+        'sidebar': '248px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'ethiopic': ['"Noto Sans Ethiopic"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', fontWeight: '600' }],
+        'body-md': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md-mobile': ['16px', { lineHeight: '24px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '500' }],
+        'ethiopic-md': ['15px', { lineHeight: '24px', fontWeight: '400' }],
+        'ethiopic-sm': ['13px', { lineHeight: '20px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'drawer-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+Ethiopic:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-ethiopic antialiased pb-24">
+  <div class="min-h-[884px] flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <header class="bg-nav text-on-nav px-md py-sm flex items-center justify-between gap-sm sticky top-0 z-20">
+      <div class="flex items-center gap-sm">
+        <a href="#payslips" aria-label="ወደ ደረሰኞች ተመለስ" class="w-9 h-9 rounded-md inline-flex items-center justify-center text-primary-container hover:bg-primary/30 shrink-0">
+          <span class="material-symbols-outlined text-xl" aria-hidden="true">arrow_back</span>
+        </a>
+        <div>
+          <p class="font-ethiopic text-ethiopic-md text-on-nav">ቴስት ትሬዲንግ ኃ.የተ.የግ.ማ</p>
+          <p class="font-ethiopic text-ethiopic-sm text-primary-container">ኖቬምበር 2026 · ኅዳር 2019</p>
+        </div>
+      </div>
+      <span class="px-sm py-xs rounded-full bg-success text-on-success font-ethiopic text-ethiopic-sm">ተከፍሏል</span>
+    </header>
+
+    <main class="p-md pb-24 flex flex-col gap-md">
+      <section class="bg-surface-card border border-outline rounded-lg p-md shadow-sm flex flex-col gap-xs">
+        <span class="font-ethiopic text-ethiopic-sm text-on-surface-muted">አበበ ከበደ · ሲኒየር የሽያጭ መሪ</span>
+        <span class="font-ethiopic text-ethiopic-sm text-on-surface-muted">የተጣራ ክፍያ (ንግድ ባንክ CBE)</span>
+        <p class="font-headline text-headline-lg text-success tabular-nums">ETB 27,624.00</p>
+      </section>
+
+      <section class="bg-surface-card border border-outline rounded-lg p-md shadow-sm flex flex-col gap-sm">
+        <h2 class="font-ethiopic text-ethiopic-md text-on-surface font-semibold">ገቢዎች</h2>
+        <div class="flex justify-between text-ethiopic-sm"><span>መሰረታዊ ደመወዝ</span><span class="font-body tabular-nums">ETB 40,300.00</span></div>
+        <div class="flex justify-between text-ethiopic-sm"><span>የትራንስፖርት አበል</span><span class="font-body tabular-nums">ETB 2,200.00</span></div>
+        <div class="flex justify-between pt-sm border-t border-outline text-ethiopic-sm font-semibold"><span>ጠቅላላ ገቢ</span><span class="font-body tabular-nums">ETB 42,500.00</span></div>
+      </section>
+
+      <section class="bg-surface-card border border-outline rounded-lg p-md shadow-sm flex flex-col gap-sm">
+        <h2 class="font-ethiopic text-ethiopic-md text-on-surface font-semibold">ተቀናሾች</h2>
+        <div class="flex items-start justify-between gap-sm">
+          <div>
+            <p class="text-ethiopic-sm">የገቢ ግብር (PAYE)</p>
+            <a href="#explain" class="text-ethiopic-sm text-primary underline">ይህ እንዴት ተሰላ?</a>
+          </div>
+          <span class="font-body text-body-sm text-error tabular-nums">(ETB 12,055.00)</span>
+        </div>
+        <div class="flex items-start justify-between gap-sm">
+          <div>
+            <p class="text-ethiopic-sm">የሰራተኛ ጡረታ 7%</p>
+            <a href="#explain" class="text-ethiopic-sm text-primary underline">ይህ እንዴት ተሰላ?</a>
+          </div>
+          <span class="font-body text-body-sm text-error tabular-nums">(ETB 2,821.00)</span>
+        </div>
+        <div class="flex justify-between pt-sm border-t border-outline text-ethiopic-sm font-semibold"><span>ጠቅላላ ተቀናሽ</span><span class="font-body text-body-sm text-error tabular-nums">(ETB 14,876.00)</span></div>
+      </section>
+
+      <section class="bg-surface-card border border-outline rounded-lg p-md shadow-sm flex flex-col gap-sm">
+        <h2 class="font-ethiopic text-ethiopic-md text-on-surface font-semibold">የአሰሪ ወጪ</h2>
+        <div class="flex justify-between text-ethiopic-sm"><span>የአሰሪ ጡረታ 11%</span><span class="font-body text-body-sm text-on-surface tabular-nums">ETB 4,433.00</span></div>
+      </section>
+
+      <section class="bg-primary-container text-on-primary-container rounded-lg p-md flex flex-col gap-xs">
+        <span class="text-ethiopic-sm font-semibold">የዓመቱ ድምር (11 ወራት)</span>
+        <div class="flex justify-between text-ethiopic-sm"><span>የዓመቱ ጠቅላላ ገቢ</span><span class="font-body font-label tabular-nums">ETB 467,500.00</span></div>
+        <div class="flex justify-between text-ethiopic-sm"><span>የዓመቱ ግብር (PAYE)</span><span class="font-body font-label tabular-nums">ETB 132,605.00</span></div>
+        <div class="flex justify-between text-ethiopic-sm"><span>የዓመቱ የሰራተኛ ጡረታ</span><span class="font-body font-label tabular-nums">ETB 31,031.00</span></div>
+        <div class="flex justify-between text-ethiopic-sm"><span>የዓመቱ የተጣራ ክፍያ</span><span class="font-body font-label tabular-nums">ETB 303,864.00</span></div>
+      </section>
+
+      <div class="grid grid-cols-2 gap-sm">
+        <button type="button" class="min-h-12 px-md py-sm rounded-md bg-primary text-on-primary text-ethiopic-sm inline-flex items-center justify-center gap-xs">
+          <span class="material-symbols-outlined text-xl" aria-hidden="true">picture_as_pdf</span>
+          <span>PDF አውርድ</span>
+        </button>
+        <button type="button" class="min-h-12 px-md py-sm rounded-md bg-surface-card border border-outline text-on-surface text-ethiopic-sm inline-flex items-center justify-center gap-xs">
+          <span class="material-symbols-outlined text-xl" aria-hidden="true">share</span>
+          <span>አጋራ</span>
+        </button>
+      </div>
+    </main>
+
+    <!-- Bottom Tab Bar (Amharic) -->
+    <nav aria-label="የሰራተኛ ማውጫ" class="fixed bottom-0 inset-x-0 bg-surface-card border-t border-outline px-sm py-xs grid grid-cols-4 gap-xs z-30">
+      <a href="#home" class="flex flex-col items-center justify-center py-xs text-on-surface-muted"><span class="material-symbols-outlined text-xl" aria-hidden="true">home</span><span class="font-ethiopic text-ethiopic-sm">መነሻ</span></a>
+      <a href="#payslips" aria-current="page" class="flex flex-col items-center justify-center py-xs text-primary"><span class="material-symbols-outlined text-xl" aria-hidden="true">receipt_long</span><span class="font-ethiopic text-ethiopic-sm">ደረሰኞች</span></a>
+      <a href="#leave" class="flex flex-col items-center justify-center py-xs text-on-surface-muted"><span class="material-symbols-outlined text-xl" aria-hidden="true">event_available</span><span class="font-ethiopic text-ethiopic-sm">ፈቃድ</span></a>
+      <a href="#profile" class="flex flex-col items-center justify-center py-xs text-on-surface-muted"><span class="material-symbols-outlined text-xl" aria-hidden="true">person</span><span class="font-ethiopic text-ethiopic-sm">መገለጫ</span></a>
+    </nav>
+  </div>
+
+
+</body></html>

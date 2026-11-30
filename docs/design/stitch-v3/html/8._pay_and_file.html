@@ -1,0 +1,377 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pay and File — November 2026 | EthioPayroll</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'nav': '#11282B',
+        'on-nav': '#FFFFFF',
+        'primary': '#0B5F66',
+        'primary-hover': '#08494F',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#CEE7EB',
+        'on-primary-container': '#071F22',
+        'surface': '#F7F8FA',
+        'on-surface': '#0F172A',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#0F172A',
+        'surface-subtle': '#E9F3F4',
+        'on-surface-muted': '#475569',
+        'outline': '#E2E8F0',
+        'outline-strong': '#CBD5E1',
+        'success': '#146C40',
+        'on-success': '#FFFFFF',
+        'success-container': '#C2FFD2',
+        'on-success-container': '#00210F',
+        'paid': '#146C40',
+        'on-paid': '#FFFFFF',
+        'paid-container': '#C2FFD2',
+        'on-paid-container': '#00210F',
+        'error': '#B42318',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFEDEA',
+        'on-error-container': '#410000',
+        'warning': '#7A4D00',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFEEDE',
+        'on-warning-container': '#2A1800',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E7F2FF',
+        'on-info-container': '#001D32',
+        'filed': '#6D28D9',
+        'on-filed': '#FFFFFF',
+        'filed-container': '#F7EDFF',
+        'on-filed-container': '#250059',
+        'draft-container': '#F1F5F9',
+        'on-draft-container': '#3F465C',
+        'accent-gold': '#C99A2E',
+        'on-accent-gold': '#261900',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+        'sidebar': '248px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'ethiopic': ['"Noto Sans Ethiopic"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', fontWeight: '600' }],
+        'body-md': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md-mobile': ['16px', { lineHeight: '24px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '500' }],
+        'ethiopic-md': ['15px', { lineHeight: '24px', fontWeight: '400' }],
+        'ethiopic-sm': ['13px', { lineHeight: '20px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'drawer-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+Ethiopic:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-[1024px] flex flex-col md:flex-row" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Deep Pine Navigation Sidebar (#11282B) -->
+    <aside class="hidden md:flex md:flex-col md:w-sidebar shrink-0 bg-nav text-on-nav min-h-[1024px] justify-between" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="p-md flex flex-col gap-lg">
+        <div class="flex items-center gap-sm px-sm py-xs">
+          <div class="w-8 h-8 rounded-md bg-primary flex items-center justify-center shrink-0">
+            <svg viewBox="0 0 20 20" class="w-5 h-5 text-accent-gold fill-current" aria-hidden="true"><rect x="3" y="3" width="3" height="14" rx="1"></rect><rect x="3" y="3" width="14" height="3" rx="1"></rect><rect x="3" y="8.5" width="11" height="3" rx="1"></rect><rect x="3" y="14" width="14" height="3" rx="1"></rect></svg>
+          </div>
+          <div>
+            <span data-design-text-token="title-md" class="font-title text-title-md text-on-nav block">EthioPayroll</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md text-primary-container block">Accountant</span>
+          </div>
+        </div>
+        <nav aria-label="Main navigation" class="flex flex-col gap-md">
+          <div>
+            <a href="#home" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">home</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Home</span>
+            </a>
+          </div>
+          <div class="flex flex-col gap-xs">
+            <span data-design-text-token="label-md" class="px-sm font-label text-label-md text-primary-container">People</span>
+            <a href="#employees" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">group</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Employees</span>
+            </a>
+            <a href="#attendance" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">schedule</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Attendance</span>
+            </a>
+            <a href="#leave" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">event_available</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Leave</span>
+            </a>
+          </div>
+          <div class="flex flex-col gap-xs">
+            <span data-design-text-token="label-md" class="px-sm font-label text-label-md text-primary-container">Payroll</span>
+            <a href="#runs" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">payments</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Runs</span>
+            </a>
+            <a href="#pay-items" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">tune</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Pay items</span>
+            </a>
+          </div>
+          <div class="flex flex-col gap-xs">
+            <span data-design-text-token="label-md" class="px-sm font-label text-label-md text-primary-container">Pay &amp; File</span>
+            <a href="#bank" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">account_balance</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Bank payments</span>
+            </a>
+            <a href="#filings" aria-current="page" class="flex items-center gap-sm px-sm py-sm rounded-md bg-primary text-on-primary">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">receipt_long</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Tax &amp; pension filings</span>
+            </a>
+          </div>
+          <div class="flex flex-col gap-xs pt-sm border-t border-primary/40">
+            <a href="#reports" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">bar_chart</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Reports</span>
+            </a>
+            <a href="#settings" class="flex items-center gap-sm px-sm py-sm rounded-md text-primary-container hover:bg-primary/30">
+              <span class="material-symbols-outlined text-xl shrink-0" aria-hidden="true">settings</span>
+              <span data-design-text-token="label-lg" class="font-label text-label-lg">Settings</span>
+            </a>
+          </div>
+        </nav>
+      </div>
+      <div class="p-md border-t border-primary/40">
+        <p class="font-label text-label-md text-primary-container">30 Nov 2026</p>
+        <p class="font-ethiopic text-ethiopic-sm text-on-nav">ህዳር 21, 2019</p>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <header class="bg-surface-card border-b border-outline px-lg py-sm flex items-center justify-between gap-md sticky top-0 z-20">
+        <span data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Test Trading PLC · November 2026 Payroll</span>
+        <span class="w-8 h-8 rounded-full bg-primary-container text-on-primary-container inline-flex items-center justify-center font-label text-label-md">AK</span>
+      </header>
+
+      <main class="flex-1 p-lg max-w-6xl w-full mx-auto flex flex-col gap-lg">
+        <div>
+          <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-surface">Pay &amp; File — November 2026</h1>
+          <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">Disburse net salaries by bank and submit Ministry of Revenue &amp; POESSA statutory schedules.</p>
+        </div>
+
+        <!-- Card 1: Bank Payments -->
+        <section aria-label="Bank payments" class="bg-surface-card border border-outline rounded-lg shadow-sm overflow-hidden">
+          <header class="p-md border-b border-outline flex items-center justify-between gap-md">
+            <div>
+              <h2 data-design-text-token="title-lg" class="font-title text-title-lg text-on-surface">Bank payments</h2>
+              <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">Total net pay: ETB 958,530.00 across 48 employees</p>
+            </div>
+            <span class="px-sm py-xs rounded-full bg-primary-container text-on-primary-container font-label text-label-md">3 batches</span>
+          </header>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-outline bg-surface">
+                  <th scope="col" class="py-sm px-md"><span class="font-label text-label-md text-on-surface-muted">Bank / Rail</span></th>
+                  <th scope="col" class="py-sm px-md"><span class="font-label text-label-md text-on-surface-muted">Employees</span></th>
+                  <th scope="col" class="py-sm px-md text-right"><span class="font-label text-label-md text-on-surface-muted">Total Amount</span></th>
+                  <th scope="col" class="py-sm px-md"><span class="font-label text-label-md text-on-surface-muted">Status</span></th>
+                  <th scope="col" class="py-sm px-md text-right"><span class="font-label text-label-md text-on-surface-muted">Bank File</span></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline">
+                <tr class="hover:bg-surface">
+                  <td class="py-md px-md font-label text-label-lg text-on-surface">Commercial Bank of Ethiopia (CBE)</td>
+                  <td class="py-md px-md font-body text-body-sm text-on-surface-muted tabular-nums">30 employees</td>
+                  <td class="py-md px-md text-right font-label text-label-lg text-on-surface tabular-nums">ETB 612,480.00</td>
+                  <td class="py-md px-md"><span class="px-sm py-xs rounded-full bg-success-container text-on-success-container font-label text-label-md">Confirmed paid</span></td>
+                  <td class="py-md px-md text-right">
+                    <button type="button" class="min-h-10 px-md py-xs rounded-md bg-surface-card border border-outline hover:bg-surface font-label text-label-lg text-on-surface inline-flex items-center gap-xs">
+                      <span class="material-symbols-outlined text-xl" aria-hidden="true">download</span>
+                      <span>Download CBE CSV</span>
+                    </button>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface">
+                  <td class="py-md px-md font-label text-label-lg text-on-surface">Dashen Bank</td>
+                  <td class="py-md px-md font-body text-body-sm text-on-surface-muted tabular-nums">10 employees</td>
+                  <td class="py-md px-md text-right font-label text-label-lg text-on-surface tabular-nums">ETB 228,450.00</td>
+                  <td class="py-md px-md"><span class="px-sm py-xs rounded-full bg-info-container text-on-info-container font-label text-label-md">Downloaded</span></td>
+                  <td class="py-md px-md text-right">
+                    <button type="button" class="min-h-10 px-md py-xs rounded-md bg-surface-card border border-outline hover:bg-surface font-label text-label-lg text-on-surface inline-flex items-center gap-xs">
+                      <span class="material-symbols-outlined text-xl" aria-hidden="true">download</span>
+                      <span>Download Dashen MT103</span>
+                    </button>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface">
+                  <td class="py-md px-md font-label text-label-lg text-on-surface">Telebirr</td>
+                  <td class="py-md px-md font-body text-body-sm text-on-surface-muted tabular-nums">8 employees</td>
+                  <td class="py-md px-md text-right font-label text-label-lg text-on-surface tabular-nums">ETB 117,600.00</td>
+                  <td class="py-md px-md"><span class="px-sm py-xs rounded-full bg-warning-container text-on-warning-container font-label text-label-md">Ready</span></td>
+                  <td class="py-md px-md text-right">
+                    <button type="button" class="min-h-10 px-md py-xs rounded-md bg-primary hover:bg-primary-hover text-on-primary font-label text-label-lg inline-flex items-center gap-xs">
+                      <span class="material-symbols-outlined text-xl" aria-hidden="true">download</span>
+                      <span>Download Telebirr Batch</span>
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Card 2: Statutory Filings (PAYE & Pension Schedules) -->
+        <section aria-label="Statutory filings" class="bg-surface-card border border-outline rounded-lg shadow-sm overflow-hidden">
+          <header class="p-md border-b border-outline">
+            <h2 data-design-text-token="title-lg" class="font-title text-title-lg text-on-surface">Statutory filings (Ministry of Revenue &amp; POESSA)</h2>
+            <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">Download official schedules and record receipt numbers once filed.</p>
+          </header>
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-outline bg-surface">
+                  <th scope="col" class="py-sm px-md"><span class="font-label text-label-md text-on-surface-muted">Filing Schedule</span></th>
+                  <th scope="col" class="py-sm px-md"><span class="font-label text-label-md text-on-surface-muted">Due Date</span></th>
+                  <th scope="col" class="py-sm px-md text-right"><span class="font-label text-label-md text-on-surface-muted">Amount</span></th>
+                  <th scope="col" class="py-sm px-md"><span class="font-label text-label-md text-on-surface-muted">Receipt / Status</span></th>
+                  <th scope="col" class="py-sm px-md text-right"><span class="font-label text-label-md text-on-surface-muted">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-outline">
+                <tr class="hover:bg-surface">
+                  <td class="py-md px-md">
+                    <p class="font-label text-label-lg text-on-surface">PAYE Income Tax Schedule</p>
+                    <p class="font-body text-body-sm text-on-surface-muted">Ministry of Revenue · 48 employees</p>
+                  </td>
+                  <td class="py-md px-md font-body text-body-sm text-on-surface">30 Nov 2026 · <span class="font-ethiopic">ህዳር 21, 2019</span></td>
+                  <td class="py-md px-md text-right font-label text-label-lg text-error tabular-nums">ETB 210,120.00</td>
+                  <td id="paye-status-cell" class="py-md px-md"><span class="px-sm py-xs rounded-full bg-warning-container text-on-warning-container font-label text-label-md">Pending filing</span></td>
+                  <td class="py-md px-md text-right">
+                    <div class="inline-flex items-center gap-xs">
+                      <button type="button" class="min-h-10 px-sm py-xs rounded-md bg-surface-card border border-outline hover:bg-surface font-label text-label-md text-on-surface whitespace-nowrap">Download for tax office</button>
+                      <button id="open-mark-filed-btn" type="button" class="min-h-10 px-sm py-xs rounded-md bg-primary hover:bg-primary-hover text-on-primary font-label text-label-md whitespace-nowrap">Mark filed</button>
+                    </div>
+                  </td>
+                </tr>
+                <tr class="hover:bg-surface">
+                  <td class="py-md px-md">
+                    <p class="font-label text-label-lg text-on-surface">POESSA Pension Schedule (Proclamation No. 1268/2022)</p>
+                    <p class="font-body text-body-sm text-on-surface-muted">Employee 7% (ETB 61,250.00) + Employer 11% (ETB 96,250.00)</p>
+                  </td>
+                  <td class="py-md px-md font-body text-body-sm text-on-surface">30 Nov 2026 · <span class="font-ethiopic">ህዳር 21, 2019</span></td>
+                  <td class="py-md px-md text-right font-label text-label-lg text-on-surface tabular-nums">ETB 157,500.00</td>
+                  <td class="py-md px-md">
+                    <div class="flex flex-col gap-xs">
+                      <span class="px-sm py-xs rounded-full bg-filed-container text-on-filed-container font-label text-label-md w-fit">Filed</span>
+                      <span class="font-label text-label-md text-on-surface-muted tabular-nums">Receipt #PO-2026-8841 · 29 Nov</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-md text-right">
+                    <button type="button" class="min-h-10 px-sm py-xs rounded-md bg-surface-card border border-outline hover:bg-surface font-label text-label-md text-on-surface whitespace-nowrap">Download for pension agency</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Mark Filed Receipt Modal -->
+  <div id="mark-filed-modal" class="hidden fixed inset-0 z-50 bg-on-surface/50 flex items-center justify-center p-md">
+    <div role="dialog" aria-modal="true" aria-labelledby="filed-modal-title" class="bg-surface-card border border-outline rounded-lg shadow-lg max-w-md w-full p-lg flex flex-col gap-md">
+      <header class="flex items-start justify-between gap-sm">
+        <div>
+          <h3 id="filed-modal-title" data-design-text-token="title-lg" class="font-title text-title-lg text-on-surface">Record Ministry of Revenue filing receipt</h3>
+          <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">PAYE Income Tax Schedule · ETB 210,120.00</p>
+        </div>
+        <button id="close-filed-modal" type="button" aria-label="Close" class="p-xs rounded-md text-on-surface-muted hover:bg-surface">
+          <span class="material-symbols-outlined text-xl" aria-hidden="true">close</span>
+        </button>
+      </header>
+
+      <form id="mark-filed-form" class="flex flex-col gap-md">
+        <div class="flex flex-col gap-xs">
+          <label for="receipt-input" class="font-label text-label-lg text-on-surface">Ministry of Revenue receipt number</label>
+          <input id="receipt-input" type="text" value="MOR-2026-11492" required class="min-h-10 rounded-md border border-outline bg-surface-card text-body-sm tabular-nums">
+        </div>
+        <div class="flex flex-col gap-xs">
+          <label for="filed-date-input" class="font-label text-label-lg text-on-surface">Filing date</label>
+          <input id="filed-date-input" type="text" value="30 Nov 2026" required class="min-h-10 rounded-md border border-outline bg-surface-card text-body-sm">
+          <span class="font-ethiopic text-ethiopic-sm text-on-surface-muted">ኅዳር 21, 2019</span>
+        </div>
+        <div class="flex items-center justify-end gap-sm pt-sm border-t border-outline">
+          <button id="cancel-filed-modal" type="button" class="min-h-10 px-md py-xs rounded-md bg-surface-card border border-outline hover:bg-surface text-on-surface font-label text-label-lg">Cancel</button>
+          <button type="submit" class="min-h-10 px-md py-xs rounded-md bg-primary hover:bg-primary-hover text-on-primary font-label text-label-lg">Save receipt</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const modal = document.getElementById('mark-filed-modal');
+    const openBtn = document.getElementById('open-mark-filed-btn');
+    const closeModal = () => modal.classList.add('hidden');
+    openBtn.addEventListener('click', () => modal.classList.remove('hidden'));
+    document.getElementById('close-filed-modal').addEventListener('click', closeModal);
+    document.getElementById('cancel-filed-modal').addEventListener('click', closeModal);
+    document.getElementById('mark-filed-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const receipt = document.getElementById('receipt-input').value.trim();
+      const dateStr = document.getElementById('filed-date-input').value.trim();
+      document.getElementById('paye-status-cell').innerHTML =
+        `<div class="flex flex-col gap-xs"><span class="px-sm py-xs rounded-full bg-filed-container text-on-filed-container font-label text-label-md w-fit">Filed</span><span class="font-label text-label-md text-on-surface-muted tabular-nums">Receipt #${receipt} · ${dateStr}</span></div>`;
+      openBtn.classList.add('hidden');
+      closeModal();
+    });
+  </script>
+
+
+</body></html>

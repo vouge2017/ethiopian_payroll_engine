@@ -1,0 +1,234 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign In — EthioPayroll</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'nav': '#11282B',
+        'on-nav': '#FFFFFF',
+        'primary': '#0B5F66',
+        'primary-hover': '#08494F',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#CEE7EB',
+        'on-primary-container': '#071F22',
+        'surface': '#F7F8FA',
+        'on-surface': '#0F172A',
+        'surface-card': '#FFFFFF',
+        'on-surface-card': '#0F172A',
+        'surface-subtle': '#E9F3F4',
+        'on-surface-muted': '#475569',
+        'outline': '#E2E8F0',
+        'outline-strong': '#CBD5E1',
+        'success': '#146C40',
+        'on-success': '#FFFFFF',
+        'success-container': '#C2FFD2',
+        'on-success-container': '#00210F',
+        'paid': '#146C40',
+        'on-paid': '#FFFFFF',
+        'paid-container': '#C2FFD2',
+        'on-paid-container': '#00210F',
+        'error': '#B42318',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFEDEA',
+        'on-error-container': '#410000',
+        'warning': '#7A4D00',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFEEDE',
+        'on-warning-container': '#2A1800',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E7F2FF',
+        'on-info-container': '#001D32',
+        'filed': '#6D28D9',
+        'on-filed': '#FFFFFF',
+        'filed-container': '#F7EDFF',
+        'on-filed-container': '#250059',
+        'draft-container': '#F1F5F9',
+        'on-draft-container': '#3F465C',
+        'accent-gold': '#C99A2E',
+        'on-accent-gold': '#261900',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '8px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '16px',
+        'lg': '24px',
+        'xl': '32px',
+        '2xl': '48px',
+        'sidebar': '248px',
+      },
+      fontFamily: {
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'ethiopic': ['"Noto Sans Ethiopic"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', fontWeight: '600' }],
+        'body-md': ['15px', { lineHeight: '22px', fontWeight: '400' }],
+        'body-md-mobile': ['16px', { lineHeight: '24px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', fontWeight: '500' }],
+        'ethiopic-md': ['15px', { lineHeight: '24px', fontWeight: '400' }],
+        'ethiopic-sm': ['13px', { lineHeight: '20px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'drawer-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'drawer-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'drawer-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Noto+Sans+Ethiopic:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-[1024px] grid grid-cols-1 lg:grid-cols-2" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <!-- Left Brand Panel -->
+    <section aria-label="EthioPayroll overview" class="bg-primary text-on-primary p-xl lg:p-2xl flex flex-col justify-between min-h-[1024px]" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="flex items-center gap-sm">
+        <div class="w-10 h-10 rounded-md bg-nav flex items-center justify-center shrink-0">
+          <svg viewBox="0 0 20 20" class="w-5 h-5 text-accent-gold fill-current" aria-hidden="true"><rect x="3" y="3" width="3" height="14" rx="1"></rect><rect x="3" y="3" width="14" height="3" rx="1"></rect><rect x="3" y="8.5" width="11" height="3" rx="1"></rect><rect x="3" y="14" width="14" height="3" rx="1"></rect></svg>
+        </div>
+        <span data-design-text-token="title-lg" class="font-title text-title-lg text-on-primary">EthioPayroll</span>
+      </div>
+
+      <div class="max-w-md flex flex-col gap-md">
+        <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-primary">
+          Payroll that follows Ethiopian law, explained.
+        </h1>
+        <p data-design-text-token="body-md" class="font-body text-body-md text-primary-container">
+          Calculated, approved, paid to CBE, Dashen, Awash, Bank of Abyssinia, or Telebirr, and filed for Ministry of Revenue and POESSA.
+        </p>
+      </div>
+
+      <div class="flex items-center gap-md text-primary-container">
+        <span data-design-text-token="body-sm" class="font-body text-body-sm">30 Nov 2026</span>
+        <span aria-hidden="true">·</span>
+        <span data-design-text-token="ethiopic-sm" class="font-ethiopic text-ethiopic-sm">ህዳር 21, 2019</span>
+      </div>
+    </section>
+
+    <!-- Right Sign In Form -->
+    <main class="flex flex-col justify-between p-lg lg:p-2xl bg-surface">
+      <div class="flex justify-end">
+        <div role="group" aria-label="Interface language" class="inline-flex items-center rounded-md border border-outline bg-surface-card p-xs gap-xs">
+          <button type="button" data-lang="en" class="lang-btn px-sm py-xs rounded-sm bg-primary-container text-on-primary-container font-label text-label-md">EN</button>
+          <button type="button" data-lang="am" class="lang-btn px-sm py-xs rounded-sm text-on-surface-muted hover:text-on-surface font-ethiopic text-ethiopic-sm">አማ</button>
+          <button type="button" data-lang="om" class="lang-btn px-sm py-xs rounded-sm text-on-surface-muted hover:text-on-surface font-label text-label-md">OM</button>
+        </div>
+      </div>
+
+      <div class="w-full max-w-md mx-auto bg-surface-card border border-outline rounded-lg p-lg shadow-sm flex flex-col gap-lg">
+        <header class="flex flex-col gap-xs">
+          <h2 id="signin-heading" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-on-surface">Sign in</h2>
+          <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted">Use your registered phone number or work email.</p>
+        </header>
+
+        <!-- Auth Mode Toggle -->
+        <div role="tablist" aria-label="Sign in method" class="grid grid-cols-2 gap-xs p-xs rounded-md bg-surface border border-outline">
+          <button type="button" id="tab-phone" role="tab" aria-selected="true" class="min-h-10 rounded-sm bg-surface-card text-on-surface shadow-sm font-label text-label-lg">Phone (+251)</button>
+          <button type="button" id="tab-email" role="tab" aria-selected="false" class="min-h-10 rounded-sm text-on-surface-muted hover:text-on-surface font-label text-label-lg">Email</button>
+        </div>
+
+        <form class="flex flex-col gap-md">
+          <div id="phone-field" class="flex flex-col gap-xs">
+            <label for="phone-input" data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Phone number</label>
+            <div class="flex items-stretch">
+              <span class="inline-flex items-center px-md rounded-l-md border border-r-0 border-outline bg-surface text-on-surface-muted font-label text-label-lg tabular-nums">+251</span>
+              <input id="phone-input" type="tel" placeholder="91 123 4567" class="flex-1 min-h-10 rounded-r-md border border-outline bg-surface-card text-body-md text-on-surface tabular-nums focus:border-primary focus:ring-primary">
+            </div>
+          </div>
+
+          <div id="email-field" class="hidden flex flex-col gap-xs">
+            <label for="email-input" data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Work email</label>
+            <input id="email-input" type="email" placeholder="abebe@testtrading.et" class="min-h-10 rounded-md border border-outline bg-surface-card text-body-md text-on-surface focus:border-primary focus:ring-primary">
+          </div>
+
+          <div class="flex flex-col gap-xs">
+            <div class="flex items-center justify-between">
+              <label for="password-input" data-design-text-token="label-lg" class="font-label text-label-lg text-on-surface">Password</label>
+              <a href="#forgot" data-design-text-token="label-md" class="font-label text-label-md text-primary hover:underline">Forgot password?</a>
+            </div>
+            <div class="relative">
+              <input id="password-input" type="password" value="••••••••••••" class="w-full min-h-10 pr-10 rounded-md border border-outline bg-surface-card text-body-md text-on-surface focus:border-primary focus:ring-primary">
+              <button type="button" id="toggle-pw" aria-label="Show password" class="absolute right-2 top-1/2 -translate-y-1/2 p-xs text-on-surface-muted hover:text-on-surface">
+                <span class="material-symbols-outlined text-xl" aria-hidden="true">visibility</span>
+              </button>
+            </div>
+          </div>
+
+          <label class="inline-flex items-center gap-sm cursor-pointer">
+            <input type="checkbox" checked class="rounded-sm border-outline-strong text-primary focus:ring-primary">
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface">Remember me on this device</span>
+          </label>
+
+          <!-- COMPONENT: button-primary -->
+          <button type="submit" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full min-h-10 px-lg py-sm rounded-md bg-primary hover:bg-primary-hover text-on-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Sign in</span>
+          </button>
+        </form>
+      </div>
+
+      <p data-design-text-token="body-sm" class="font-body text-body-sm text-on-surface-muted text-center">
+        Protected by Ethiopian Data Protection &amp; bank-grade encryption.
+      </p>
+    </main>
+  </div>
+
+  <script>
+    const tabPhone = document.getElementById('tab-phone');
+    const tabEmail = document.getElementById('tab-email');
+    const phoneField = document.getElementById('phone-field');
+    const emailField = document.getElementById('email-field');
+    tabPhone.addEventListener('click', () => {
+      phoneField.classList.remove('hidden'); emailField.classList.add('hidden');
+      tabPhone.classList.add('bg-surface-card', 'text-on-surface', 'shadow-sm');
+      tabEmail.classList.remove('bg-surface-card', 'text-on-surface', 'shadow-sm');
+    });
+    tabEmail.addEventListener('click', () => {
+      emailField.classList.remove('hidden'); phoneField.classList.add('hidden');
+      tabEmail.classList.add('bg-surface-card', 'text-on-surface', 'shadow-sm');
+      tabPhone.classList.remove('bg-surface-card', 'text-on-surface', 'shadow-sm');
+    });
+    document.getElementById('toggle-pw').addEventListener('click', () => {
+      const pw = document.getElementById('password-input');
+      pw.type = pw.type === 'password' ? 'text' : 'password';
+    });
+  </script>
+
+
+</body></html>

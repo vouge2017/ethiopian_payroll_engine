@@ -1,0 +1,223 @@
+/* =============================================
+   ETHIOPAYROLL TOKENS 2026 — "Bank-Grade Ledger"
+   Source: docs/design/stitch-v3/ethiopayroll_design_system.md
+   Loaded LAST so it re-skins every existing screen by overriding the
+   variables in design-system.css. Visual only: no layout, no logic.
+   ============================================= */
+
+/* Light theme (default). Dark mode keeps design-system.css values below. */
+:root:not([data-theme="dark"]) {
+    /* Brand: Deep Spruce Teal + Pine navigation */
+    --brand-primary: #0B5F66;
+    --brand-primary-hover: #08494F;
+    --brand-primary-container: #0B5F66;
+    --brand-primary-light: #CEE7EB;
+    --brand-primary-soft: #E9F3F4;
+    --brand-secondary: #475569;
+    --brand-accent-gold: #C99A2E;
+
+    /* Semantic (functional only) */
+    --color-success: #146C40;
+    --color-success-light: #C2FFD2;
+    --color-success-hover: #0F5531;
+    --color-success-text: #146C40;
+    --color-warning: #7A4D00;
+    --color-warning-light: #FFEEDE;
+    --color-warning-text: #7A4D00;
+    --color-danger: #B42318;
+    --color-danger-light: #FFEDEA;
+    --color-danger-hover: #912018;
+    --color-danger-text: #B42318;
+    --color-info: #0369A1;
+    --color-info-light: #E7F2FF;
+    --color-info-text: #0369A1;
+    --color-filed: #6D28D9;
+    --color-filed-light: #F7EDFF;
+    --color-draft-light: #F1F5F9;
+    --color-draft-text: #3F465C;
+
+    /* Neutrals: slate */
+    --gray-50: #F7F8FA;
+    --gray-100: #F1F5F9;
+    --gray-200: #E2E8F0;
+    --gray-300: #CBD5E1;
+    --gray-400: #94A3B8;
+    --gray-500: #475569;
+    --gray-600: #334155;
+    --gray-700: #1E293B;
+    --gray-800: #0F172A;
+    --gray-900: #020617;
+
+    /* Surfaces */
+    --bg-primary: #FFFFFF;
+    --bg-secondary: #F7F8FA;
+    --bg-tertiary: #E9F3F4;
+    --bg-sidebar: #11282B;
+    --bg-sidebar-hover: rgba(255, 255, 255, 0.08);
+    --bg-sidebar-active: #0B5F66;
+
+    /* Ink */
+    --text-primary: #0F172A;
+    --text-secondary: #475569;
+    --text-tertiary: #64748B;
+    --text-inverse: #FFFFFF;
+    --text-link: #0B5F66;
+
+    /* Borders */
+    --border-light: #E2E8F0;
+    --border-medium: #CBD5E1;
+    --border-focus: #0B5F66;
+
+    /* One subtle shadow, no glow */
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+    --shadow-md: 0 1px 2px rgba(15, 23, 42, 0.06);
+    --shadow-glow: 0 0 0 3px rgba(11, 95, 102, 0.20);
+
+    /* Shapes: 12 cards, 8 controls, 4 tight, pill chips */
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --radius-xl: 12px;
+    --radius-2xl: 12px;
+
+    --sidebar-width: 248px;
+
+    /* Bootstrap bridge, so .btn-primary, links, focus rings, badges follow */
+    --bs-primary: #0B5F66;
+    --bs-primary-rgb: 11, 95, 102;
+    --bs-success: #146C40;
+    --bs-success-rgb: 20, 108, 64;
+    --bs-danger: #B42318;
+    --bs-danger-rgb: 180, 35, 24;
+    --bs-warning-rgb: 122, 77, 0;
+    --bs-info-rgb: 3, 105, 161;
+    --bs-link-color: #0B5F66;
+    --bs-link-color-rgb: 11, 95, 102;
+    --bs-link-hover-color: #08494F;
+    --bs-link-hover-color-rgb: 8, 73, 79;
+    --bs-body-color: #0F172A;
+    --bs-body-bg: #F7F8FA;
+    --bs-border-color: #E2E8F0;
+    --bs-border-radius: 8px;
+    --bs-border-radius-lg: 12px;
+    --bs-focus-ring-color: rgba(11, 95, 102, 0.25);
+}
+
+/* Body type: 15px desktop, 16px mobile (no zoom on inputs) */
+body {
+    font-size: 15px;
+    line-height: 22px;
+}
+@media (max-width: 767.98px) {
+    body { font-size: 16px; line-height: 24px; }
+}
+
+/* Calm headings: weight 600, never shouting */
+h1, h2, h3, h4, h5, h6 { font-weight: 600; letter-spacing: -0.2px; }
+
+/* Cards: border + one subtle shadow, no hover lift */
+.card,
+.card:hover {
+    box-shadow: var(--shadow-sm);
+    transform: none;
+}
+
+/* Buttons: 40px desktop / 48px mobile, 8px radius, no glow or lift */
+.btn {
+    border-radius: var(--radius-md);
+    min-height: 40px;
+    font-weight: 500;
+}
+.btn-sm { min-height: 32px; }
+@media (max-width: 767.98px) {
+    .btn:not(.btn-sm):not(.btn-close) { min-height: 48px; }
+}
+.btn-primary,
+.btn-primary:focus {
+    background: var(--brand-primary);
+    border-color: var(--brand-primary);
+    color: #FFFFFF;
+}
+.btn-primary:hover,
+.btn-primary:active {
+    background: var(--brand-primary-hover) !important;
+    border-color: var(--brand-primary-hover) !important;
+    box-shadow: none;
+    transform: none;
+}
+.btn-outline-primary { color: var(--brand-primary); border-color: var(--brand-primary); }
+.btn-outline-primary:hover { background: var(--brand-primary); border-color: var(--brand-primary); color: #FFFFFF; box-shadow: none; }
+.btn-success:hover,
+.btn-outline-primary:hover,
+.btn-danger:hover { box-shadow: none; transform: none; }
+
+/* Inputs: 8px radius, teal focus ring */
+.form-control,
+.form-select { border-radius: var(--radius-md); border-color: var(--border-medium); }
+.form-control:focus,
+.form-select:focus { border-color: var(--border-focus); box-shadow: var(--shadow-glow); }
+
+/* Status chips: pill shape, semantic tints */
+.badge { border-radius: 9999px; font-weight: 500; }
+.badge.bg-success, .badge.text-bg-success { background: var(--color-success-light) !important; color: var(--color-success) !important; }
+.badge.bg-danger, .badge.text-bg-danger { background: var(--color-danger-light) !important; color: var(--color-danger) !important; }
+.badge.bg-warning, .badge.text-bg-warning { background: var(--color-warning-light) !important; color: var(--color-warning) !important; }
+.badge.bg-info, .badge.text-bg-info { background: var(--color-info-light) !important; color: var(--color-info) !important; }
+.badge.bg-secondary, .badge.text-bg-secondary { background: var(--color-draft-light) !important; color: var(--color-draft-text) !important; }
+
+/* Alerts: tinted surface, semantic ink, no heavy borders */
+.alert { border-radius: var(--radius-lg); border-width: 1px; }
+.alert-success { background: var(--color-success-light); color: var(--color-success); border-color: transparent; }
+.alert-danger { background: var(--color-danger-light); color: var(--color-danger); border-color: transparent; }
+.alert-warning { background: var(--color-warning-light); color: var(--color-warning); border-color: transparent; }
+.alert-info { background: var(--color-info-light); color: var(--color-info); border-color: transparent; }
+
+/* Sidebar: pine background, solid teal active item, no glow stripe */
+.sidebar-nav .nav-link { border-radius: var(--radius-md); }
+.sidebar-nav .nav-link.active {
+    background: var(--bg-sidebar-active);
+    color: #FFFFFF;
+}
+.sidebar-nav .nav-link.active::before { display: none; }
+
+/* Money: tabular figures everywhere numbers line up */
+table td, table th,
+.money, .amount, .currency, .text-end {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Tables: hairline rows, slate header */
+.table > :not(caption) > * > * { border-bottom-color: var(--border-light); }
+.table thead th {
+    color: var(--text-secondary);
+    font-weight: 500;
+    font-size: 13px;
+    background: var(--bg-secondary);
+}
+
+/* Logo mark: gold accent reserved for brand only */
+.brand-logo .brand-mark,
+.brand-mark { color: var(--brand-accent-gold); }
+
+/* Dark mode keeps working: re-tint the teal for dark surfaces */
+:root[data-theme="dark"] {
+    --brand-primary: #0B5F66;
+    --brand-primary-hover: #08494F;
+    --border-focus: #0B5F66;
+    --bs-primary: #0B5F66;
+    --bs-primary-rgb: 11, 95, 102;
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --radius-xl: 12px;
+    --radius-2xl: 12px;
+    --sidebar-width: 248px;
+    --bg-sidebar: #0A1A1C;
+    --bg-sidebar-active: #0B5F66;
+    --brand-primary-light: #0A3A3E;
+    --brand-primary-soft: #0A3A3E;
+    --text-link: #7CC4CB;
+    --bs-link-color: #7CC4CB;
+    --bs-body-bg: #191b24;
+    --bs-body-color: #eff0fd;
+}

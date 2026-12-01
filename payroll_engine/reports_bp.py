@@ -414,11 +414,11 @@ def analytics():
     cid = company.id
     year = request.args.get('year', date.today().year, type=int)
 
-    # Get all completed runs for the year
+    # Get all completed/locked runs for the year
     runs = (
         PayrollRun.query.filter(
             PayrollRun.company_id == cid,
-            PayrollRun.status == 'completed',
+            PayrollRun.status.in_(('completed', 'locked')),
             db.extract('year', PayrollRun.run_date) == year,
         )
         .order_by(PayrollRun.run_date)
@@ -430,16 +430,19 @@ def analytics():
     # ── Department Cost Analysis (single query) ──
     dept_costs = {}
     if run_ids:
+        from decimal import Decimal, ROUND_HALF_UP
+
+        Q = Decimal('0.01')
         payslips = Payslip.query.filter(Payslip.payroll_run_id.in_(run_ids), Payslip.company_id == _company_id()).all()
         for ps in payslips:
             emp = ps.employee
             dept = emp.department or 'Unassigned'
             if dept not in dept_costs:
-                dept_costs[dept] = {'gross': 0, 'tax': 0, 'pension': 0, 'net': 0, 'count': 0}
-            dept_costs[dept]['gross'] += float(ps.gross_salary or 0)
-            dept_costs[dept]['tax'] += float(ps.tax or 0)
-            dept_costs[dept]['pension'] += float(ps.employee_pension or 0)
-            dept_costs[dept]['net'] += float(ps.net_pay or 0)
+                dept_costs[dept] = {'gross': Decimal('0'), 'tax': Decimal('0'), 'pension': Decimal('0'), 'net': Decimal('0'), 'count': 0}
+            dept_costs[dept]['gross'] = (dept_costs[dept]['gross'] + (ps.gross_salary or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['tax'] = (dept_costs[dept]['tax'] + (ps.tax or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['pension'] = (dept_costs[dept]['pension'] + (ps.employee_pension or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['net'] = (dept_costs[dept]['net'] + (ps.net_pay or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             dept_costs[dept]['count'] += 1
 
     # ── Overtime Analysis (single query for entire year) ──
@@ -456,9 +459,8 @@ def analytics():
         for e in ot_entries:
             month_key = e.date.strftime('%Y-%m')
             if month_key not in overtime_by_month:
-                overtime_by_month[month_key] = {'hours': 0, 'amount': 0, 'employees': set()}
-            overtime_by_month[month_key]['hours'] += float(e.hours or 0)
-            overtime_by_month[month_key]['amount'] += float(e.amount or 0)
+                overtime_by_month[month_key] = {'hours': Decimal('0'), 'employees': set()}
+            overtime_by_month[month_key]['hours'] = (overtime_by_month[month_key]['hours'] + (e.hours or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             overtime_by_month[month_key]['employees'].add(e.employee_id)
         # Convert sets to counts
         for v in overtime_by_month.values():
@@ -482,7 +484,7 @@ def analytics():
 
     leave_days_by_emp = {}
     for l in approved_leaves:
-        leave_days_by_emp[l.employee_id] = leave_days_by_emp.get(l.employee_id, 0) + (l.total_days or 0)
+        leave_days_by_emp[l.employee_id] = leave_days_by_emp.get(l.employee_id, 0) + (l.days_requested or 0)
 
     leave_balances = LeaveBalance.query.filter(
         LeaveBalance.company_id == cid,
@@ -490,7 +492,7 @@ def analytics():
     ).all()
     balance_by_emp = {}
     for lb in leave_balances:
-        balance_by_emp[lb.employee_id] = balance_by_emp.get(lb.employee_id, 0) + (lb.total_entitled or 0)
+        balance_by_emp[lb.employee_id] = balance_by_emp.get(lb.employee_id, 0) + (lb.entitled or 0)
 
     leave_data = []
     for emp in employees:
@@ -556,7 +558,7 @@ def export_analytics():
     runs = (
         PayrollRun.query.filter(
             PayrollRun.company_id == cid,
-            PayrollRun.status == 'completed',
+            PayrollRun.status.in_(('completed', 'locked')),
             db.extract('year', PayrollRun.run_date) == year,
         )
         .order_by(PayrollRun.run_date)
@@ -572,16 +574,19 @@ def export_analytics():
     writer.writerow(['Department', 'Employees', 'Gross (ETB)', 'Tax (ETB)', 'Pension (ETB)', 'Net (ETB)', 'Avg Gross'])
     if run_ids:
         payslips = Payslip.query.filter(Payslip.payroll_run_id.in_(run_ids), Payslip.company_id == _company_id()).all()
+        from decimal import Decimal, ROUND_HALF_UP
+
+        Q = Decimal('0.01')
         dept_costs = {}
         for ps in payslips:
             emp = ps.employee
             dept = emp.department or 'Unassigned'
             if dept not in dept_costs:
-                dept_costs[dept] = {'gross': 0, 'tax': 0, 'pension': 0, 'net': 0, 'count': 0}
-            dept_costs[dept]['gross'] += float(ps.gross_salary or 0)
-            dept_costs[dept]['tax'] += float(ps.tax or 0)
-            dept_costs[dept]['pension'] += float(ps.employee_pension or 0)
-            dept_costs[dept]['net'] += float(ps.net_pay or 0)
+                dept_costs[dept] = {'gross': Decimal('0'), 'tax': Decimal('0'), 'pension': Decimal('0'), 'net': Decimal('0'), 'count': 0}
+            dept_costs[dept]['gross'] = (dept_costs[dept]['gross'] + (ps.gross_salary or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['tax'] = (dept_costs[dept]['tax'] + (ps.tax or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['pension'] = (dept_costs[dept]['pension'] + (ps.employee_pension or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['net'] = (dept_costs[dept]['net'] + (ps.net_pay or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             dept_costs[dept]['count'] += 1
         for dept, d in sorted(dept_costs.items()):
             avg = d['gross'] / d['count'] if d['count'] else 0
@@ -589,11 +594,11 @@ def export_analytics():
                 [
                     dept,
                     d['count'],
-                    f'{d["gross"]:.0f}',
-                    f'{d["tax"]:.0f}',
-                    f'{d["pension"]:.0f}',
-                    f'{d["net"]:.0f}',
-                    f'{avg:.0f}',
+                    f'{d["gross"]:.2f}',
+                    f'{d["tax"]:.2f}',
+                    f'{d["pension"]:.2f}',
+                    f'{d["net"]:.2f}',
+                    f'{avg:.2f}',
                 ]
             )
 
@@ -601,7 +606,7 @@ def export_analytics():
 
     # ── Overtime by Month ──
     writer.writerow(['OVERTIME BY MONTH'])
-    writer.writerow(['Month', 'Employees', 'Hours', 'Amount (ETB)', 'Status'])
+    writer.writerow(['Month', 'Employees', 'Hours', 'Status'])
     if runs:
         first_date = runs[0].run_date
         last_date = runs[-1].run_date
@@ -614,15 +619,14 @@ def export_analytics():
         for e in ot_entries:
             month_key = e.date.strftime('%Y-%m')
             if month_key not in overtime_by_month:
-                overtime_by_month[month_key] = {'hours': 0, 'amount': 0, 'employees': set()}
-            overtime_by_month[month_key]['hours'] += float(e.hours or 0)
-            overtime_by_month[month_key]['amount'] += float(e.amount or 0)
+                overtime_by_month[month_key] = {'hours': Decimal('0'), 'employees': set()}
+            overtime_by_month[month_key]['hours'] = (overtime_by_month[month_key]['hours'] + (e.hours or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             overtime_by_month[month_key]['employees'].add(e.employee_id)
         for month_key in sorted(overtime_by_month.keys()):
             d = overtime_by_month[month_key]
             hours = d['hours']
             status = 'Over limit' if hours > 100 else 'Near limit' if hours > 80 else 'OK'
-            writer.writerow([month_key, len(d['employees']), f'{hours:.1f}', f'{d["amount"]:.0f}', status])
+            writer.writerow([month_key, len(d['employees']), f'{hours:.1f}', status])
 
     writer.writerow([])
 
@@ -640,9 +644,9 @@ def export_analytics():
         ).all()
         leave_days = {}
         for l in approved_leaves:
-            leave_days[l.employee_id] = leave_days.get(l.employee_id, 0) + (l.total_days or 0)
+            leave_days[l.employee_id] = leave_days.get(l.employee_id, 0) + (l.days_requested or 0)
         balances = LeaveBalance.query.filter(LeaveBalance.company_id == cid, LeaveBalance.year == year).all()
-        balance_map = {lb.employee_id: lb.total_entitled or 0 for lb in balances}
+        balance_map = {lb.employee_id: lb.entitled or 0 for lb in balances}
         for emp in sorted(employees, key=lambda e: e.name):
             taken = leave_days.get(emp.id, 0)
             bal = balance_map.get(emp.id, 0)

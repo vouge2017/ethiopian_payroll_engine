@@ -177,7 +177,7 @@ class TestDisbursementProgress:
         assert b'Changed Name' not in response.data
 
     @pytest.mark.parametrize(
-        'context', [None, {'payment_snapshot': {'id': 'EMP001', 'name': 'Abebe Kebede', 'bank': '1000123456789'}}]
+        'context', [None, {'payment_snapshot': {'id': 'EMP001', 'name': 'Abebe Kebede', 'bank': 'not-a-bank-account'}}]
     )
     def test_missing_approved_destination_blocks_payment_outputs(self, app, context):
         cid, _oid, rid = _setup(app)

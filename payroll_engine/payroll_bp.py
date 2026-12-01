@@ -2211,7 +2211,7 @@ def disbursement_progress(run_id):
 
     run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
 
-    if run.status != 'completed':
+    if run.status not in ('completed', 'locked'):
         flash('Payroll must be completed before disbursement.', 'warning')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
@@ -2234,8 +2234,15 @@ def disbursement_progress(run_id):
     try:
         payments = payment_rows_for_payslips(payslips)
     except ValueError as exc:
-        flash(str(exc), 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
+
+        return render_template(
+            'disbursement_progress.html',
+            run=run,
+            employees=[],
+            total_net=Decimal('0'),
+            bank_summary=[],
+            payment_error=str(exc),
+        )
 
     for payment in payments:
         bank_raw = (payment['bank'] or '').strip()

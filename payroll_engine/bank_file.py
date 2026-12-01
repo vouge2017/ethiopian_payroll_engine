@@ -102,6 +102,32 @@ class MissingPaymentSnapshotError(ValueError):
 MISSING_CORRECTION_MESSAGE = 'Approved correction is missing for an adjustment. Contact support before exporting.'
 
 
+def normalise_payment_account(account):
+    """Normalise a stored payment account to '<channel>:<number>'.
+
+    Accepts the prefixed form the snapshot normally stores ('cbe:1000...') and the
+    bare account numbers that the employee forms can produce, inferring the
+    channel from the account number pattern. Returns the original value unchanged
+    when no channel can be inferred.
+    """
+    if not isinstance(account, str):
+        return account
+    account = account.strip()
+    if not account:
+        return account
+    if ':' in account:
+        channel, _, number = account.partition(':')
+        channel = channel.strip().lower()
+        number = number.strip()
+        if channel and number and channel in ACCOUNT_PATTERNS:
+            return f'{channel}:{number}'
+        return account
+    for key, info in ACCOUNT_PATTERNS.items():
+        if re.match(info['pattern'], account):
+            return f'{key}:{account}'
+    return account
+
+
 def payment_rows_for_payslips(payslips) -> list[dict[str, Any]]:
     """Build disbursement rows only from retained approval facts."""
     from payroll_engine.services.worksheet_review import published_row
@@ -116,7 +142,7 @@ def payment_rows_for_payslips(payslips) -> list[dict[str, Any]]:
             snapshot = context.get('payment_snapshot') or context.get('employee') or {}
         employee_id = snapshot.get('id')
         name = snapshot.get('name')
-        account = snapshot.get('bank')
+        account = normalise_payment_account(snapshot.get('bank'))
         net = snapshot.get('net', payslip.net_pay)
         if (
             not employee_id
@@ -127,8 +153,11 @@ def payment_rows_for_payslips(payslips) -> list[dict[str, Any]]:
             or payment_channel(account) not in ACCOUNT_PATTERNS
             or net is None
         ):
+            detail = ''
+            if employee_id or name:
+                detail = f' for {name or employee_id}'
             raise MissingPaymentSnapshotError(
-                'Approved payment details are missing. Contact support for an audited correction before exporting.'
+                f'Approved payment details are missing{detail}. Contact support for an audited correction before exporting.'
             )
 
         rows.append(

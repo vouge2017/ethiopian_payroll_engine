@@ -61,6 +61,7 @@ COLUMN_LIBRARY = [
     },
     {'key': 'total_taxable', 'label': 'Total Taxable', 'data_path': 'taxable', 'group': 'tax'},
     {'key': 'tax_withheld', 'label': 'Tax withheld', 'data_path': 'tax', 'group': 'tax'},
+    {'key': 'cost_sharing', 'label': 'Cost Sharing', 'data_path': '_pay_item:cost_sharing', 'group': 'deduction'},
     # Employee info
     {'key': 'employee_id', 'label': 'Employee ID', 'data_path': 'employee.employee_id', 'group': 'employee'},
     {'key': 'tin', 'label': 'TIN', 'data_path': 'employee.tin', 'group': 'employee'},
@@ -91,33 +92,36 @@ COLUMN_LIBRARY = [
 # Source: Real ERCA filing (147 employees, Sene/June 2026)
 ERCA_DEFAULT_COLUMNS = [
     {'key': 'employee_name', 'label': 'Employee Full Name', 'data_path': 'employee.name', 'enabled': True, 'order': 0},
-    {'key': 'start_date', 'label': 'Start Date', 'data_path': 'employee.start_date', 'enabled': True, 'order': 1},
-    {'key': 'end_date', 'label': 'End Date', 'data_path': '_end_date', 'enabled': True, 'order': 2},
-    {'key': 'basic_salary', 'label': 'Basic Salary', 'data_path': 'employee.basic_salary', 'enabled': True, 'order': 3},
+    {'key': 'tin', 'label': 'TIN', 'data_path': 'employee.tin', 'enabled': True, 'order': 1},
+    {'key': 'start_date', 'label': 'Start Date', 'data_path': 'employee.start_date', 'enabled': True, 'order': 2},
+    {'key': 'end_date', 'label': 'End Date', 'data_path': '_end_date', 'enabled': True, 'order': 3},
+    {'key': 'basic_salary', 'label': 'Basic Salary', 'data_path': 'employee.basic_salary', 'enabled': True, 'order': 4},
     {
         'key': 'transport_allowance',
         'label': 'Transport Allowance',
         'data_path': '_transport_allowance',
         'enabled': True,
-        'order': 4,
+        'order': 5,
     },
     {
         'key': 'taxable_transport',
         'label': 'Taxable Transport Allowance',
         'data_path': '_taxable_transport',
         'enabled': True,
-        'order': 5,
+        'order': 6,
     },
-    {'key': 'overtime_pay', 'label': 'Over Time', 'data_path': 'overtime_pay', 'enabled': True, 'order': 6},
+    {'key': 'overtime_pay', 'label': 'Over Time', 'data_path': 'overtime_pay', 'enabled': True, 'order': 7},
     {
         'key': 'other_taxable',
         'label': 'Other Taxable Benefit',
         'data_path': '_other_taxable',
         'enabled': True,
-        'order': 7,
+        'order': 8,
     },
-    {'key': 'total_taxable', 'label': 'Total Taxable', 'data_path': 'taxable', 'enabled': True, 'order': 8},
-    {'key': 'tax_withheld', 'label': 'Tax withheld', 'data_path': 'tax', 'enabled': True, 'order': 9},
+    {'key': 'total_taxable', 'label': 'Total Taxable', 'data_path': 'taxable', 'enabled': True, 'order': 9},
+    {'key': 'tax_withheld', 'label': 'Tax withheld', 'data_path': 'tax', 'enabled': True, 'order': 10},
+    {'key': 'cost_sharing', 'label': 'Cost Sharing', 'data_path': '_pay_item:cost_sharing', 'enabled': True, 'order': 11},
+    {'key': 'net_pay', 'label': 'Net Pay', 'data_path': 'net', 'enabled': True, 'order': 12},
 ]
 
 
@@ -349,6 +353,17 @@ def _pay_item_amount(payslip, key, mode=None, snapshot=_SNAPSHOT_UNSET):
         for li in line_items
         if isinstance(li, dict) and li.get('item_key') == key and li.get('classification') == 'earning'
     ]
+
+    # Bonus lines recorded under a foreign key (e.g. a legacy allowance record
+    # with allowance_type 'transport' and custom_type_name 'Bonus') must not be
+    # attributed to that key's column. Filter them out here so the report layer
+    # attributes the money correctly even though line_items still carry the key.
+    def _is_bonus_line(li):
+        return 'bonus' in str(li.get('item_label') or '').lower()
+
+    if key == 'transport':
+        lines = [li for li in lines if not _is_bonus_line(li)]
+
     if mode == 'taxable':
         from payroll_engine.item_snapshot import snapshot_item
 
@@ -358,6 +373,22 @@ def _pay_item_amount(payslip, key, mode=None, snapshot=_SNAPSHOT_UNSET):
         if not lines:
             return Decimal('0.00')
         item = snapshot_item(frozen, payslip.company_id, key)
+        # Non-catalog, always-taxable bonus keys are not in any snapshot but are
+        # fully taxable by construction (monthly worksheet bonus, approved
+        # overtime/bonus adjustments). Attribute their full amount instead of
+        # leaving the column blank.
+        if item is None and key in ('worksheet_bonus', 'approved_bonus', 'approved_overtime'):
+            total = Decimal('0')
+            for li in lines:
+                if li.get('item_key') != key:
+                    continue
+                if li.get('classification') not in ('earning', 'deduction'):
+                    continue
+                try:
+                    total += Decimal(str(li.get('earned_amount') or 0))
+                except (InvalidOperation, TypeError, ValueError):
+                    continue
+            return total.quantize(Decimal('0.01'))
         if item is None or item.get('tax_treatment') not in ('taxable', 'exempt', 'partial'):
             return ''
         if item['tax_treatment'] == 'exempt':
@@ -381,7 +412,7 @@ def _pay_item_amount(payslip, key, mode=None, snapshot=_SNAPSHOT_UNSET):
         line_items = lines
 
     total = Decimal('0')
-    for li in line_items:
+    for li in lines:
         if li.get('item_key') != key:
             continue
         if li.get('classification') not in ('earning', 'deduction'):
@@ -406,14 +437,31 @@ def _allowance_breakdown(payslip, path, snapshot=_SNAPSHOT_UNSET):
     from decimal import Decimal
 
     keys = {li.get('item_key') for li in lines if isinstance(li, dict) and li.get('classification') == 'earning'}
-    keys -= {'basic_salary', 'transport', 'overtime'}
+    keys -= {'basic_salary', 'overtime'}
+    # 'transport' key lines are handled by the transport column, except legacy
+    # bonus records that were stored under the transport key: those belong in
+    # Other Taxable Benefit.
     total = Decimal('0.00')
+    bonus_transport = Decimal('0.00')
+    for li in lines:
+        if not isinstance(li, dict) or li.get('classification') != 'earning':
+            continue
+        if li.get('item_key') == 'transport' and 'bonus' in str(li.get('item_label') or '').lower():
+            try:
+                bonus_transport += Decimal(str(li.get('earned_amount') or 0))
+            except (InvalidOperation, TypeError, ValueError):
+                pass
+    if bonus_transport:
+        total += bonus_transport
+
     for key in keys:
+        if key == 'transport':
+            continue
         amount = _pay_item_amount(payslip, key, 'taxable', frozen)
         if amount == '':
             return ''
         total += amount
-    return total
+    return total.quantize(Decimal('0.01')) if total != Decimal('0.00') else total
 
 
 # Payslip figures stored at approval. Report templates historically used these

@@ -147,7 +147,37 @@ Fatima Mohamed	0944567890	15000"
                 <input type="password" id="salary_password" class="form-control" autocomplete="current-password">
             </div>
 
-            <div class="onboarding-actions">
+            <div id="import-row-errors" class="mb-3" style="display: none;">
+                <div class="alert alert-danger" role="alert" style="border-radius: var(--radius-lg); font-size: var(--text-sm);">
+                    <i class="bi bi-exclamation-octagon me-2"></i>
+                    <strong id="import-error-count"></strong>
+                    <p class="mb-2 mt-1">Nothing was imported. Fix these rows and try again, or skip them.</p>
+                    <div class="table-responsive" style="max-height: 320px; overflow-y: auto;">
+                        <table class="table table-sm mb-0">
+                            <thead style="position: sticky; top: 0; background: var(--bg-primary); z-index: 1;">
+                                <tr>
+                                    <th scope="col" style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">Row</th>
+                                    <th scope="col" style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">Column</th>
+                                    <th scope="col" style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">What to fix</th>
+                                </tr>
+                            </thead>
+                            <tbody id="import-error-body"></tbody>
+                        </table>
+                    </div>
+                    <p id="import-error-note" class="mb-0 mt-2" style="display: none;"></p>
+                </div>
+                <div class="d-flex gap-2 flex-wrap">
+                    <button type="button" class="onboarding-btn-next" onclick="fixImportFile()">
+                        Fix the file and try again
+                        <span class="material-symbols-outlined">edit</span>
+                    </button>
+                    <button type="button" class="onboarding-btn-back" id="skip-bad-rows-btn" onclick="importEmployees(true)">
+                        Skip these rows and import the rest
+                    </button>
+                </div>
+            </div>
+
+            <div class="onboarding-actions" id="preview-actions">
                 <button type="button" class="onboarding-btn-back" onclick="goBack()">
                     <i class="bi bi-arrow-left"></i> Back
                 </button>
@@ -176,8 +206,12 @@ Fatima Mohamed	0944567890	15000"
                 </div>
             </div>
 
-            <div class="onboarding-actions" style="justify-content: center; margin-top: var(--space-8);">
-                <a href="{{ url_for('main.index') }}" class="onboarding-btn-next" style="text-decoration: none;">
+            <div class="onboarding-actions" style="justify-content: center; margin-top: var(--space-8); flex-wrap: wrap;">
+                <a href="{{ url_for('wizard.quick_start_check') }}" id="check-import-link" class="onboarding-btn-next" style="text-decoration: none;">
+                    Check the import
+                    <span class="material-symbols-outlined">fact_check</span>
+                </a>
+                <a href="{{ url_for('main.index') }}" class="onboarding-btn-back" style="text-decoration: none;">
                     Go to Dashboard
                     <span class="material-symbols-outlined">arrow_forward</span>
                 </a>
@@ -372,8 +406,58 @@ function updateStepper(activeStep) {
     });
 }
 
-async function importEmployees() {
+function resetImportButtons() {
     const btn = document.getElementById('import-btn');
+    const skipBtn = document.getElementById('skip-bad-rows-btn');
+    btn.disabled = false;
+    btn.innerHTML = `Import ${parsedEmployees.length} Employees <span class="material-symbols-outlined">check_circle</span>`;
+    if (skipBtn) {
+        skipBtn.disabled = false;
+        skipBtn.textContent = 'Skip these rows and import the rest';
+    }
+}
+
+function showImportRowErrors(data) {
+    const tbody = document.getElementById('import-error-body');
+    tbody.replaceChildren();
+    (data.row_errors || []).forEach(error => {
+        const row = document.createElement('tr');
+        [error.row, error.column, error.message].forEach(value => {
+            const cell = document.createElement('td');
+            cell.textContent = String(value);
+            row.appendChild(cell);
+        });
+        tbody.appendChild(row);
+    });
+
+    const total = data.total_errors || (data.row_errors || []).length;
+    document.getElementById('import-error-count').textContent = `${total} row(s) have errors.`;
+    const note = document.getElementById('import-error-note');
+    if (data.errors_note) {
+        note.textContent = data.errors_note;
+        note.style.display = 'block';
+    } else {
+        note.textContent = '';
+        note.style.display = 'none';
+    }
+
+    document.getElementById('preview-errors').style.display = 'none';
+    document.getElementById('preview-actions').style.display = 'none';
+    document.getElementById('import-row-errors').style.display = 'block';
+    document.getElementById('import-row-errors').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function fixImportFile() {
+    document.getElementById('import-row-errors').style.display = 'none';
+    document.getElementById('preview-actions').style.display = '';
+    goBack();
+    const textarea = document.getElementById('paste-data');
+    if (textarea) textarea.focus();
+}
+
+async function importEmployees(skipBadRows = false) {
+    const btn = document.getElementById('import-btn');
+    const skipBtn = document.getElementById('skip-bad-rows-btn');
     const passwordInput = document.getElementById('salary_password');
     const salary_reason = document.getElementById('salary_reason').value;
     const salary_note = document.getElementById('salary_note').value.trim();
@@ -382,23 +466,42 @@ async function importEmployees() {
         return;
     }
     const password = passwordInput.value;
-    passwordInput.value = '';
     btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Importing...';
+    if (skipBtn) skipBtn.disabled = true;
+    if (skipBadRows && skipBtn) {
+        skipBtn.textContent = 'Importing...';
+    } else {
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Importing...';
+    }
 
     try {
         const resp = await fetch('{{ url_for("wizard.quick_import") }}', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token() }}' },
-            body: JSON.stringify({ employees: parsedEmployees, salary_reason, salary_note, password }),
+            body: JSON.stringify({
+                employees: parsedEmployees,
+                salary_reason,
+                salary_note,
+                password,
+                skip_bad_rows: skipBadRows,
+            }),
         });
         const data = await resp.json();
 
         if (data.status === 'ok') {
+            passwordInput.value = '';
             let summary = `${data.imported} employees imported successfully.`;
-            if (data.total_errors > 0) summary += ` ${data.total_errors} row(s) skipped.`;
+            if (data.skipped > 0) {
+                summary += ` ${data.skipped} row(s) skipped.`;
+            } else if (data.total_errors > 0) {
+                summary += ` ${data.total_errors} row(s) skipped.`;
+            }
             if (data.total_warnings > 0) summary += ` ${data.total_warnings} row(s) imported without a phone.`;
+            if (data.total_basic_salary) summary += ` Total basic salary: ETB ${data.total_basic_salary}.`;
             document.getElementById('import-summary').textContent = summary + ' You can now run payroll.';
+
+            const checkLink = document.getElementById('check-import-link');
+            if (checkLink && data.redirect_url) checkLink.href = data.redirect_url;
 
             // Surface per-row warnings and errors inside the success screen
             const issues = (data.warnings || []).concat(data.errors || []);
@@ -412,25 +515,22 @@ async function importEmployees() {
                 warnDiv.style.display = 'none';
             }
 
+            document.getElementById('import-row-errors').style.display = 'none';
+            document.getElementById('preview-actions').style.display = '';
             document.getElementById('step-2').style.display = 'none';
             document.getElementById('step-3').style.display = 'block';
             updateStepper(4);
-        } else if (data.status === 'error' && (data.errors || data.warnings)) {
-            let msg = data.message || 'Import failed.';
-            const issues = (data.errors || []).concat(data.warnings || []);
-            if (issues.length > 0) msg += '\n\n' + issues.map(escapeHtml).join('\n');
-            alert('Import failed: ' + msg);
-            btn.disabled = false;
-            btn.innerHTML = `Import ${parsedEmployees.length} Employees <span class="material-symbols-outlined">check_circle</span>`;
+            resetImportButtons();
+        } else if (data.status === 'error' && Array.isArray(data.row_errors) && data.row_errors.length > 0) {
+            showImportRowErrors(data);
+            resetImportButtons();
         } else {
             alert('Import failed: ' + (data.message || 'Unknown error'));
-            btn.disabled = false;
-            btn.innerHTML = `Import ${parsedEmployees.length} Employees <span class="material-symbols-outlined">check_circle</span>`;
+            resetImportButtons();
         }
     } catch (e) {
         alert('Connection error: ' + e.message);
-        btn.disabled = false;
-        btn.innerHTML = `Import ${parsedEmployees.length} Employees <span class="material-symbols-outlined">check_circle</span>`;
+        resetImportButtons();
     }
 }
 

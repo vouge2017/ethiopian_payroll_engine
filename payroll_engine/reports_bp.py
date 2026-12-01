@@ -2,6 +2,7 @@
 
 import io
 from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 from flask import Blueprint, flash, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
@@ -413,6 +414,7 @@ def analytics():
     company = current_user.company
     cid = company.id
     year = request.args.get('year', date.today().year, type=int)
+    Q = Decimal('0.01')
 
     # Get all completed/locked runs for the year
     runs = (
@@ -430,18 +432,25 @@ def analytics():
     # ── Department Cost Analysis (single query) ──
     dept_costs = {}
     if run_ids:
-        from decimal import Decimal, ROUND_HALF_UP
-
-        Q = Decimal('0.01')
         payslips = Payslip.query.filter(Payslip.payroll_run_id.in_(run_ids), Payslip.company_id == _company_id()).all()
         for ps in payslips:
             emp = ps.employee
             dept = emp.department or 'Unassigned'
             if dept not in dept_costs:
-                dept_costs[dept] = {'gross': Decimal('0'), 'tax': Decimal('0'), 'pension': Decimal('0'), 'net': Decimal('0'), 'count': 0}
-            dept_costs[dept]['gross'] = (dept_costs[dept]['gross'] + (ps.gross_salary or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+                dept_costs[dept] = {
+                    'gross': Decimal('0'),
+                    'tax': Decimal('0'),
+                    'pension': Decimal('0'),
+                    'net': Decimal('0'),
+                    'count': 0,
+                }
+            dept_costs[dept]['gross'] = (dept_costs[dept]['gross'] + (ps.gross_salary or 0)).quantize(
+                Q, rounding=ROUND_HALF_UP
+            )
             dept_costs[dept]['tax'] = (dept_costs[dept]['tax'] + (ps.tax or 0)).quantize(Q, rounding=ROUND_HALF_UP)
-            dept_costs[dept]['pension'] = (dept_costs[dept]['pension'] + (ps.employee_pension or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['pension'] = (dept_costs[dept]['pension'] + (ps.employee_pension or 0)).quantize(
+                Q, rounding=ROUND_HALF_UP
+            )
             dept_costs[dept]['net'] = (dept_costs[dept]['net'] + (ps.net_pay or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             dept_costs[dept]['count'] += 1
 
@@ -460,7 +469,9 @@ def analytics():
             month_key = e.date.strftime('%Y-%m')
             if month_key not in overtime_by_month:
                 overtime_by_month[month_key] = {'hours': Decimal('0'), 'employees': set()}
-            overtime_by_month[month_key]['hours'] = (overtime_by_month[month_key]['hours'] + (e.hours or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            overtime_by_month[month_key]['hours'] = (overtime_by_month[month_key]['hours'] + (e.hours or 0)).quantize(
+                Q, rounding=ROUND_HALF_UP
+            )
             overtime_by_month[month_key]['employees'].add(e.employee_id)
         # Convert sets to counts
         for v in overtime_by_month.values():
@@ -554,6 +565,7 @@ def export_analytics():
     company = current_user.company
     cid = company.id
     year = request.args.get('year', date.today().year, type=int)
+    Q = Decimal('0.01')
 
     runs = (
         PayrollRun.query.filter(
@@ -574,18 +586,25 @@ def export_analytics():
     writer.writerow(['Department', 'Employees', 'Gross (ETB)', 'Tax (ETB)', 'Pension (ETB)', 'Net (ETB)', 'Avg Gross'])
     if run_ids:
         payslips = Payslip.query.filter(Payslip.payroll_run_id.in_(run_ids), Payslip.company_id == _company_id()).all()
-        from decimal import Decimal, ROUND_HALF_UP
-
-        Q = Decimal('0.01')
         dept_costs = {}
         for ps in payslips:
             emp = ps.employee
             dept = emp.department or 'Unassigned'
             if dept not in dept_costs:
-                dept_costs[dept] = {'gross': Decimal('0'), 'tax': Decimal('0'), 'pension': Decimal('0'), 'net': Decimal('0'), 'count': 0}
-            dept_costs[dept]['gross'] = (dept_costs[dept]['gross'] + (ps.gross_salary or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+                dept_costs[dept] = {
+                    'gross': Decimal('0'),
+                    'tax': Decimal('0'),
+                    'pension': Decimal('0'),
+                    'net': Decimal('0'),
+                    'count': 0,
+                }
+            dept_costs[dept]['gross'] = (dept_costs[dept]['gross'] + (ps.gross_salary or 0)).quantize(
+                Q, rounding=ROUND_HALF_UP
+            )
             dept_costs[dept]['tax'] = (dept_costs[dept]['tax'] + (ps.tax or 0)).quantize(Q, rounding=ROUND_HALF_UP)
-            dept_costs[dept]['pension'] = (dept_costs[dept]['pension'] + (ps.employee_pension or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            dept_costs[dept]['pension'] = (dept_costs[dept]['pension'] + (ps.employee_pension or 0)).quantize(
+                Q, rounding=ROUND_HALF_UP
+            )
             dept_costs[dept]['net'] = (dept_costs[dept]['net'] + (ps.net_pay or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             dept_costs[dept]['count'] += 1
         for dept, d in sorted(dept_costs.items()):
@@ -620,7 +639,9 @@ def export_analytics():
             month_key = e.date.strftime('%Y-%m')
             if month_key not in overtime_by_month:
                 overtime_by_month[month_key] = {'hours': Decimal('0'), 'employees': set()}
-            overtime_by_month[month_key]['hours'] = (overtime_by_month[month_key]['hours'] + (e.hours or 0)).quantize(Q, rounding=ROUND_HALF_UP)
+            overtime_by_month[month_key]['hours'] = (overtime_by_month[month_key]['hours'] + (e.hours or 0)).quantize(
+                Q, rounding=ROUND_HALF_UP
+            )
             overtime_by_month[month_key]['employees'].add(e.employee_id)
         for month_key in sorted(overtime_by_month.keys()):
             d = overtime_by_month[month_key]

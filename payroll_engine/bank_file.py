@@ -105,10 +105,12 @@ MISSING_CORRECTION_MESSAGE = 'Approved correction is missing for an adjustment. 
 def normalise_payment_account(account):
     """Normalise a stored payment account to '<channel>:<number>'.
 
-    Accepts the prefixed form the snapshot normally stores ('cbe:1000...') and the
-    bare account numbers that the employee forms can produce, inferring the
-    channel from the account number pattern. Returns the original value unchanged
-    when no channel can be inferred.
+    Accepts the prefixed form the snapshot normally stores ('cbe:1000...') and
+    infers a channel only for account-number patterns that identify one channel
+    unambiguously (CBE 13-digit numbers starting with 1, and Telebirr/M-Pesa
+    numbers starting with 9 or 7). Other bare 13-digit bank accounts are shared
+    by several banks, so the value is returned unchanged and the existing export
+    guard blocks it instead of routing the payment to a guessed bank.
     """
     if not isinstance(account, str):
         return account
@@ -122,8 +124,8 @@ def normalise_payment_account(account):
         if channel and number and channel in ACCOUNT_PATTERNS:
             return f'{channel}:{number}'
         return account
-    for key, info in ACCOUNT_PATTERNS.items():
-        if re.match(info['pattern'], account):
+    for key in ('cbe', 'telebirr'):
+        if re.match(ACCOUNT_PATTERNS[key]['pattern'], account):
             return f'{key}:{account}'
     return account
 

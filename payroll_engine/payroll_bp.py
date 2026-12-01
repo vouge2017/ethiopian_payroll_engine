@@ -2134,8 +2134,8 @@ def unlock_payroll(run_id):
 def mark_disbursed(run_id):
     """Mark a payroll run as disbursed (bank file sent to bank)."""
     run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
-    if run.status != 'completed':
-        flash('Only completed runs can be marked as disbursed.', 'danger')
+    if run.status not in ('completed', 'locked'):
+        flash('Only completed or locked runs can be marked as disbursed.', 'danger')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
     notes = request.form.get('notes', '').strip()
@@ -2234,7 +2234,6 @@ def disbursement_progress(run_id):
     try:
         payments = payment_rows_for_payslips(payslips)
     except ValueError as exc:
-
         return render_template(
             'disbursement_progress.html',
             run=run,

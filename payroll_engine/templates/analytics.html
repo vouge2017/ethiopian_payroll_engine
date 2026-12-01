@@ -167,7 +167,6 @@
                                     <td data-label="Month"><strong>{{ month }}</strong></td>
                                     <td data-label="Employees" class="text-end">{{ data.employees }}</td>
                                     <td data-label="Hours" class="text-end">{{ "%.1f" | format(data.hours) }}h</td>
-    
                                     <td data-label="Status">
                                         {% if data.hours > 100 %}<span class="badge badge-danger">Over limit</span>
                                         {% elif data.hours > 80 %}<span class="badge badge-warning">Near limit</span>

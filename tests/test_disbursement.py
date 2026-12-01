@@ -190,6 +190,10 @@ class TestDisbursementProgress:
         for url in (f'/reports/bank/{rid}?bank=cbe', f'/payroll/{rid}/disbursement'):
             response = client.get(url, follow_redirects=True)
             assert b'Approved payment details are missing' in response.data
+        response = client.get(f'/payroll/{rid}/disbursement')
+        assert b'Cannot build disbursement file' in response.data
+        assert b'Mark as Sent' not in response.data
+        assert b'Download CSV' not in response.data
         response = client.get(f'/api/v1/payroll-runs/{rid}/bank-file?bank=cbe')
         assert response.status_code == 400
         assert 'Approved payment details are missing' in response.get_json()['error']
@@ -293,6 +297,58 @@ class TestDisbursementProgress:
         resp = client.get(f'/payroll/{rid}/disbursement')
         assert resp.status_code == 200
         assert b'Disbursement' in resp.data
+
+    def test_locked_run_can_be_disbursed(self, app):
+        _cid, _oid, rid = _setup(app)
+        with app.app_context():
+            run = db.session.get(PayrollRun, rid)
+            run.status = 'locked'
+            db.session.commit()
+
+        client = app.test_client()
+        client.post('/auth/login', data={'login_id': '0910000000', 'password': 'OwnerPass1!'})
+
+        response = client.get(f'/payroll/{rid}/disbursement')
+        assert response.status_code == 200
+        assert b'Commercial Bank of Ethiopia (CBE)' in response.data
+        run_page = client.get(f'/payroll/runs/{rid}')
+        assert f'/payroll/{rid}/disbursement'.encode() in run_page.data
+        assert b'Mark Disbursed' in run_page.data
+        bank_file = client.get(f'/reports/bank/{rid}?bank=cbe&format=csv')
+        assert bank_file.status_code == 200
+
+        response = client.post(f'/payroll/runs/{rid}/disburse', data={'notes': 'locked run'})
+        assert response.status_code == 302
+        with app.app_context():
+            assert db.session.get(PayrollRun, rid).disbursement_status == 'disbursed'
+
+        response = client.post(f'/payroll/runs/{rid}/confirm-payment')
+        assert response.status_code == 302
+        with app.app_context():
+            assert db.session.get(PayrollRun, rid).disbursement_status == 'confirmed'
+
+    def test_bare_cbe_snapshot_is_normalised_for_exports(self, app):
+        cid, _oid, rid = _setup(app)
+        with app.app_context():
+            slip = (
+                Payslip.query.filter_by(company_id=cid, payroll_run_id=rid)
+                .join(Employee)
+                .filter(Employee.employee_id == 'EMP001')
+                .one()
+            )
+            context = dict(slip.calculation_context)
+            context['payment_snapshot'] = dict(context['payment_snapshot'], bank='1000123456789')
+            slip.calculation_context = context
+            db.session.commit()
+
+        client = app.test_client()
+        client.post('/auth/login', data={'login_id': '0910000000', 'password': 'OwnerPass1!'})
+        response = client.get(f'/payroll/{rid}/disbursement')
+        assert response.status_code == 200
+        assert b'Cannot build disbursement file' not in response.data
+        bank_file = client.get(f'/reports/bank/{rid}?bank=cbe&format=csv')
+        assert bank_file.status_code == 200
+        assert b'1000123456789' in bank_file.data
 
     def test_shows_employee_count(self, app):
         _cid, _oid, rid = _setup(app)

@@ -20,6 +20,7 @@ from payroll_engine.bank_file import (
     format_amount,
     generate_csv,
     generate_xlsx,
+    normalise_payment_account,
     validate_account_number,
     validate_payroll_for_bank,
 )
@@ -84,6 +85,38 @@ def test_dashen_valid():
 def test_awash_valid():
     valid, _err = validate_account_number('1000123456789', 'awash')
     assert valid is True
+
+
+# ---------------------------------------------------------------
+# Payment Account Normalisation
+# ---------------------------------------------------------------
+
+
+def test_prefixed_account_is_kept():
+    assert normalise_payment_account('cbe:1000123456789') == 'cbe:1000123456789'
+    assert normalise_payment_account(' Dashen:2000111222333 ') == 'dashen:2000111222333'
+
+
+def test_bare_cbe_account_is_normalised():
+    assert normalise_payment_account('1000123456789') == 'cbe:1000123456789'
+
+
+def test_bare_telebirr_account_is_normalised():
+    assert normalise_payment_account('0912345678') == 'telebirr:0912345678'
+    assert normalise_payment_account('0712345678') == 'telebirr:0712345678'
+
+
+def test_ambiguous_bare_bank_account_is_not_guessed():
+    """Non-CBE 13-digit accounts are shared by several banks; do not guess one."""
+    assert normalise_payment_account('2000111222333') == '2000111222333'
+    assert normalise_payment_account('0990123456789') == '0990123456789'
+
+
+def test_unknown_values_are_kept_unchanged():
+    assert normalise_payment_account('not-a-bank-account') == 'not-a-bank-account'
+    assert normalise_payment_account('') == ''
+    assert normalise_payment_account(None) is None
+    assert normalise_payment_account(1234567890123) == 1234567890123
 
 
 # ---------------------------------------------------------------

@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block title %}Import check — EthioPayroll{% endblock %}
+{% block breadcrumb %}
+<nav aria-label="breadcrumb" class="mb-3">
+    <ol class="breadcrumb breadcrumb-sm mb-0">
+        <li class="breadcrumb-item"><a href="{{ url_for('main.companies_dashboard') }}" class="text-decoration-none" aria-label="{{ _('home') }}"><i class="bi bi-house" aria-hidden="true"></i></a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('wizard.quick_start') }}" class="text-decoration-none">Quick Start</a></li>
+        <li class="breadcrumb-item active" aria-current="page">Import check</li>
+    </ol>
+</nav>
+{% endblock %}
+{% block content %}
+<div class="workspace-page">
+    <div class="workspace-heading">
+        <div>
+            <p class="workspace-eyebrow">Quick Start</p>
+            <h1>Check your employee import</h1>
+            <p>These are the numbers payroll will start from. Compare them with your own list before you run payroll.</p>
+        </div>
+        <div class="workspace-actions">
+            <a href="{{ url_for('wizard.quick_start') }}" class="btn btn-ghost">
+                <i class="bi bi-arrow-left me-1"></i>Back to Quick Start
+            </a>
+            <a href="{{ url_for('main.index') }}" class="btn btn-primary">
+                Go to Dashboard
+                <i class="bi bi-arrow-right ms-1"></i>
+            </a>
+        </div>
+    </div>
+
+    <div class="row g-4 mb-4">
+        <div class="col-md-6">
+            <div class="card h-100">
+                <div class="card-body">
+                    <p class="workspace-eyebrow mb-1">Active employees</p>
+                    <p class="display-6 mb-0" data-testid="headcount">{{ headcount }}</p>
+                    <p class="text-muted mb-0 mt-2">Employees with a current record. Archived employees are not counted.</p>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-6">
+            <div class="card h-100">
+                <div class="card-body">
+                    <p class="workspace-eyebrow mb-1">Total basic salary</p>
+                    <p class="display-6 mb-0"><span class="fs-5 text-muted">ETB</span> <span data-testid="total-basic-salary">{{ total_basic_salary }}</span></p>
+                    <p class="text-muted mb-0 mt-2">Basic salary only. Allowances, tax and pension are not included here.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="alert alert-info" role="status" style="border-radius: var(--radius-lg);">
+        <div class="d-flex gap-2">
+            <i class="bi bi-info-circle mt-1" aria-hidden="true"></i>
+            <p class="mb-0">Compare these two numbers with your own list. If they do not match, check the rows above before you run payroll.</p>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header d-flex align-items-center justify-content-between">
+            <h2 class="h5 mb-0">{{ 'Employees imported' if showing_imported else 'Active employees' }}</h2>
+            <span class="text-muted small">{{ imported_rows|length }} shown</span>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover mb-0">
+                <thead>
+                    <tr>
+                        <th scope="col">Employee ID</th>
+                        <th scope="col">Name</th>
+                        <th scope="col" class="text-end">Basic salary (ETB)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in imported_rows %}
+                    <tr>
+                        <td class="font-monospace">{{ row.employee_id }}</td>
+                        <td>{{ row.name }}</td>
+                        <td class="text-end">{{ row.basic_salary }}</td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="3" class="text-center text-muted py-4">No active employees yet.</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    {% if showing_imported %}
+    <p class="text-muted small mt-2 mb-0">The totals above include every active employee. This table shows only the rows from your last import.</p>
+    {% endif %}
+
+    <p class="text-muted mt-3 mb-0">
+        <i class="bi bi-calculator me-1" aria-hidden="true"></i>
+        Net pay is calculated when you run payroll.
+    </p>
+</div>
+{% endblock %}

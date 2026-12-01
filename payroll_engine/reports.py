@@ -66,19 +66,15 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
     if company:
         columns = get_enabled_columns(company, 'erca')
     else:
-        # Fallback: use ERCA portal columns
+        # Fallback: build from the same source of truth as the template path.
+        from payroll_engine.report_templates import get_default_template
+
         columns = [
-            {'key': 'employee_name', 'label': 'Employee Full Name', 'data_path': 'employee.name'},
-            {'key': 'start_date', 'label': 'Start Date', 'data_path': 'employee.start_date'},
-            {'key': 'end_date', 'label': 'End Date', 'data_path': '_end_date'},
-            {'key': 'basic_salary', 'label': 'Basic Salary', 'data_path': 'employee.basic_salary'},
-            {'key': 'transport_allowance', 'label': 'Transport Allowance', 'data_path': '_transport_allowance'},
-            {'key': 'taxable_transport', 'label': 'Taxable Transport Allowance', 'data_path': '_taxable_transport'},
-            {'key': 'overtime_pay', 'label': 'Over Time', 'data_path': 'overtime_pay'},
-            {'key': 'other_taxable', 'label': 'Other Taxable Benefit', 'data_path': '_other_taxable'},
-            {'key': 'total_taxable', 'label': 'Total Taxable', 'data_path': 'taxable'},
-            {'key': 'tax_withheld', 'label': 'Tax withheld', 'data_path': 'tax'},
+            dict(c)
+            for c in get_default_template('erca')['columns']
+            if c.get('enabled', True)
         ]
+        columns.sort(key=lambda c: c.get('order', 999))
 
     # Identify which columns are numeric (for formatting and totals)
     NUMERIC_KEYS = {
@@ -95,6 +91,7 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
         'taxable_transport',
         'other_taxable',
         'total_taxable',
+        'cost_sharing',
     }
 
     # Map data_path to actual payslip attribute names
@@ -560,65 +557,59 @@ def _generate_yearly_csv(payslips, company_name, year):
 
 def _generate_erca_csv(payslips, company_name, period):
     """Fallback CSV generation if openpyxl not installed.
-    Uses ERCA portal column format.
+
+    Uses the same default column set as the XLSX path so the two outputs agree.
     """
     import csv
+
+    from payroll_engine.report_templates import get_column_value, get_default_template
+
+    columns = [
+        dict(c) for c in get_default_template('erca')['columns'] if c.get('enabled', True)
+    ]
+    columns.sort(key=lambda c: c.get('order', 999))
 
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(['ERCA Tax Filing Report', company_name, period or ''])
-    # ERCA portal headers
-    writer.writerow(
-        [
-            'Employee Full Name',
-            'Start Date',
-            'End Date',
-            'Basic Salary',
-            'Transport Allowance',
-            'Taxable Transport Allowance',
-            'Over Time',
-            'Other Taxable Benefit',
-            'Total Taxable',
-            'Tax withheld',
-        ]
-    )
-    from payroll_engine.report_templates import get_column_value
+    writer.writerow([c['label'] for c in columns])
+
     from payroll_engine.security import prevent_csv_injection
 
     unknown_allowance = False
+    unknown_item = False
     backfilled = False
+    incomplete = False
     snapshots = {}
+    relevant_paths = ('_transport_allowance', '_taxable_transport', '_other_taxable')
     for _i, p in enumerate(payslips, 1):
-        emp = p.employee
-        fig = frozen_figures(p)
         snapshot = _report_run_snapshot(p, snapshots)
-        breakdown = [
-            get_column_value(p, path, snapshot=snapshot)
-            for path in ('_transport_allowance', '_taxable_transport', '_other_taxable')
-        ]
-        unknown_allowance |= any(value == '' for value in breakdown)
         backfilled |= bool(snapshot and snapshot.backfilled)
-        start_date = emp.start_date.strftime('%d/%m/%Y') if emp.start_date else ''
+        row = []
+        for col_cfg in columns:
+            key = col_cfg['key']
+            data_path = col_cfg.get('data_path', key)
+            static_value = col_cfg.get('static_value')
+            val = get_column_value(p, data_path, None, static_value, snapshot=snapshot)
+            if static_value is None and val in (None, ''):
+                unknown_allowance |= data_path in relevant_paths
+                unknown_item |= str(data_path).startswith('_pay_item:')
+            if data_path == '_row_number':
+                val = _i
+            if data_path == '_end_date':
+                val = ''
+            if data_path == 'employee.name':
+                val = prevent_csv_injection(val)
+            row.append(val if val is not None else '')
+        writer.writerow(row)
 
-        writer.writerow(
-            [
-                prevent_csv_injection(emp.name),
-                start_date,
-                '',  # End Date
-                '' if fig['basic'] is None else fig['basic'],
-                breakdown[0],
-                breakdown[1],
-                '' if fig['overtime'] is None else fig['overtime'],  # Over Time
-                breakdown[2],
-                '' if fig['taxable'] is None else fig['taxable'],  # Total Taxable
-                fig['tax'],  # Tax withheld
-            ]
-        )
     missing = unfrozen_basic_count(payslips)
     if missing:
         writer.writerow([UNFROZEN_BASIC_NOTE.format(count=missing)])
     if unknown_allowance:
         writer.writerow([UNKNOWN_ALLOWANCE_NOTE])
+    if unknown_item:
+        writer.writerow([UNKNOWN_ITEM_NOTE])
     if backfilled:
         writer.writerow([BACKFILLED_ITEM_NOTE])
     return output.getvalue().encode('utf-8')

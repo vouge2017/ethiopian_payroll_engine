@@ -341,11 +341,11 @@ def test_locked_month_reports_unchanged_after_salary_change(client, locked_month
         assert any('Totals are blank' in str(c) for r in rows for c in r), key
 
     erca_csv_row = _row_for(after['erca_csv'], 'Abebe Engine')
-    assert Decimal(erca_csv_row[3]) == Decimal('10000')
-    assert Decimal(erca_csv_row[8]) == approved['taxable']
-    assert Decimal(erca_csv_row[9]) == approved['tax']
-    assert [Decimal(value) for value in erca_csv_row[4:6]] == [0, 0]
-    assert Decimal(erca_csv_row[7]) == Decimal('3000.00')
+    assert Decimal(erca_csv_row[4]) == Decimal('10000')
+    assert Decimal(erca_csv_row[9]) == approved['taxable']
+    assert Decimal(erca_csv_row[10]) == approved['tax']
+    assert [Decimal(value) for value in erca_csv_row[5:7]] == [0, 0]
+    assert Decimal(erca_csv_row[8]) == Decimal('3000.00')
     assert any('Allowance breakdown unavailable' in str(c) for r in after['erca_csv'] for c in r)
     pension_csv_row = _row_for(after['pension_csv'], 'Abebe Engine')
     assert Decimal(pension_csv_row[3]) == Decimal('10000')

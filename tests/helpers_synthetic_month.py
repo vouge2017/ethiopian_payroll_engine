@@ -152,6 +152,11 @@ class MonthDate(date):
         return PERIOD
 
 
+# Both modules keep their own module-level `date`: the worksheet route reads
+# `payroll_engine.payroll_bp.date`, but services/worksheet.py validates
+# `period_start` against its own import. Freeze both, or this helper breaks on
+# the 1st of every month after PERIOD (real today's month no longer matches).
+@patch('payroll_engine.services.worksheet.date', MonthDate)
 @patch('payroll_engine.payroll_bp.date', MonthDate)
 def complete_month(app):
     from payroll_engine import db

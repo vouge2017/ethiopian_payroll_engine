@@ -146,20 +146,28 @@ def payment_rows_for_payslips(payslips) -> list[dict[str, Any]]:
         name = snapshot.get('name')
         account = normalise_payment_account(snapshot.get('bank'))
         net = snapshot.get('net', payslip.net_pay)
-        if (
-            not employee_id
-            or not name
-            or not isinstance(account, str)
-            or ':' not in account
+        problems = []
+        if not employee_id:
+            problems.append('employee id')
+        if not name:
+            problems.append('employee name')
+        if not isinstance(account, str) or not account.strip():
+            problems.append('bank account')
+        elif (
+            ':' not in account
             or not all(part.strip() for part in account.split(':', 1))
             or payment_channel(account) not in ACCOUNT_PATTERNS
-            or net is None
         ):
+            problems.append(f'bank account {account!r}')
+        if net is None:
+            problems.append('net pay')
+        if problems:
             detail = ''
             if employee_id or name:
                 detail = f' for {name or employee_id}'
             raise MissingPaymentSnapshotError(
-                f'Approved payment details are missing{detail}. Contact support for an audited correction before exporting.'
+                f'Approved payment details are missing{detail} ({", ".join(problems)}). '
+                'Contact support for an audited correction before exporting.'
             )
 
         rows.append(

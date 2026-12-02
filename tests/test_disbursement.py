@@ -194,9 +194,15 @@ class TestDisbursementProgress:
         assert b'Cannot build disbursement file' in response.data
         assert b'Mark as Sent' not in response.data
         assert b'Download CSV' not in response.data
+        if context is not None:
+            assert b'bank account' in response.data
+            assert b'not-a-bank-account' in response.data
+            assert b'Abebe Kebede' in response.data
         response = client.get(f'/api/v1/payroll-runs/{rid}/bank-file?bank=cbe')
         assert response.status_code == 400
         assert 'Approved payment details are missing' in response.get_json()['error']
+        if context is not None:
+            assert "bank account 'not-a-bank-account'" in response.get_json()['error']
 
     def test_channel_exports_match_approved_snapshot_and_disbursement_totals(self, app):
         cid, _oid, rid = _setup(app)

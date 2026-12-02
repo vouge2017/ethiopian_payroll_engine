@@ -216,6 +216,15 @@ class TestAnalyticsRegressions:
         # Finance average gross: 26,000 / 2, rounded to 2 decimals.
         assert b'13,000.00' in resp.data
 
+    def test_tab_content_is_not_hidden(self, client, app):
+        """design-system.css hides .tab-content unless it carries .active."""
+        _setup(app)
+
+        _login(client)
+        resp = client.get('/reports/analytics')
+        assert resp.status_code == 200
+        assert b'tab-content active' in resp.data
+
     def test_overtime_and_leave_render_and_export(self, client, app):
         cid, _oid, _rid = _setup(app)
         today = date.today()

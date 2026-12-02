@@ -17,10 +17,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import openpyxl
 
 from payroll_engine.bank_file import (
+    MissingPaymentSnapshotError,
     format_amount,
     generate_csv,
     generate_xlsx,
     normalise_payment_account,
+    payment_rows_for_payslips,
     validate_account_number,
     validate_payroll_for_bank,
 )
@@ -97,19 +99,46 @@ def test_prefixed_account_is_kept():
     assert normalise_payment_account(' Dashen:2000111222333 ') == 'dashen:2000111222333'
 
 
-def test_bare_cbe_account_is_normalised():
-    assert normalise_payment_account('1000123456789') == 'cbe:1000123456789'
-
-
-def test_bare_telebirr_account_is_normalised():
+def test_bare_09_account_is_normalised_to_telebirr():
     assert normalise_payment_account('0912345678') == 'telebirr:0912345678'
-    assert normalise_payment_account('0712345678') == 'telebirr:0712345678'
 
 
-def test_ambiguous_bare_bank_account_is_not_guessed():
-    """Non-CBE 13-digit accounts are shared by several banks; do not guess one."""
-    assert normalise_payment_account('2000111222333') == '2000111222333'
-    assert normalise_payment_account('0990123456789') == '0990123456789'
+@pytest.mark.parametrize(
+    'account',
+    ['1000123456789', '0712345678', '712345678', '912345678', '2000111222333', '0990123456789'],
+)
+def test_other_bare_numbers_are_not_guessed(account):
+    """Only 09 identifies one channel; 07 is shared with M-Pesa and 13 digits are shared by banks."""
+    assert normalise_payment_account(account) == account
+
+
+class _SnapshotPayslip:
+    payslip_type = 'regular'
+    net_pay = Decimal('1000.00')
+    id = 1
+
+    def __init__(self, bank):
+        self.calculation_context = {
+            'payment_snapshot': {
+                'id': 'E001',
+                'name': 'Abebe Kebede',
+                'bank': bank,
+                'net': '1000.00',
+            }
+        }
+
+
+@pytest.mark.parametrize('account', ['1000123456789', '0712345678'])
+def test_unescaped_bare_number_blocks_export_with_named_channel_error(monkeypatch, account):
+    monkeypatch.setattr('payroll_engine.services.worksheet_review.published_row', lambda payslip: None)
+
+    with pytest.raises(MissingPaymentSnapshotError) as excinfo:
+        payment_rows_for_payslips([_SnapshotPayslip(account)])
+
+    message = str(excinfo.value)
+    assert 'Abebe Kebede' in message
+    assert f'bank account {account!r}' in message
+    assert 'expected channel:account' in message
 
 
 def test_unknown_values_are_kept_unchanged():

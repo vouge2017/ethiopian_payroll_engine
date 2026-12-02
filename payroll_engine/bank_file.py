@@ -105,12 +105,12 @@ MISSING_CORRECTION_MESSAGE = 'Approved correction is missing for an adjustment. 
 def normalise_payment_account(account):
     """Normalise a stored payment account to '<channel>:<number>'.
 
-    Accepts the prefixed form the snapshot normally stores ('cbe:1000...') and
-    infers a channel only for account-number patterns that identify one channel
-    unambiguously (CBE 13-digit numbers starting with 1, and Telebirr/M-Pesa
-    numbers starting with 9 or 7). Other bare 13-digit bank accounts are shared
-    by several banks, so the value is returned unchanged and the existing export
-    guard blocks it instead of routing the payment to a guessed bank.
+    Accepts the prefixed form the snapshot normally stores ('cbe:1000...').
+    For bare numbers only Telebirr's 09 prefix identifies a single channel:
+    07 is shared with M-Pesa, and 13-digit bank numbers are shared by several
+    banks. Those values are returned unchanged so the export guard blocks them
+    with an error that asks for the channel:account form instead of routing
+    money to a guessed bank.
     """
     if not isinstance(account, str):
         return account
@@ -124,9 +124,8 @@ def normalise_payment_account(account):
         if channel and number and channel in ACCOUNT_PATTERNS:
             return f'{channel}:{number}'
         return account
-    for key in ('cbe', 'telebirr'):
-        if re.match(ACCOUNT_PATTERNS[key]['pattern'], account):
-            return f'{key}:{account}'
+    if re.match(r'^09\d{8}$', account):
+        return f'telebirr:{account}'
     return account
 
 
@@ -153,12 +152,10 @@ def payment_rows_for_payslips(payslips) -> list[dict[str, Any]]:
             problems.append('employee name')
         if not isinstance(account, str) or not account.strip():
             problems.append('bank account')
-        elif (
-            ':' not in account
-            or not all(part.strip() for part in account.split(':', 1))
-            or payment_channel(account) not in ACCOUNT_PATTERNS
-        ):
-            problems.append(f'bank account {account!r}')
+        elif ':' not in account or not all(part.strip() for part in account.split(':', 1)):
+            problems.append(f'bank account {account!r}; expected channel:account')
+        elif payment_channel(account) not in ACCOUNT_PATTERNS:
+            problems.append(f'bank account {account!r}; unknown channel {payment_channel(account)!r}')
         if net is None:
             problems.append('net pay')
         if problems:

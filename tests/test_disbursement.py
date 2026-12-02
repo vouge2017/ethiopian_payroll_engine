@@ -176,33 +176,59 @@ class TestDisbursementProgress:
         assert b'Abebe Kebede' in response.data
         assert b'Changed Name' not in response.data
 
-    @pytest.mark.parametrize(
-        'context', [None, {'payment_snapshot': {'id': 'EMP001', 'name': 'Abebe Kebede', 'bank': 'not-a-bank-account'}}]
-    )
-    def test_missing_approved_destination_blocks_payment_outputs(self, app, context):
+    @pytest.mark.parametrize('bank', [None, 'not-a-bank-account', '1000123456789', '0712345678'])
+    def test_missing_approved_destination_blocks_payment_outputs(self, app, bank):
         cid, _oid, rid = _setup(app)
+        context = None if bank is None else {'payment_snapshot': {'id': 'EMP001', 'name': 'Abebe Kebede', 'bank': bank}}
         with app.app_context():
             slip = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).first()
             slip.calculation_context = context
             db.session.commit()
         client = app.test_client()
         client.post('/auth/login', data={'login_id': '0910000000', 'password': 'OwnerPass1!'})
-        for url in (f'/reports/bank/{rid}?bank=cbe', f'/payroll/{rid}/disbursement'):
-            response = client.get(url, follow_redirects=True)
-            assert b'Approved payment details are missing' in response.data
+
+        download = client.get(f'/reports/bank/{rid}?bank=cbe')
+        assert download.status_code == 200
+        assert b'Cannot build disbursement file' in download.data
+        assert b'Approved payment details are missing' in download.data
+        assert b'Mark as Sent' not in download.data
+        assert b'Download CSV' not in download.data
+
         response = client.get(f'/payroll/{rid}/disbursement')
         assert b'Cannot build disbursement file' in response.data
         assert b'Mark as Sent' not in response.data
         assert b'Download CSV' not in response.data
-        if context is not None:
+        if bank is not None:
             assert b'bank account' in response.data
-            assert b'not-a-bank-account' in response.data
+            assert bank.encode() in response.data
             assert b'Abebe Kebede' in response.data
+            if bank in ('1000123456789', '0712345678'):
+                assert b'expected channel:account' in response.data
+
         response = client.get(f'/api/v1/payroll-runs/{rid}/bank-file?bank=cbe')
         assert response.status_code == 400
         assert 'Approved payment details are missing' in response.get_json()['error']
-        if context is not None:
-            assert "bank account 'not-a-bank-account'" in response.get_json()['error']
+        if bank is not None:
+            assert f"bank account '{bank}'" in response.get_json()['error']
+            if bank in ('1000123456789', '0712345678'):
+                assert 'expected channel:account' in response.get_json()['error']
+
+    def test_validation_blocks_render_inline_on_bank_download(self, app):
+        cid, _oid, rid = _setup(app)
+        with app.app_context():
+            slip = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).first()
+            slip.net_pay = Decimal('-2700.00')
+            db.session.commit()
+        client = app.test_client()
+        client.post('/auth/login', data={'login_id': '0910000000', 'password': 'OwnerPass1!'})
+
+        response = client.get(f'/reports/bank/{rid}?bank=cbe')
+        assert response.status_code == 200
+        assert b'Cannot build disbursement file' in response.data
+        assert b'Bank file has validation errors' in response.data
+        assert b'Abebe Kebede' in response.data
+        assert b'Mark as Sent' not in response.data
+        assert b'Download CSV' not in response.data
 
     def test_channel_exports_match_approved_snapshot_and_disbursement_totals(self, app):
         cid, _oid, rid = _setup(app)
@@ -333,7 +359,7 @@ class TestDisbursementProgress:
         with app.app_context():
             assert db.session.get(PayrollRun, rid).disbursement_status == 'confirmed'
 
-    def test_bare_cbe_snapshot_is_normalised_for_exports(self, app):
+    def test_bare_cbe_snapshot_is_not_guessed(self, app):
         cid, _oid, rid = _setup(app)
         with app.app_context():
             slip = (
@@ -351,10 +377,17 @@ class TestDisbursementProgress:
         client.post('/auth/login', data={'login_id': '0910000000', 'password': 'OwnerPass1!'})
         response = client.get(f'/payroll/{rid}/disbursement')
         assert response.status_code == 200
-        assert b'Cannot build disbursement file' not in response.data
+        assert b'Cannot build disbursement file' in response.data
+        assert b'bank account' in response.data
+        assert b'1000123456789' in response.data
+        assert b'expected channel:account' in response.data
         bank_file = client.get(f'/reports/bank/{rid}?bank=cbe&format=csv')
         assert bank_file.status_code == 200
+        assert bank_file.mimetype == 'text/html'
+        assert b'Cannot build disbursement file' in bank_file.data
+        assert b'bank account' in bank_file.data
         assert b'1000123456789' in bank_file.data
+        assert b'expected channel:account' in bank_file.data
 
     def test_shows_employee_count(self, app):
         _cid, _oid, rid = _setup(app)

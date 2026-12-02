@@ -181,6 +181,18 @@ def download_yearly_summary(year):
     )
 
 
+def _render_bank_file_error(run, message):
+    """Show a bank file failure on the disbursement page instead of redirecting."""
+    return render_template(
+        'disbursement_progress.html',
+        run=run,
+        employees=[],
+        total_net=Decimal('0.00'),
+        bank_summary=[],
+        payment_error=message,
+    )
+
+
 @reports_bp.route('/reports/bank/<int:run_id>')
 @role_required('owner', 'accountant')
 def download_bank_file(run_id):
@@ -204,8 +216,7 @@ def download_bank_file(run_id):
     try:
         employees_data = bank_file_rows(run.payslips, bank)
     except ValueError as exc:
-        flash(str(exc), 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
+        return _render_bank_file_error(run, str(exc))
 
     previous_payslips = {}
     last_run = (
@@ -225,8 +236,7 @@ def download_bank_file(run_id):
     blocks = [e for e in errors if e.get('severity') == 'BLOCK']
     if blocks:
         error_summary = '; '.join([f'{e["name"]}: {e["error"]}' for e in blocks[:3]])
-        flash(f'Bank file has validation errors: {error_summary}', 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
+        return _render_bank_file_error(run, f'Bank file has validation errors: {error_summary}')
     flags = [e for e in errors if e.get('severity') == 'FLAG']
     if flags:
         for flag in flags:

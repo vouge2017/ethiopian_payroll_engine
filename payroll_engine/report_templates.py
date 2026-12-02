@@ -21,6 +21,8 @@ Usage:
 # label: default header label
 # data_path: how to extract from a payslip object
 # group: UI grouping hint
+import contextlib
+
 COLUMN_LIBRARY = [
     # ERCA portal columns
     {'key': 'employee_name', 'label': 'Employee Full Name', 'data_path': 'employee.name', 'group': 'employee'},
@@ -91,37 +93,44 @@ COLUMN_LIBRARY = [
 # Default ERCA columns — matches the real portal format
 # Source: Real ERCA filing (147 employees, Sene/June 2026)
 ERCA_DEFAULT_COLUMNS = [
-    {'key': 'employee_name', 'label': 'Employee Full Name', 'data_path': 'employee.name', 'enabled': True, 'order': 0},
-    {'key': 'tin', 'label': 'TIN', 'data_path': 'employee.tin', 'enabled': True, 'order': 1},
-    {'key': 'start_date', 'label': 'Start Date', 'data_path': 'employee.start_date', 'enabled': True, 'order': 2},
-    {'key': 'end_date', 'label': 'End Date', 'data_path': '_end_date', 'enabled': True, 'order': 3},
-    {'key': 'basic_salary', 'label': 'Basic Salary', 'data_path': 'employee.basic_salary', 'enabled': True, 'order': 4},
+    {'key': 'row_number', 'label': 'No.', 'data_path': '_row_number', 'enabled': True, 'order': 0},
+    {'key': 'employee_name', 'label': 'Employee Full Name', 'data_path': 'employee.name', 'enabled': True, 'order': 1},
+    {'key': 'tin', 'label': 'TIN', 'data_path': 'employee.tin', 'enabled': True, 'order': 2},
+    {'key': 'start_date', 'label': 'Start Date', 'data_path': 'employee.start_date', 'enabled': True, 'order': 3},
+    {'key': 'end_date', 'label': 'End Date', 'data_path': '_end_date', 'enabled': True, 'order': 4},
+    {'key': 'basic_salary', 'label': 'Basic Salary', 'data_path': 'employee.basic_salary', 'enabled': True, 'order': 5},
     {
         'key': 'transport_allowance',
         'label': 'Transport Allowance',
         'data_path': '_transport_allowance',
         'enabled': True,
-        'order': 5,
+        'order': 6,
     },
     {
         'key': 'taxable_transport',
         'label': 'Taxable Transport Allowance',
         'data_path': '_taxable_transport',
         'enabled': True,
-        'order': 6,
+        'order': 7,
     },
-    {'key': 'overtime_pay', 'label': 'Over Time', 'data_path': 'overtime_pay', 'enabled': True, 'order': 7},
+    {'key': 'overtime_pay', 'label': 'Over Time', 'data_path': 'overtime_pay', 'enabled': True, 'order': 8},
     {
         'key': 'other_taxable',
         'label': 'Other Taxable Benefit',
         'data_path': '_other_taxable',
         'enabled': True,
-        'order': 8,
+        'order': 9,
     },
-    {'key': 'total_taxable', 'label': 'Total Taxable', 'data_path': 'taxable', 'enabled': True, 'order': 9},
-    {'key': 'tax_withheld', 'label': 'Tax withheld', 'data_path': 'tax', 'enabled': True, 'order': 10},
-    {'key': 'cost_sharing', 'label': 'Cost Sharing', 'data_path': '_pay_item:cost_sharing', 'enabled': True, 'order': 11},
-    {'key': 'net_pay', 'label': 'Net Pay', 'data_path': 'net', 'enabled': True, 'order': 12},
+    {'key': 'total_taxable', 'label': 'Total Taxable', 'data_path': 'taxable', 'enabled': True, 'order': 10},
+    {'key': 'tax_withheld', 'label': 'Tax withheld', 'data_path': 'tax', 'enabled': True, 'order': 11},
+    {
+        'key': 'cost_sharing',
+        'label': 'Cost Sharing',
+        'data_path': '_pay_item:cost_sharing',
+        'enabled': True,
+        'order': 12,
+    },
+    {'key': 'net_pay', 'label': 'Net Pay', 'data_path': 'net', 'enabled': True, 'order': 13},
 ]
 
 
@@ -342,7 +351,7 @@ def _pay_item_amount(payslip, key, mode=None, snapshot=_SNAPSHOT_UNSET):
 
     Item settings are read from the company's run snapshot, not the live catalog.
     """
-    from decimal import Decimal, InvalidOperation
+    from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
     line_items = getattr(payslip, 'line_items', None)
     if not line_items:
@@ -388,7 +397,7 @@ def _pay_item_amount(payslip, key, mode=None, snapshot=_SNAPSHOT_UNSET):
                     total += Decimal(str(li.get('earned_amount') or 0))
                 except (InvalidOperation, TypeError, ValueError):
                     continue
-            return total.quantize(Decimal('0.01'))
+            return total.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         if item is None or item.get('tax_treatment') not in ('taxable', 'exempt', 'partial'):
             return ''
         if item['tax_treatment'] == 'exempt':
@@ -406,7 +415,7 @@ def _pay_item_amount(payslip, key, mode=None, snapshot=_SNAPSHOT_UNSET):
                 flat_cap = Decimal(str(cap))
                 return sum(
                     (max(Decimal('0'), Decimal(str(li['earned_amount'])) - flat_cap) for li in lines), Decimal('0')
-                ).quantize(Decimal('0.01'))
+                ).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
             except (InvalidOperation, TypeError, ValueError, KeyError):
                 return ''
         line_items = lines
@@ -421,7 +430,7 @@ def _pay_item_amount(payslip, key, mode=None, snapshot=_SNAPSHOT_UNSET):
             total += Decimal(str(li.get('earned_amount') or 0))
         except (InvalidOperation, TypeError, ValueError):
             continue
-    return total.quantize(Decimal('0.01'))
+    return total.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
 def _allowance_breakdown(payslip, path, snapshot=_SNAPSHOT_UNSET):
@@ -434,7 +443,7 @@ def _allowance_breakdown(payslip, path, snapshot=_SNAPSHOT_UNSET):
         return _pay_item_amount(payslip, 'transport')
     if path == '_taxable_transport':
         return _pay_item_amount(payslip, 'transport', 'taxable', frozen)
-    from decimal import Decimal
+    from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
     keys = {li.get('item_key') for li in lines if isinstance(li, dict) and li.get('classification') == 'earning'}
     keys -= {'basic_salary', 'overtime'}
@@ -447,10 +456,8 @@ def _allowance_breakdown(payslip, path, snapshot=_SNAPSHOT_UNSET):
         if not isinstance(li, dict) or li.get('classification') != 'earning':
             continue
         if li.get('item_key') == 'transport' and 'bonus' in str(li.get('item_label') or '').lower():
-            try:
+            with contextlib.suppress(InvalidOperation, TypeError, ValueError):
                 bonus_transport += Decimal(str(li.get('earned_amount') or 0))
-            except (InvalidOperation, TypeError, ValueError):
-                pass
     if bonus_transport:
         total += bonus_transport
 
@@ -461,7 +468,9 @@ def _allowance_breakdown(payslip, path, snapshot=_SNAPSHOT_UNSET):
         if amount == '':
             return ''
         total += amount
-    return total.quantize(Decimal('0.01')) if total != Decimal('0.00') else total
+    if total == Decimal('0.00'):
+        return total
+    return total.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
 # Payslip figures stored at approval. Report templates historically used these

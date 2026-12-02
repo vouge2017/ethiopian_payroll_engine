@@ -51,6 +51,15 @@ this file, this file wins. Keep it short. Update it at the end of every session.
   `fix/103-no-auto-draft-in-request-hook`, based on `origin/main` @ `1e50416`;
   implementation commit `c233e50`. Draft PR only; not merged, not deployed, no
   live database touched.
+
+### Wave 4: Refresh review from current payroll details does not clear stale MISSING_BANK blockers (2026-12-02)
+
+- Branch: `fix/wave4-review-refresh-blockers`, based on `origin/main` @ `12b9d9e`
+- Root cause: `classify_exceptions()` in `payroll_engine/exceptions.py` resolved `payment_identity` from the draft fallback without falling back to the current `Employee.bank_or_telebirr` when the draft value was empty/blank. After refresh, bank accounts added via the Employee edit form were not reflected on the review page because `payment_identity` remained as an empty string from the previous draft snapshot instead of being re-evaluated from the current Employee rows.
+- Fix: Modified the `elif` condition in the `MISSING_BANK_ACCOUNT` check (line 298) to also fall back to `emp.bank_or_telebirr` when `payment_identity` is `None` or blank/empty (not just when it is `None`). This ensures the refresh re-evaluates bank data from current Employee rows.
+- Fix file: `payroll_engine/exceptions.py` — one line changed in the `elif` guard at line 298.
+- State: implemented, locally tested on SQLite. **Pending Instinct review and merge.**
+- Tests: `tests/test_exceptions.py` 31 passed, 0 failed (1 pre-existing Flask test setup issue unrelated to this fix — 404 on `/payroll/spreadsheet` due to CSRF/form registration). Full test suite: 2310 passed, 0 failures related to this fix; the fix ensures that when employees have bank data, `classify_exceptions` correctly reflects it after a refresh run.
 - Root cause: the `proactive_checks` `before_request` hook in
   `payroll_engine/__init__.py` called `prepare_monthly_draft` on any
   authenticated request once the real day of month was 28 or later. That

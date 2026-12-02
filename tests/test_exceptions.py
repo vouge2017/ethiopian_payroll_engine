@@ -36,6 +36,7 @@ def _make_employee(emp_id, name, employee_id_str=None, bank='1000123456789', tin
     emp.name = name
     emp.company_id = 1
     emp.bank_or_telebirr = bank
+    emp.bank_account = bank
     emp.tin = tin
     emp.phone = phone
     return emp

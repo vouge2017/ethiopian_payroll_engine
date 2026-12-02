@@ -19,7 +19,9 @@ this file, this file wins. Keep it short. Update it at the end of every session.
   `tests/test_erca_export_gaps.py` (other-taxable total, malformed bonus line,
   leading column order); explicit `ROUND_HALF_UP` on every money `quantize` in
   `report_templates.py`; shifted ERCA CSV cell indices in
-  `tests/test_reports_frozen_values.py`. No payroll math, rates, thresholds,
+  `tests/test_reports_frozen_values.py` and `tests/test_pg_report_queries.py`
+  (the second was caught by hosted PostgreSQL CI after the first push).
+  No payroll math, rates, thresholds,
   routes, models, migrations or unrelated page styling changed.
 - Tests: focused `tests/test_erca_export_gaps.py` 4 passed; report slice
   (`test_erca_export_gaps`, `test_reports_frozen_values`,
@@ -1691,8 +1693,8 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   fixes on `fix/erca-export-gaps-cleanup` (implementation `c02a9cf`, cut from
   `4f56a7f`): missing `InvalidOperation` import, ruff fixes/format, leading
   `row_number` default ERCA column, stronger bonus/rounding regression test,
-  `ROUND_HALF_UP` on money quantize, and shifted frozen-values CSV indices.
-  Focused 4 passed; report slice 64 passed; full suite 2305 passed, 0 failed,
+  `ROUND_HALF_UP` on money quantize, and shifted frozen-values/PG report CSV
+  indices. Focused 4 passed; report slice 64 passed, 7 skipped; full suite 2305 passed, 0 failed,
   0 errors, 275 skipped (SQLite, Python 3.12.10). PR only, not merged.
 - 2026-11-30 — Hark — UI redesign step 1: added `docs/design/stitch-v3/`
   (frozen design) and `static/css/tokens-2026.css` linked on all three base

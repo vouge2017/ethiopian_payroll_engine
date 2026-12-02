@@ -295,8 +295,13 @@ def classify_exceptions(current_run_id, company_id, db, models, change_summary=N
 
             saved = published_row(ps)
             payment_identity = saved['bank'] if saved else emp.bank_or_telebirr
-        elif current_run.source != 'spreadsheet' or payment_identity is None:
-            payment_identity = emp.bank_or_telebirr
+        elif current_run.source != 'spreadsheet' or payment_identity is None or not payment_identity.strip():
+            # Fall back to the Employee row bank_or_telebirr when the
+            # draft/computed payment_identity is missing or blank — this
+            # ensures the refresh button re-evaluates bank data from
+            # current Employee rows rather than sticking with a stale
+            # empty string from a previous draft snapshot.
+            payment_identity = emp.bank_account or emp.bank_or_telebirr
         if not payment_identity or payment_identity.strip() == '':
             report.issues.append(
                 Issue(

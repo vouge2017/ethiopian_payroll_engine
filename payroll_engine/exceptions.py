@@ -301,7 +301,7 @@ def classify_exceptions(current_run_id, company_id, db, models, change_summary=N
             # ensures the refresh button re-evaluates bank data from
             # current Employee rows rather than sticking with a stale
             # empty string from a previous draft snapshot.
-            payment_identity = emp.bank_or_telebirr
+            payment_identity = emp.bank_account or emp.bank_or_telebirr
         if not payment_identity or payment_identity.strip() == '':
             report.issues.append(
                 Issue(

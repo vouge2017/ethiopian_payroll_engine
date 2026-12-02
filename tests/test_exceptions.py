@@ -717,7 +717,7 @@ class TestRefreshReviewBlockers:
                 data={
                     'period_start': '2026-12-01',
                     'csrf_token': 'dummy',
-                    'refresh_run_id': str(response.location.split("/")[-2]),
+                    'refresh_run_id': str(response.location.split('/')[-2]),
                 },
                 follow_redirects=True,
             )
@@ -727,7 +727,7 @@ class TestRefreshReviewBlockers:
             # After refresh, if bank data is properly re-evaluated, the blocker should be gone
             # Note: This test may still show the blocker if the refresh path has issues,
             # which is the bug we're fixing.
-            print(f"After refresh, review page status: {review_response.status_code}")
+            print(f'After refresh, review page status: {review_response.status_code}')
 
             db.session.remove()
             db.session.drop_all()
@@ -742,6 +742,7 @@ class TestRefreshReviewBlockersIntegration:
 
     def _make_app(self):
         from payroll_engine import create_app
+
         app = create_app()
         app.config.update(
             WTF_CSRF_ENABLED=False,
@@ -758,9 +759,10 @@ class TestRefreshReviewBlockersIntegration:
         This verifies classify_exceptions reads emp.bank_or_telebirr
         (not stale draft data) after refresh.
         """
+        from unittest.mock import MagicMock
+
         from payroll_engine import create_app, db
         from payroll_engine.models import Company, Employee, User
-        from unittest.mock import MagicMock
 
         app = create_app()
         app.config.update(
@@ -810,6 +812,7 @@ class TestRefreshReviewBlockersIntegration:
 
             # Create a review-status spreadsheet run
             from payroll_engine.models import PayrollRun, Payslip
+
             run = PayrollRun(
                 id=1,
                 period='2026-12',
@@ -820,6 +823,7 @@ class TestRefreshReviewBlockersIntegration:
             db.session.add(run)
             # Add a payslip so classify_exceptions proceeds past critical checks
             from decimal import Decimal
+
             ps = Payslip(
                 id=1,
                 payroll_run_id=1,
@@ -843,6 +847,7 @@ class TestRefreshReviewBlockersIntegration:
             # Employee lookup
             def session_get(model, id):
                 return emp_map.get(id)
+
             mock_db.session.get.side_effect = session_get
 
             # Payslips empty -> draft fallback used
@@ -855,6 +860,7 @@ class TestRefreshReviewBlockersIntegration:
                 query.filter.return_value.all.return_value = scoped
                 query.first.return_value = next((e for e in scoped if e.id == kwargs.get('id')), None)
                 return query
+
             mock_models.Employee.query.filter_by.side_effect = employee_query
 
             # Test: emp_no_bank with review status -> should have MISSING_BANK_ACCOUNT
@@ -862,10 +868,12 @@ class TestRefreshReviewBlockersIntegration:
             missing_bank_issues = [i for i in report.issues if i.code == 'MISSING_BANK_ACCOUNT']
             # emp_no_bank has no bank, so should have the blocker
             assert len(missing_bank_issues) > 0, (
-                f"Expected MISSING_BANK_ACCOUNT for emp_no_bank, but got {len(missing_bank_issues)} issues. "
-                f"Report: {report.issues}"
+                f'Expected MISSING_BANK_ACCOUNT for emp_no_bank, but got {len(missing_bank_issues)} issues. '
+                f'Report: {report.issues}'
             )
-            print(f"PASS: Initial state - MISSING_BANK_ACCOUNT present for employee without bank ({len(missing_bank_issues)} issue(s))")
+            print(
+                f'PASS: Initial state - MISSING_BANK_ACCOUNT present for employee without bank ({len(missing_bank_issues)} issue(s))'
+            )
 
             # Test 2: Now simulate adding bank to emp_no_bank (as would happen after refresh)
             emp_no_bank.bank_account = 'cbe:1000123456789'
@@ -878,11 +886,11 @@ class TestRefreshReviewBlockersIntegration:
             missing_bank_issues2 = [i for i in report2.issues if i.code == 'MISSING_BANK_ACCOUNT']
             # After fix: should have 0 MISSING_BANK_ACCOUNT issues since bank data is now present
             assert len(missing_bank_issues2) == 0, (
-                f"Expected 0 MISSING_BANK_ACCOUNT issues after bank data added, "
-                f"but got {len(missing_bank_issues2)}: {missing_bank_issues2}. "
-                f"Report: {report2.issues}"
+                f'Expected 0 MISSING_BANK_ACCOUNT issues after bank data added, '
+                f'but got {len(missing_bank_issues2)}: {missing_bank_issues2}. '
+                f'Report: {report2.issues}'
             )
-            print(f"PASS: After refresh with bank data - MISSING_BANK_ACCOUNT cleared (0 issues)")
+            print('PASS: After refresh with bank data - MISSING_BANK_ACCOUNT cleared (0 issues)')
 
             # Test 3: Employee that still has no bank keeps the blocker
             emp_no_bank.bank_account = ''
@@ -892,10 +900,12 @@ class TestRefreshReviewBlockersIntegration:
             report3 = classify_exceptions(1, company.id, mock_db, mock_models)
             missing_bank_issues3 = [i for i in report3.issues if i.code == 'MISSING_BANK_ACCOUNT']
             assert len(missing_bank_issues3) > 0, (
-                f"Expected MISSING_BANK_ACCOUNT for employee still without bank, "
-                f"but got {len(missing_bank_issues3)} issues."
+                f'Expected MISSING_BANK_ACCOUNT for employee still without bank, '
+                f'but got {len(missing_bank_issues3)} issues.'
             )
-            print(f"PASS: Employee still without bank - MISSING_BANK_ACCOUNT retained ({len(missing_bank_issues3)} issue(s))")
+            print(
+                f'PASS: Employee still without bank - MISSING_BANK_ACCOUNT retained ({len(missing_bank_issues3)} issue(s))'
+            )
 
             # Test 4: Whitespace-only bank_or_telebirr treated as blank
             emp_whitespace = Employee(
@@ -918,17 +928,19 @@ class TestRefreshReviewBlockersIntegration:
             missing_bank_issues4 = [i for i in report4.issues if i.code == 'MISSING_BANK_ACCOUNT']
             # whitespace-only should be treated as blank -> MISSING_BANK_ACCOUNT should appear
             assert len(missing_bank_issues4) > 0, (
-                f"Expected MISSING_BANK_ACCOUNT for whitespace-only bank_or_telebirr, "
-                f"but got {len(missing_bank_issues4)} issues."
+                f'Expected MISSING_BANK_ACCOUNT for whitespace-only bank_or_telebirr, '
+                f'but got {len(missing_bank_issues4)} issues.'
             )
-            print(f"PASS: Whitespace-only bank_or_telebirr treated as blank - MISSING_BANK_ACCOUNT present ({len(missing_bank_issues4)} issue(s))")
+            print(
+                f'PASS: Whitespace-only bank_or_telebirr treated as blank - MISSING_BANK_ACCOUNT present ({len(missing_bank_issues4)} issue(s))'
+            )
 
             db.session.remove()
             db.session.drop_all()
 
     def test_whitespace_only_bank_treated_as_blank(self):
         """Whitespace-only bank_or_telebirr should be treated as blank, triggering MISSING_BANK_ACCOUNT."""
-        from payroll_engine import create_app, db
+        from payroll_engine import db
         from payroll_engine.models import Company, Employee, User
 
         app = self._make_app()
@@ -955,33 +967,39 @@ class TestRefreshReviewBlockersIntegration:
             db.session.add(emp)
             db.session.commit()
 
-            from payroll_engine.exceptions import classify_exceptions
             from unittest.mock import MagicMock
+
+            from payroll_engine.exceptions import classify_exceptions
 
             mock_db = MagicMock()
             mock_models = MagicMock()
 
             emp_map = {emp.id: emp}
+
             def session_get(model, id):
                 return emp_map.get(id)
+
             mock_db.session.get.side_effect = session_get
 
             mock_models.Payslip.query.filter_by.return_value.all.return_value = []
+
             def employee_query(**kwargs):
                 query = MagicMock()
                 scoped = [e for e in emp_map.values() if e.company_id == kwargs.get('company_id')]
                 query.filter.return_value.all.return_value = scoped
                 query.first.return_value = next((e for e in scoped if e.id == kwargs.get('id')), None)
                 return query
+
             mock_models.Employee.query.filter_by.side_effect = employee_query
 
             report = classify_exceptions(1, company.id, mock_db, mock_models)
             missing_bank_issues = [i for i in report.issues if i.code == 'MISSING_BANK_ACCOUNT']
             assert len(missing_bank_issues) > 0, (
-                f"Expected MISSING_BANK_ACCOUNT for whitespace-only bank, "
-                f"but got {len(missing_bank_issues)} issues."
+                f'Expected MISSING_BANK_ACCOUNT for whitespace-only bank, but got {len(missing_bank_issues)} issues.'
             )
-            print(f"PASS: Whitespace-only bank_or_telebirr treated as blank - MISSING_BANK_ACCOUNT present ({len(missing_bank_issues)} issue(s))")
+            print(
+                f'PASS: Whitespace-only bank_or_telebirr treated as blank - MISSING_BANK_ACCOUNT present ({len(missing_bank_issues)} issue(s))'
+            )
 
             db.session.remove()
             db.session.drop_all()

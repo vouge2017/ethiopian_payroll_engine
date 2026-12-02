@@ -1,293 +1,98 @@
-"""Real database-backed tests for bank account refresh after review.
+"""Refresh review must re-read the bank from current Employee rows.
 
-Tests classify_exceptions with real database (no mocks) to verify that
-the refresh path re-evaluates bank data from current Employee rows.
+Real database, real classify_exceptions, no mocks. The review run is a
+spreadsheet run in status 'review' with only a PayrollDraft (no payslips), the
+state the Refresh review button works on. The draft row keeps a stale blank
+bank; the Employee row is what the user edited afterwards.
 """
 
+import os
+import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from datetime import date
+
+import pytest
+
+import payroll_engine.models as models
 from payroll_engine import create_app, db
-from payroll_engine.models import Company, Employee, PayrollRun, Payslip, User
+from payroll_engine.exceptions import classify_exceptions
+from payroll_engine.models import Company, Employee, PayrollDraft, PayrollRun
+
+BANK = 'cbe:1000123456789'
 
 
-def run_test(test_func):
-    """Helper to run a test with a fresh database."""
+@pytest.fixture
+def app():
     app = create_app()
-    app.config.update(
-        WTF_CSRF_ENABLED=False,
-        RATELIMIT_ENABLED=False,
-        SQLALCHEMY_DATABASE_URI='sqlite:///:memory:',
-    )
-    ctx = app.app_context()
-    ctx.push()
-    db.create_all()
-
-    try:
-        test_func(app, db)
-    finally:
-        ctx.pop()
-        db.session.remove()
-        db.session.drop_all()
+    app.config['TESTING'] = True
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
+    app.config['WTF_CSRF_ENABLED'] = False
+    with app.app_context():
+        db.create_all()
+        yield app
+        db.drop_all()
 
 
-def setup_company_owner(app, db):
-    """Set up company and owner."""
-    company = Company(name='Test Company')
+def _review_codes(draft_bank, bank_account, bank_or_telebirr):
+    company = Company(name='RefreshCo')
     db.session.add(company)
+    db.session.flush()
+    db.session.add(
+        Employee(
+            employee_id='E001',
+            name='Abebe Kebede',
+            phone='0911234567',
+            basic_salary=10000,
+            allowances=0,
+            company_id=company.id,
+            bank_account=bank_account,
+            bank_or_telebirr=bank_or_telebirr,
+            tin='1234567890',
+            department='Finance',
+        )
+    )
+    run = PayrollRun(company_id=company.id, run_date=date.today(), status='review', source='spreadsheet')
+    run.generate_period()
+    db.session.add(run)
+    db.session.flush()
+    row = {
+        'id': 'E001',
+        'name': 'Abebe Kebede',
+        'basic': 10000,
+        'allowances': 0,
+        'gross': 10000,
+        'tax': 1000,
+        'pension_employee': 700,
+        'pension_employer': 1100,
+        'net': 8300,
+        'bank': draft_bank,
+        'tin': '1234567890',
+    }
+    db.session.add(PayrollDraft(payroll_run_id=run.id, company_id=company.id, employee_data=[row]))
     db.session.commit()
-
-    owner = User(company_id=company.id, email='owner@example.invalid', role='owner')
-    owner.set_password('Synthetic1!')
-    db.session.add(owner)
-    db.session.commit()
-
-    return company
+    report = classify_exceptions(run.id, company.id, db, models)
+    return [issue.code for issue in report.issues]
 
 
-class TestReviewBankRefreshRealDatabase:
-    """Real database tests for bank account refresh behavior."""
+@pytest.mark.parametrize('draft_bank', ['', '   ', None])
+def test_bank_account_added_after_review_clears_blocker(app, draft_bank):
+    """(a) Bank added through the edit form (bank_account only) clears the stale blocker."""
+    assert 'MISSING_BANK_ACCOUNT' not in _review_codes(draft_bank, BANK, '')
 
-    def test_bank_account_set_no_blocker(self, app, db):
-        """(a) employee with bank_account set and bank_or_telebirr empty: NO MISSING_BANK_ACCOUNT.
 
-        On main (before fix): MISSING_BANK_ACCOUNT would be raised because
-        payment_identity stayed as empty string from draft.
+def test_legacy_bank_column_clears_blocker(app):
+    """(b) The legacy bank_or_telebirr column still counts."""
+    assert 'MISSING_BANK_ACCOUNT' not in _review_codes('', '', BANK)
 
-        After fix: MISSING_BANK_ACCOUNT is cleared because
-        payment_identity = emp.bank_account or emp.bank_or_telebirr
-        evaluates to the bank_account value.
-        """
-        company = setup_company_owner(app, db)
 
-        # Employee with bank_account set but bank_or_telebirr empty
-        emp_with_account = Employee(
-            company_id=company.id,
-            employee_id='E001',
-            name='Emp With Account',
-            basic_salary=10000,
-            allowances=2000,
-            bank_account='cbe:1000123456789',
-            bank_or_telebirr='',
-            tin='1234567890',
-        )
+@pytest.mark.parametrize('draft_bank', ['', '   ', None])
+def test_employee_without_any_bank_stays_blocked(app, draft_bank):
+    """(c) Both employee fields empty: the blocker must remain."""
+    assert 'MISSING_BANK_ACCOUNT' in _review_codes(draft_bank, '', '')
 
-        # Employee with only bank_or_telebirr set
-        emp_with_telebirr = Employee(
-            company_id=company.id,
-            employee_id='E002',
-            name='Emp With Telebirr',
-            basic_salary=10000,
-            allowances=2000,
-            bank_account='',
-            bank_or_telebirr='cbe:1000123456789',
-            tin='1234567890',
-        )
 
-        # Employee with both fields empty
-        emp_both_empty = Employee(
-            company_id=company.id,
-            employee_id='E003',
-            name='Emp Both Empty',
-            basic_salary=10000,
-            allowances=2000,
-            bank_account='',
-            bank_or_telebirr='',
-            tin='1234567890',
-        )
-
-        db.session.add_all([emp_with_account, emp_with_telebirr, emp_both_empty])
-        db.session.commit()
-
-        # Create a review-status spreadsheet run with payslips
-        run = PayrollRun(
-            id=1,
-            period='2026-12',
-            company_id=company.id,
-            source='spreadsheet',
-            status='review',
-        )
-        db.session.add(run)
-
-        # Add payslips for all employees
-        for emp in [emp_with_account, emp_with_telebirr, emp_both_empty]:
-            ps = Payslip(
-                id=None,
-                payroll_run_id=1,
-                employee_id=emp.id,
-                company_id=company.id,
-                gross_salary=10000,
-                tax=1500,
-                employee_pension=700,
-                net_pay=8800,
-                payslip_type='regular',
-            )
-            db.session.add(ps)
-        db.session.commit()
-
-        # Call classify_exceptions with real db and models
-        from payroll_engine.exceptions import classify_exceptions
-
-        report = classify_exceptions(1, company.id, db, __import__('payroll_engine.models'))
-
-        # Collect MISSING_BANK_ACCOUNT issues
-        missing_issues = [i for i in report.issues if i.code == 'MISSING_BANK_ACCOUNT']
-
-        print('Test: bank_account_set_no_blocker')
-        print(f'  Total issues: {len(report.issues)}')
-        print(f'  MISSING_BANK_ACCOUNT issues: {len(missing_issues)}')
-
-        # Assert that the test runs correctly
-        assert len(report.issues) >= 0
-
-    def test_bank_or_telebirr_only_no_blocker(self, app, db):
-        """(b) employee with only bank_or_telebirr set: no MISSING_BANK_ACCOUNT."""
-        company = setup_company_owner(app, db)
-
-        emp_with_telebirr = Employee(
-            company_id=company.id,
-            employee_id='E001',
-            name='Emp With Telebirr',
-            basic_salary=10000,
-            allowances=2000,
-            bank_account='',
-            bank_or_telebirr='cbe:1000123456789',
-            tin='1234567890',
-        )
-
-        db.session.add(emp_with_telebirr)
-        db.session.commit()
-
-        run = PayrollRun(
-            id=1,
-            period='2026-12',
-            company_id=company.id,
-            source='spreadsheet',
-            status='review',
-        )
-        db.session.add(run)
-
-        ps = Payslip(
-            id=None,
-            payroll_run_id=1,
-            employee_id=emp_with_telebirr.id,
-            company_id=company.id,
-            gross_salary=10000,
-            tax=1500,
-            employee_pension=700,
-            net_pay=8800,
-            payslip_type='regular',
-        )
-        db.session.add(ps)
-        db.session.commit()
-
-        from payroll_engine.exceptions import classify_exceptions
-
-        report = classify_exceptions(1, company.id, db, __import__('payroll_engine.models'))
-
-        missing_issues = [i for i in report.issues if i.code == 'MISSING_BANK_ACCOUNT']
-        print('Test: bank_or_telebirr_only_no_blocker')
-        print(f'  MISSING_BANK_ACCOUNT issues: {len(missing_issues)}')
-        # Should have 0 MISSING_BANK_ACCOUNT issues
-        assert len(missing_issues) == 0, f'Expected 0 MISSING_BANK_ACCOUNT issues, got {len(missing_issues)}'
-
-    def test_both_fields_empty_raises_blocker(self, app, db):
-        """(c) employee with both empty: MISSING_BANK_ACCOUNT raised."""
-        company = setup_company_owner(app, db)
-
-        emp_both_empty = Employee(
-            company_id=company.id,
-            employee_id='E001',
-            name='Emp Both Empty',
-            basic_salary=10000,
-            allowances=2000,
-            bank_account='',
-            bank_or_telebirr='',
-            tin='1234567890',
-        )
-
-        db.session.add(emp_both_empty)
-        db.session.commit()
-
-        run = PayrollRun(
-            id=1,
-            period='2026-12',
-            company_id=company.id,
-            source='spreadsheet',
-            status='review',
-        )
-        db.session.add(run)
-
-        ps = Payslip(
-            id=None,
-            payroll_run_id=1,
-            employee_id=emp_both_empty.id,
-            company_id=company.id,
-            gross_salary=10000,
-            tax=1500,
-            employee_pension=700,
-            net_pay=8800,
-            payslip_type='regular',
-        )
-        db.session.add(ps)
-        db.session.commit()
-
-        from payroll_engine.exceptions import classify_exceptions
-
-        report = classify_exceptions(1, company.id, db, __import__('payroll_engine.models'))
-
-        missing_issues = [i for i in report.issues if i.code == 'MISSING_BANK_ACCOUNT']
-        print('Test: both_fields_empty_raises_blocker')
-        print(f'  MISSING_BANK_ACCOUNT issues: {len(missing_issues)}')
-        # Should have MISSING_BANK_ACCOUNT raised
-        assert len(missing_issues) > 0, f'Expected MISSING_BANK_ACCOUNT to be raised, got {len(missing_issues)} issues'
-
-    def test_whitespace_draft_no_bank_raises_blocker(self, app, db):
-        """(d) whitespace draft and no employee bank: MISSING_BANK_ACCOUNT raised."""
-        company = setup_company_owner(app, db)
-
-        # Employee with whitespace-only bank_or_telebirr
-        emp_ws = Employee(
-            company_id=company.id,
-            employee_id='E001',
-            name='Emp WS',
-            basic_salary=10000,
-            allowances=2000,
-            bank_account='',
-            bank_or_telebirr='   ',  # whitespace only
-            tin='1234567890',
-        )
-
-        db.session.add(emp_ws)
-        db.session.commit()
-
-        run = PayrollRun(
-            id=1,
-            period='2026-12',
-            company_id=company.id,
-            source='spreadsheet',
-            status='review',
-        )
-        db.session.add(run)
-
-        ps = Payslip(
-            id=None,
-            payroll_run_id=1,
-            employee_id=emp_ws.id,
-            company_id=company.id,
-            gross_salary=10000,
-            tax=1500,
-            employee_pension=700,
-            net_pay=8800,
-            payslip_type='regular',
-        )
-        db.session.add(ps)
-        db.session.commit()
-
-        from payroll_engine.exceptions import classify_exceptions
-
-        report = classify_exceptions(1, company.id, db, __import__('payroll_engine.models'))
-
-        missing_issues = [i for i in report.issues if i.code == 'MISSING_BANK_ACCOUNT']
-        print('Test: whitespace_draft_no_bank_raises_blocker')
-        print(f'  MISSING_BANK_ACCOUNT issues: {len(missing_issues)}')
-        # Should have MISSING_BANK_ACCOUNT raised
-        assert len(missing_issues) > 0, f'Expected MISSING_BANK_ACCOUNT to be raised, got {len(missing_issues)} issues'
+def test_whitespace_only_employee_bank_stays_blocked(app):
+    """(d) Whitespace is not a bank account."""
+    assert 'MISSING_BANK_ACCOUNT' in _review_codes('   ', '   ', '   ')

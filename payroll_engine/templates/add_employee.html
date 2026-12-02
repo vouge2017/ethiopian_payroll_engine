@@ -22,6 +22,12 @@
                     <h5 class="mb-0"><i class="bi bi-person-plus me-2"></i>{{ _('employee_details_heading') }}</h5>
                 </div>
                 <div class="card-body p-4">
+                    {% if employee_cap and not employee_cap.allowed %}
+                    <div class="alert alert-warning" role="alert" data-testid="employee-cap-warning">
+                        <p class="mb-0">{{ _('employee_cap_reached').format(used=employee_cap.used, max=employee_cap.max) }}</p>
+                        <a href="{{ url_for('billing.view') }}" class="btn btn-primary mt-2">{{ _('upgrade_plan') }}</a>
+                    </div>
+                    {% endif %}
                     <p class="small text-muted">{{ _('employee_required_note') }}</p>
                     <form data-employee-form method="POST" action="{{ url_for('employees.add_employee') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -147,7 +153,7 @@
 
                         <p class="employee-form-feedback small" role="status" aria-live="polite" data-form-feedback>{{ _('employee_review_changes') }}</p>
                         <div class="d-grid gap-2 d-md-flex">
-                            <button type="submit" class="btn btn-primary btn-lg flex-grow-1">
+                            <button type="submit" class="btn btn-primary btn-lg flex-grow-1"{% if employee_cap and not employee_cap.allowed %} disabled{% endif %}>
                                 <i class="bi bi-save me-1"></i>{{ _('employee_add_save') }}
                             </button>
                             <a href="{{ url_for('employees.list_employees') }}" class="btn btn-outline-secondary btn-lg">

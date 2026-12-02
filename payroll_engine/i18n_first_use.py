@@ -182,6 +182,11 @@ FIRST_USE_COPY.update(
         ),
         'employee_save_changes': ('Save changes', 'ለውጦቹን ያስቀምጡ'),
         'employee_add_save': ('Save employee', 'ሰራተኛውን ያስቀምጡ'),
+        'employee_cap_reached': (
+            'Free plan limit reached: {used} of {max} employees. Upgrade your plan to add more.',
+            'ዋፋይ ደረጃዎ ስለ ምንጭ አይቀርብም፡ {used} ከ {max} ሰራተኞች ነው። የደመወዝ ደረጃዎን ያሻሽሉ።',
+        ),
+        'upgrade_plan': ('Upgrade plan', 'ዋፋይ ደረጃውን ያውጣ'),
         'monthly_empty_title': ('Start with your employees', 'በሰራተኞችዎ ይጀምሩ'),
         'monthly_empty_intro': (
             'Add employees first. Then enter monthly changes and review the saved amounts.',

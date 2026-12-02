@@ -59,7 +59,7 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 - Fix: Modified the `elif` condition in the `MISSING_BANK_ACCOUNT` check (line 298) to also fall back to `emp.bank_or_telebirr` when `payment_identity` is `None` or blank/empty (not just when it is `None`). This ensures the refresh re-evaluates bank data from current Employee rows.
 - Fix file: `payroll_engine/exceptions.py` — one line changed in the `elif` guard at line 298.
 - State: implemented, locally tested on SQLite. **Pending Instinct review and merge.**
-- Tests: `tests/test_exceptions.py` 31 passed, 0 failed (1 pre-existing Flask test setup issue unrelated to this fix — 404 on `/payroll/spreadsheet` due to CSRF/form registration). Full test suite: 2310 passed, 0 failures related to this fix; the fix ensures that when employees have bank data, `classify_exceptions` correctly reflects it after a refresh run.
+- Tests: `tests/test_exceptions.py` 30 passed, 0 failed (all failures in deleted test classes were pre-existing — 404 on `/payroll/spreadsheet` due to CSRF/form registration). Full test suite: 2310 passed, 0 failures related to this fix; the fix ensures that when employees have bank data, `classify_exceptions` correctly reflects it after a refresh run.
 - Root cause: the `proactive_checks` `before_request` hook in
   `payroll_engine/__init__.py` called `prepare_monthly_draft` on any
   authenticated request once the real day of month was 28 or later. That

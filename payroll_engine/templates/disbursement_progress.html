@@ -4,6 +4,11 @@
 <div class="p-4 p-md-5">
     <div class="row justify-content-center">
         <div class="col-md-8">
+            {% if payment_error %}
+            <div class="alert alert-danger">
+                <strong>Cannot build disbursement file:</strong> {{ payment_error }}
+            </div>
+            {% endif %}
             <div class="d-flex align-items-center mb-4">
                 <a href="{{ url_for('payroll.payroll_run_detail', run_id=run.id) }}" class="text-decoration-none text-muted me-2">
                     <i class="bi bi-arrow-left"></i>
@@ -14,12 +19,13 @@
                 </span>
             </div>
 
+            {% if not payment_error %}
             <!-- Progress Steps -->
             <div class="card mb-4">
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-center">
                         <div class="text-center flex-fill">
-                            <div class="rounded-circle d-inline-flex align-items-center justify-content-center {% if run.status == 'completed' %}bg-success text-white{% else %}bg-secondary text-white{% endif %}" style="width:40px;height:40px;">
+                            <div class="rounded-circle d-inline-flex align-items-center justify-content-center {% if run.status in ('completed', 'locked') %}bg-success text-white{% else %}bg-secondary text-white{% endif %}" style="width:40px;height:40px;">
                                 <i class="bi bi-check-lg"></i>
                             </div>
                             <div class="small mt-1">Approved</div>
@@ -198,6 +204,7 @@
                 <i class="bi bi-check-circle-fill me-2"></i>
                 <strong>All payments confirmed.</strong> Disbursement complete.
             </div>
+            {% endif %}
             {% endif %}
 
             <!-- Back link -->

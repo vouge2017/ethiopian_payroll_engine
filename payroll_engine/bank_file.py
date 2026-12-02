@@ -102,6 +102,33 @@ class MissingPaymentSnapshotError(ValueError):
 MISSING_CORRECTION_MESSAGE = 'Approved correction is missing for an adjustment. Contact support before exporting.'
 
 
+def normalise_payment_account(account):
+    """Normalise a stored payment account to '<channel>:<number>'.
+
+    Accepts the prefixed form the snapshot normally stores ('cbe:1000...').
+    For bare numbers only Telebirr's 09 prefix identifies a single channel:
+    07 is shared with M-Pesa, and 13-digit bank numbers are shared by several
+    banks. Those values are returned unchanged so the export guard blocks them
+    with an error that asks for the channel:account form instead of routing
+    money to a guessed bank.
+    """
+    if not isinstance(account, str):
+        return account
+    account = account.strip()
+    if not account:
+        return account
+    if ':' in account:
+        channel, _, number = account.partition(':')
+        channel = channel.strip().lower()
+        number = number.strip()
+        if channel and number and channel in ACCOUNT_PATTERNS:
+            return f'{channel}:{number}'
+        return account
+    if re.match(r'^09\d{8}$', account):
+        return f'telebirr:{account}'
+    return account
+
+
 def payment_rows_for_payslips(payslips) -> list[dict[str, Any]]:
     """Build disbursement rows only from retained approval facts."""
     from payroll_engine.services.worksheet_review import published_row
@@ -116,19 +143,28 @@ def payment_rows_for_payslips(payslips) -> list[dict[str, Any]]:
             snapshot = context.get('payment_snapshot') or context.get('employee') or {}
         employee_id = snapshot.get('id')
         name = snapshot.get('name')
-        account = snapshot.get('bank')
+        account = normalise_payment_account(snapshot.get('bank'))
         net = snapshot.get('net', payslip.net_pay)
-        if (
-            not employee_id
-            or not name
-            or not isinstance(account, str)
-            or ':' not in account
-            or not all(part.strip() for part in account.split(':', 1))
-            or payment_channel(account) not in ACCOUNT_PATTERNS
-            or net is None
-        ):
+        problems = []
+        if not employee_id:
+            problems.append('employee id')
+        if not name:
+            problems.append('employee name')
+        if not isinstance(account, str) or not account.strip():
+            problems.append('bank account')
+        elif ':' not in account or not all(part.strip() for part in account.split(':', 1)):
+            problems.append(f'bank account {account!r}; expected channel:account')
+        elif payment_channel(account) not in ACCOUNT_PATTERNS:
+            problems.append(f'bank account {account!r}; unknown channel {payment_channel(account)!r}')
+        if net is None:
+            problems.append('net pay')
+        if problems:
+            detail = ''
+            if employee_id or name:
+                detail = f' for {name or employee_id}'
             raise MissingPaymentSnapshotError(
-                'Approved payment details are missing. Contact support for an audited correction before exporting.'
+                f'Approved payment details are missing{detail} ({", ".join(problems)}). '
+                'Contact support for an audited correction before exporting.'
             )
 
         rows.append(

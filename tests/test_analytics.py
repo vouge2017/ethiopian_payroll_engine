@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from datetime import date
+from decimal import Decimal
 
 import pytest
 
@@ -17,6 +18,9 @@ from payroll_engine import create_app, db
 from payroll_engine.models import (
     Company,
     Employee,
+    Leave,
+    LeaveBalance,
+    OvertimeEntry,
     PayrollDraft,
     PayrollRun,
     User,
@@ -192,6 +196,84 @@ class TestAnalyticsPage:
         # Finance has 2 employees, Engineering has 1
         assert b'Finance' in resp.data
         assert b'Engineering' in resp.data
+
+
+class TestAnalyticsRegressions:
+    """Regressions for the 500 and missing locked-run costs."""
+
+    def test_locked_runs_are_included(self, client, app):
+        _cid, _oid, rid = _setup(app, departments=['Finance', 'Finance', 'Engineering'])
+        with app.app_context():
+            run = db.session.get(PayrollRun, rid)
+            run.status = 'locked'
+            db.session.commit()
+
+        _login(client)
+        resp = client.get('/reports/analytics')
+        assert resp.status_code == 200
+        # Finance gross: 12,000 + 14,000.
+        assert b'26,000.00' in resp.data
+        # Finance average gross: 26,000 / 2, rounded to 2 decimals.
+        assert b'13,000.00' in resp.data
+
+    def test_tab_content_is_not_hidden(self, client, app):
+        """design-system.css hides .tab-content unless it carries .active."""
+        _setup(app)
+
+        _login(client)
+        resp = client.get('/reports/analytics')
+        assert resp.status_code == 200
+        assert b'tab-content active' in resp.data
+
+    def test_overtime_and_leave_render_and_export(self, client, app):
+        cid, _oid, _rid = _setup(app)
+        today = date.today()
+        with app.app_context():
+            employee = Employee.query.filter_by(company_id=cid, employee_id='EMP001').one()
+            db.session.add(
+                OvertimeEntry(
+                    company_id=cid,
+                    employee_id=employee.id,
+                    date=today,
+                    hours=Decimal('12.50'),
+                    overtime_type='day',
+                )
+            )
+            db.session.add(
+                Leave(
+                    company_id=cid,
+                    employee_id=employee.id,
+                    leave_type='annual',
+                    start_date=today,
+                    end_date=today,
+                    days_requested=3,
+                    status='approved',
+                )
+            )
+            db.session.add(
+                LeaveBalance(
+                    company_id=cid,
+                    employee_id=employee.id,
+                    leave_type='annual',
+                    year=today.year,
+                    entitled=16,
+                )
+            )
+            db.session.commit()
+
+        _login(client)
+        resp = client.get('/reports/analytics')
+        assert resp.status_code == 200
+        assert b'12.5h' in resp.data
+
+        exported = client.get('/reports/analytics/export')
+        assert exported.status_code == 200
+        text = exported.get_data(as_text=True)
+        assert 'Employee 1,Finance,3,16' in text
+        assert f'{today.strftime("%Y-%m")},1,12.5,OK' in text
+        # Finance gross 12,000 + 16,000 = 28,000.00 over 2 employees.
+        assert 'Finance,2,28000.00,' in text
+        assert ',14000.00' in text
 
 
 class TestAnalyticsData:

@@ -8,6 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from flask import abort
 
 from payroll_engine import db
+from payroll_engine.bank_file import normalise_payment_account
 from payroll_engine.leave import DEFAULT_SICK_TIER_1_DAYS, LeaveType
 from payroll_engine.models import (
     Company,
@@ -307,7 +308,7 @@ def calculate_rows(company_id, start, *, lock=False):
                     'name': employee.name,
                     'basic': employee.basic_salary,
                     'allowances': employee.allowances,
-                    'bank': employee.bank_account or employee.bank_or_telebirr or '',
+                    'bank': normalise_payment_account(employee.bank_account or employee.bank_or_telebirr or ''),
                     'tin': employee.tin or '',
                     'department': employee.department or '',
                     'position': employee.position or '',

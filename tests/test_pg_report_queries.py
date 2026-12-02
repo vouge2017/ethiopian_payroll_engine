@@ -110,8 +110,10 @@ def test_paye_report_does_not_relabel_housing_after_salary_change(report_db):
         assert any('Allowance breakdown unavailable' in str(cell) for values in rows for cell in values)
 
         csv_rows = list(csv.reader(io.StringIO(_generate_erca_csv([slip], 'Synthetic', '2026-09').decode())))
-        assert csv_rows[2][3:6] == ['10000.00', '', '']
-        assert csv_rows[2][7:9] == ['', '13000.00']
+        # Header: No., name, TIN, start, end, basic, transport, taxable
+        # transport, overtime, other taxable, total taxable, tax, ...
+        assert csv_rows[2][5:8] == ['10000.00', '', '']
+        assert csv_rows[2][9:11] == ['', '13000.00']
 
 
 def test_paye_report_uses_company_run_snapshot_on_postgresql(report_db):

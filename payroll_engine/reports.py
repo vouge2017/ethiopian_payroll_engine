@@ -69,11 +69,7 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
         # Fallback: build from the same source of truth as the template path.
         from payroll_engine.report_templates import get_default_template
 
-        columns = [
-            dict(c)
-            for c in get_default_template('erca')['columns']
-            if c.get('enabled', True)
-        ]
+        columns = [dict(c) for c in get_default_template('erca')['columns'] if c.get('enabled', True)]
         columns.sort(key=lambda c: c.get('order', 999))
 
     # Identify which columns are numeric (for formatting and totals)
@@ -564,9 +560,7 @@ def _generate_erca_csv(payslips, company_name, period):
 
     from payroll_engine.report_templates import get_column_value, get_default_template
 
-    columns = [
-        dict(c) for c in get_default_template('erca')['columns'] if c.get('enabled', True)
-    ]
+    columns = [dict(c) for c in get_default_template('erca')['columns'] if c.get('enabled', True)]
     columns.sort(key=lambda c: c.get('order', 999))
 
     output = io.StringIO()
@@ -579,7 +573,6 @@ def _generate_erca_csv(payslips, company_name, period):
     unknown_allowance = False
     unknown_item = False
     backfilled = False
-    incomplete = False
     snapshots = {}
     relevant_paths = ('_transport_allowance', '_taxable_transport', '_other_taxable')
     for _i, p in enumerate(payslips, 1):

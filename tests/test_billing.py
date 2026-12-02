@@ -167,6 +167,27 @@ def test_employee_slot_cap(app):
     assert ok and err is None
 
 
+def test_standard_plan_cap_at_25(app):
+    """Standard plan cap: at 25 employees shows 'Standard', not 'Free'."""
+    from payroll_engine.billing import check_employee_slot
+    from payroll_engine.models import Employee
+
+    c = _company(plan_code='standard')  # max 25
+    for i in range(25):
+        db.session.add(Employee(company_id=c.id, name=f'E{i}', employee_id=f'EMP{i:03d}', basic_salary=100))
+    db.session.commit()
+    ok, err = check_employee_slot(c)
+    assert not ok and 'Standard' in err and '25 employees' in err
+
+    # At 24 employees, still within cap
+    emp = Employee.query.filter_by(company_id=c.id).first()
+    emp.is_deleted = True
+    db.session.commit()
+    ok, err = check_employee_slot(c)
+    # 24 employees should still be within the 25 limit for Standard plan
+    assert ok and err is None
+
+
 # ---------------------------------------------------------------------------
 # Request gate + reconciliation flow
 # ---------------------------------------------------------------------------

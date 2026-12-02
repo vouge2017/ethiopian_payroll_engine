@@ -272,6 +272,14 @@ FIRST_USE_COPY.update(
             'Enter the 12-digit Fayda ID. This does not verify identity.',
             '12 \u12a0\u122b\u1265 \u12e8Fayda \u1218\u1208\u12eb \u1241\u1325\u122d \u12eb\u1235\u1308\u1261\u1362 \u12ed\u1205 \u1218\u1263\u1228\u1275 \u1218\u1208\u12eb\u1290\u1275\u1295 \u12a0\u12eb\u1228\u130b\u130d\u1325\u121d\u1362',
         ),
+        'employee_cap_limit': (
+            'Annual tax limit reached: {used} of {max} employees. Review to increase limit.',
+            'የነፃ አጠቃቀም ገደብ ደርሷል፡ {used} ከ {max} ሰራተኞች። ተጨማሪ ለመጨመር የአጠቃቀም ገደብዎን ያሻሽሉ።',
+        ),
+        'employee_cap_review_button': (
+            'Review',
+            'እቅድ ያሻሽሉ',
+        ),
         'employee_bank_help': (
             'For bank payment, enter the provider, a colon, and account number (for example, CBE: 1000123456789). For Telebirr, enter Telebirr, a colon, and the employee phone number.',
             'በባንክ ክፍያ የባንኩን ስም እና የመለያ ቁጥር በሁለት ነጥብ ለይተው ያስገቡ (ምሳሌ፦ CBE: 1000123456789)። ለTelebirr ደግሞ Telebirr፣ ሁለት ነጥብ፣ የሰራተኛው ስልክ ቁጥር ያስገቡ።',

@@ -163,8 +163,8 @@ def check_employee_slot(company):
     status = employee_cap_status(company)
     if not status['allowed']:
         return False, (
-            f'Your {status["plan_name"]} plan allows up to {status["max"]} employees '
-            f'(you have {status["used"]}). Upgrade your plan on the Billing page to add more.'
+            f'{status["plan_name"]} plan limit reached: {status["used"]} of {status["max"]} employees. '
+            f'Upgrade your plan to add more.'
         )
     return True, None
 

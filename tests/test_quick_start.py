@@ -109,7 +109,7 @@ def test_import_employees_json(app, company_user, client):
 
 
 def test_import_validates_missing_name(app, company_user, client):
-    """Import rejects rows with missing name."""
+    """A row error blocks the whole import; nothing is saved silently."""
     login(client)
     resp = client.post(
         '/quick-start/import',
@@ -122,10 +122,13 @@ def test_import_validates_missing_name(app, company_user, client):
         },
         headers={'Content-Type': 'application/json'},
     )
+    assert resp.status_code == 422
     data = resp.get_json()
-    assert data['imported'] == 1
+    assert data['imported'] == 0
     assert len(data['errors']) == 1
-    assert 'missing name' in data['errors'][0]
+    assert 'name' in data['errors'][0].lower()
+    with app.app_context():
+        assert Employee.query.filter_by(company_id=company_user[0]).count() == 0
 
 
 def test_import_validates_negative_salary(app, company_user, client):
@@ -141,9 +144,10 @@ def test_import_validates_negative_salary(app, company_user, client):
         },
         headers={'Content-Type': 'application/json'},
     )
+    assert resp.status_code == 422
     data = resp.get_json()
     assert data['imported'] == 0
-    assert 'negative salary' in data['errors'][0]
+    assert 'negative' in data['errors'][0].lower()
 
 
 def test_import_validates_invalid_salary(app, company_user, client):
@@ -159,9 +163,10 @@ def test_import_validates_invalid_salary(app, company_user, client):
         },
         headers={'Content-Type': 'application/json'},
     )
+    assert resp.status_code == 422
     data = resp.get_json()
     assert data['imported'] == 0
-    assert 'invalid salary' in data['errors'][0]
+    assert 'not a number' in data['errors'][0].lower()
 
 
 def test_import_empty_body(app, company_user, client):

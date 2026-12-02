@@ -75,10 +75,12 @@ def test_import_non_dict_row_is_row_error(app, company_user, client):
     """A non-object row must be a row error, not an AttributeError 500."""
     login(client)
     resp = _import(client, ['alice', {'name': 'Valid', 'salary': 5000}])
-    assert resp.status_code == 200
+    assert resp.status_code == 422
     data = resp.get_json()
-    assert data['imported'] == 1
+    assert data['imported'] == 0
     assert any('object' in e.lower() for e in data['errors'])
+    with app.app_context():
+        assert Employee.query.filter_by(company_id=company_user[0]).count() == 0
 
 
 def test_import_non_dict_body_rejected_400(app, company_user, client):
@@ -91,10 +93,12 @@ def test_import_infinite_salary_is_row_error(app, company_user, client):
     """JSON Infinity parses in Python and must not be stored as a salary."""
     login(client)
     resp = _import(client, [{'name': 'Ok', 'salary': 5000}, {'name': 'Inf', 'salary': float('inf')}])
-    assert resp.status_code == 200
+    assert resp.status_code == 422
     data = resp.get_json()
-    assert data['imported'] == 1
+    assert data['imported'] == 0
     assert any('salary' in e.lower() for e in data['errors'])
+    with app.app_context():
+        assert Employee.query.filter_by(company_id=company_user[0]).count() == 0
     # A batch where every row fails takes the wizard's no-import error path.
     resp2 = _import(client, [{'name': 'Inf2', 'salary': float('inf')}])
     assert resp2.status_code == 422
@@ -178,5 +182,5 @@ def test_import_skipped_row_emits_no_phone_warning(app, company_user, client):
     assert data['status'] == 'error'
     assert data['imported'] == 0
     assert data['total_errors'] == 1
-    assert 'missing name' in data['errors'][0]
+    assert 'name' in data['errors'][0].lower()
     assert data['total_warnings'] == 0

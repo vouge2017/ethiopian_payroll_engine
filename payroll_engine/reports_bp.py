@@ -453,6 +453,8 @@ def analytics():
             )
             dept_costs[dept]['net'] = (dept_costs[dept]['net'] + (ps.net_pay or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             dept_costs[dept]['count'] += 1
+        for d in dept_costs.values():
+            d['avg'] = (d['gross'] / d['count']).quantize(Q, rounding=ROUND_HALF_UP) if d['count'] else Decimal('0.00')
 
     # ── Overtime Analysis (single query for entire year) ──
     overtime_by_month = {}
@@ -608,7 +610,7 @@ def export_analytics():
             dept_costs[dept]['net'] = (dept_costs[dept]['net'] + (ps.net_pay or 0)).quantize(Q, rounding=ROUND_HALF_UP)
             dept_costs[dept]['count'] += 1
         for dept, d in sorted(dept_costs.items()):
-            avg = d['gross'] / d['count'] if d['count'] else 0
+            avg = (d['gross'] / d['count']).quantize(Q, rounding=ROUND_HALF_UP) if d['count'] else Decimal('0.00')
             writer.writerow(
                 [
                     dept,

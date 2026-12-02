@@ -113,7 +113,7 @@
                                     <td data-label="Tax (ETB)" class="text-end">{{ "{:,.2f}".format(data.tax) }}</td>
                                     <td data-label="Pension (ETB)" class="text-end">{{ "{:,.2f}".format(data.pension) }}</td>
                                     <td data-label="Net (ETB)" class="text-end fw-semibold text-success">{{ "{:,.2f}".format(data.net) }}</td>
-                                    <td data-label="Avg Gross" class="text-end">{{ "{:,.2f}".format(data.gross / data.count) if data.count else '—' }}</td>
+                                    <td data-label="Avg Gross" class="text-end">{{ "{:,.2f}".format(data.avg) }}</td>
                                 </tr>
                                 {% endfor %}
                             </tbody>
@@ -289,7 +289,7 @@ new Chart(document.getElementById('deptCostChart'), {
     data: {
         labels: {{ dept_costs.keys() | list | tojson }},
         datasets: [
-            { label: 'Gross', data: {{ dept_costs.values() | map(attribute='gross') | map('float') | list | tojson }}, backgroundColor: '#2563eb', borderRadius: 6 },
+            { label: 'Gross', data: {{ dept_costs.values() | map(attribute='gross') | map('float') | list | tojson }}, backgroundColor: '#0B5F66', borderRadius: 6 },
             { label: 'Tax', data: {{ dept_costs.values() | map(attribute='tax') | map('float') | list | tojson }}, backgroundColor: '#ef4444', borderRadius: 6 },
             { label: 'Net', data: {{ dept_costs.values() | map(attribute='net') | map('float') | list | tojson }}, backgroundColor: '#10b981', borderRadius: 6 }
         ]
@@ -319,7 +319,7 @@ new Chart(document.getElementById('overtimeChart'), {
     data: {
         labels: {{ overtime_by_month.keys() | sort | list | tojson }},
         datasets: [
-            { label: 'Hours', data: {{ overtime_by_month.values() | map(attribute='hours') | map('float') | list | tojson }}, borderColor: '#2563eb', backgroundColor: 'rgba(37, 99, 235, 0.1)', fill: true, tension: 0.3 }
+            { label: 'Hours', data: {{ overtime_by_month.values() | map(attribute='hours') | map('float') | list | tojson }}, borderColor: '#0B5F66', backgroundColor: 'rgba(11, 95, 102, 0.1)', fill: true, tension: 0.3 }
         ]
     },
     options: {

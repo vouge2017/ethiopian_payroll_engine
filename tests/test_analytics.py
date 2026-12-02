@@ -213,6 +213,8 @@ class TestAnalyticsRegressions:
         assert resp.status_code == 200
         # Finance gross: 12,000 + 14,000.
         assert b'26,000.00' in resp.data
+        # Finance average gross: 26,000 / 2, rounded to 2 decimals.
+        assert b'13,000.00' in resp.data
 
     def test_overtime_and_leave_render_and_export(self, client, app):
         cid, _oid, _rid = _setup(app)
@@ -260,6 +262,9 @@ class TestAnalyticsRegressions:
         text = exported.get_data(as_text=True)
         assert 'Employee 1,Finance,3,16' in text
         assert f'{today.strftime("%Y-%m")},1,12.5,OK' in text
+        # Finance gross 12,000 + 16,000 = 28,000.00 over 2 employees.
+        assert 'Finance,2,28000.00,' in text
+        assert ',14000.00' in text
 
 
 class TestAnalyticsData:

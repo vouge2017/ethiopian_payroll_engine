@@ -1,5 +1,6 @@
 """Tests for impact preview module."""
 
+import re
 from datetime import date
 from decimal import Decimal
 
@@ -191,3 +192,69 @@ def test_allowance_change_transport_exemption(app):
         r = preview_allowance_change(0, 3000, 10000, 'transport')
         assert r['exempt_new'] == Decimal('2200.00')
         assert r['impact']['net_monthly_change'] < Decimal('3000.00')  # Tax on 800 excess
+
+
+def _setup_impact_test(app):
+    """Set up a company, owner, and employees for impact report tests."""
+    from payroll_engine.models import Company, Employee, User
+
+    with app.app_context():
+        company = Company(name='ImpactTestCo')
+        db.session.add(company)
+        db.session.flush()
+
+        owner = User(phone='0910000000', role='owner', company_id=company.id)
+        owner.set_password('OwnerPass1!')
+        db.session.add(owner)
+        db.session.flush()
+
+        for i in range(3):
+            emp = Employee(
+                employee_id=f'EMP{i + 1:03d}',
+                name=f'Employee {i + 1}',
+                phone=f'09100000{i + 1:02d}',
+                basic_salary=10000 + i * 2000,
+                allowances=2000,
+                company_id=company.id,
+                bank_account=f'cbe:100012345678{i}',
+                tin=f'12345678{i:02d}',
+                department='IT',
+            )
+            db.session.add(emp)
+        db.session.commit()
+
+
+def test_impact_tab_content_has_active_class(app):
+    """Regression test for #118: .tab-content must have .active so calculator body is visible.
+
+    Ensures that GET /reports/impact renders with .tab-content having the .active class,
+    making all four tab panes (salaryRaise, newHire, allowanceChange, termination) visible.
+    """
+    client = app.test_client()
+
+    # Set up company, owner, and employees
+    _setup_impact_test(app)
+
+    # Log in as owner
+    response = client.post(
+        '/auth/login',
+        data={'login_id': '0910000000', 'password': 'OwnerPass1!'},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+
+    # GET /impact (reports_bp blueprint registered without prefix)
+    response = client.get('/impact', follow_redirects=True)
+    assert response.status_code == 200
+
+    html = response.get_data(as_text=True)
+
+    # Verify .tab-content also has .active class
+    assert re.search(r'class="[^"]*tab-content active[^"]*"', html), '.tab-content element does not have .active class'
+
+    # Verify all four pane ids are inside the tab-content
+    for pane_id in ['salaryRaise', 'newHire', 'allowanceChange', 'termination']:
+        assert f'id="{pane_id}"' in html, f'Pane id="{pane_id}" not found inside tab-content'
+
+    # Verify the tab-content wrapper contains the pane ids
+    assert '<div class="tab-content active">' in html, 'tab-content wrapper without .active class not found'

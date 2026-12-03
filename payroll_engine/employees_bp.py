@@ -381,27 +381,37 @@ def accept_invite(token):
 @role_required('owner', 'accountant')
 def add_employee():
     """Add a new employee manually."""
+    from payroll_engine.billing import employee_cap_status
+    from payroll_engine.models import Company
     from payroll_engine.services.employee_service import NEW_HIRE_REASON, create_employee, parse_employee_form
 
-    def render_add(status=200):
-        return render_template('add_employee.html', year=date.today().year, new_hire_reason=NEW_HIRE_REASON), status
+    def render_add(status=200, cap=None):
+        return render_template(
+            'add_employee.html', year=date.today().year, new_hire_reason=NEW_HIRE_REASON, employee_cap=cap
+        ), status
+
+    # Employee plan cap facts for the inline notice (free plan at cap etc.).
+    company = None
+    if _company_id() is not None:
+        company = db.session.get(Company, _company_id())
+    cap_status = employee_cap_status(company) if company is not None else None
 
     if request.method == 'POST':
         company_id = _company_id()
         data, error = parse_employee_form(request.form)
         if error:
             flash(error, 'danger')
-            return render_add(400)
+            return render_add(400, cap=cap_status)
 
         try:
             result = create_employee(data, company_id, current_user, request.form.get('salary_reason'))
         except SalaryChangeRefusedError as refusal:
             record_salary_refusal(company_id, current_user.id, refusal)
             flash(str(refusal), 'danger')
-            return render_add(refusal.status)
+            return render_add(refusal.status, cap=cap_status)
         if not result.success:
             flash(result.error, 'danger')
-            return render_add(400)
+            return render_add(400, cap=cap_status)
 
         name = data['name']
 
@@ -425,7 +435,7 @@ def add_employee():
         flash(f'{name} added to your team! You can now include them in payroll runs.', 'success')
         return redirect(url_for('employees.list_employees'))
 
-    return render_add()
+    return render_add(cap=cap_status)
 
 
 @employees_bp.route('/employees/<int:emp_id>/edit', methods=['GET', 'POST'])

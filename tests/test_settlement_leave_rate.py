@@ -298,4 +298,4 @@ def test_settlement_detail_page_shows_basis(app, setup):
     # so the settlement is finalized and shows no leave-pay pending notice.
     assert 'data-testid="settlement-pending-confirmation"' not in html
     assert 'data-testid="settlement-tax-method"' in html
-    assert 'statutory default: aggregated in month received (Proc. 979/2016 Arts 10, 12, 88)' in html
+    assert 'statutory default: aggregated in month received (Income Tax Proclamation No. 1395/2025)' in html

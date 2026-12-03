@@ -73,7 +73,7 @@ PENDING_CONFIRMATION_NOTICE = True
 PENDING_PAYE_NOTICE_TEXT = (
     'PAYE note: income tax is calculated on gross taxable income; the employee '
     'pension (7%) is deducted from pay but does not reduce taxable income. '
-    'Income Tax Proclamation No. 979/2016 (ref RC-38000-01).'
+    'Income Tax Proclamation No. 1395/2025 (ref RC-38000-01).'
 )
 
 

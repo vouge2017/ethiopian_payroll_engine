@@ -33,7 +33,7 @@ Q = Decimal('0.01')
 # (docs/decisions/2026-10-25-payroll-rules.md).
 SETTLEMENT_LUMP_SUM_TAX_METHOD = 'final_month_aggregate'
 TAX_METHOD_STATUS = 'statutory_default'
-TAX_METHOD_NOTE = 'Tax method: statutory default: aggregated in month received (Proc. 979/2016 Arts 10, 12, 88)'
+TAX_METHOD_NOTE = 'Tax method: statutory default: aggregated in month received (Income Tax Proclamation No. 1395/2025)'
 NO_LEAVE_RECORD_WARNING = 'No leave records — enter unused leave days manually'
 # Shown on a settlement while the company has not confirmed its leave-pay
 # basis and divisor (adviser Q3 PARTIAL, 2026-10-25).

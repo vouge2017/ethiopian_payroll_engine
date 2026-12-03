@@ -64,7 +64,7 @@ FAQ_DATA = [
                 '- 14,001+ ETB: 35%\n\n'
                 'These brackets apply to your **taxable income**. The 7% employee pension is deducted '
                 'from pay but does not reduce taxable income: PAYE is on gross taxable pay '
-                '(Income Tax Proclamation No. 979/2016). '
+                '(Income Tax Proclamation No. 1395/2025). '
                 'Bracket rates: Proclamation No. 1395/2025, Article 36(1).',
             },
             {
@@ -72,7 +72,7 @@ FAQ_DATA = [
                 'question': 'How is my income tax calculated step by step?',
                 'answer': '1. Start with your gross salary\n'
                 '2. Subtract exempt allowances → this gives taxable income; the 7% pension does '
-                'not reduce it (Income Tax Proclamation No. 979/2016)\n'
+                'not reduce it (Income Tax Proclamation No. 1395/2025)\n'
                 '3. Apply each tax bracket to portions of taxable income\n'
                 '4. Add up the tax from each bracket → total tax\n\n'
                 'Example: Gross 10,000 ETB\n'
@@ -237,7 +237,7 @@ FAQ_DATA = [
                 'answer': 'Each payslip shows a **step-by-step calculation flow**:\n'
                 '1. Gross Salary (basic + allowances)\n'
                 '2. Taxable income (gross − exempt allowances; the 7% pension does not reduce it, '
-                'Income Tax Proclamation No. 979/2016)\n'
+                'Income Tax Proclamation No. 1395/2025)\n'
                 '3. Pension deduction (7% of basic)\n'
                 '4. Tax calculation by bracket\n'
                 '5. Personal relief applied\n'

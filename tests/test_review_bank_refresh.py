@@ -35,7 +35,7 @@ def app():
         db.drop_all()
 
 
-def _review_codes(draft_bank, bank_account, bank_or_telebirr):
+def _review_codes(draft_bank, bank_account, bank_or_telebirr, refresh=False):
     company = Company(name='RefreshCo')
     db.session.add(company)
     db.session.flush()
@@ -72,19 +72,19 @@ def _review_codes(draft_bank, bank_account, bank_or_telebirr):
     }
     db.session.add(PayrollDraft(payroll_run_id=run.id, company_id=company.id, employee_data=[row]))
     db.session.commit()
-    report = classify_exceptions(run.id, company.id, db, models)
+    report = classify_exceptions(run.id, company.id, db, models, refresh=refresh)
     return [issue.code for issue in report.issues]
 
 
 @pytest.mark.parametrize('draft_bank', ['', '   ', None])
 def test_bank_account_added_after_review_clears_blocker(app, draft_bank):
-    """(a) Bank added through the edit form (bank_account only) clears the stale blocker."""
-    assert 'MISSING_BANK_ACCOUNT' not in _review_codes(draft_bank, BANK, '')
+    """(a) Bank added through the edit form (bank_account only) clears the stale blocker on Refresh."""
+    assert 'MISSING_BANK_ACCOUNT' not in _review_codes(draft_bank, BANK, '', refresh=True)
 
 
 def test_legacy_bank_column_clears_blocker(app):
-    """(b) The legacy bank_or_telebirr column still counts."""
-    assert 'MISSING_BANK_ACCOUNT' not in _review_codes('', '', BANK)
+    """(b) The legacy bank_or_telebirr column still counts on Refresh."""
+    assert 'MISSING_BANK_ACCOUNT' not in _review_codes('', '', BANK, refresh=True)
 
 
 @pytest.mark.parametrize('draft_bank', ['', '   ', None])
@@ -96,3 +96,16 @@ def test_employee_without_any_bank_stays_blocked(app, draft_bank):
 def test_whitespace_only_employee_bank_stays_blocked(app):
     """(d) Whitespace is not a bank account."""
     assert 'MISSING_BANK_ACCOUNT' in _review_codes('   ', '   ', '   ')
+
+
+def test_plain_view_stays_frozen_after_repair_clears_on_refresh(app):
+    """A saved blank-bank review stays frozen on a plain view after the Employee
+    bank is repaired, and the Missing bank account blocker clears after Refresh.
+    """
+    # Saved review has a blank draft bank; the Employee row is then repaired.
+    frozen = _review_codes('', BANK, '', refresh=False)
+    assert 'MISSING_BANK_ACCOUNT' in frozen
+
+    # Refresh re-reads the bank from the current Employee row.
+    refreshed = _review_codes('', BANK, '', refresh=True)
+    assert 'MISSING_BANK_ACCOUNT' not in refreshed

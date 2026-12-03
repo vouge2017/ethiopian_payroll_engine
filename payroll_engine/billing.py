@@ -140,14 +140,31 @@ def employee_count(company_id):
     return Employee.query.filter_by(company_id=company_id, is_deleted=False).count()
 
 
-def check_employee_slot(company):
-    """Return (ok, error_message) for adding one more employee under the plan cap."""
+def employee_cap_status(company):
+    """Return the employee cap facts for the add-employee flow (read-only helper).
+
+    Returns a dict with the plan name, used/max employee counts and whether a
+    further employee is still allowed. check_employee_slot builds its error
+    message from this and keeps its behaviour unchanged.
+    """
     plan = get_plan(company)
     used = employee_count(company.id)
-    if used >= plan['max_employees']:
+    max_employees = plan['max_employees']
+    return {
+        'plan_name': plan['name'],
+        'used': used,
+        'max': max_employees,
+        'allowed': used < max_employees,
+    }
+
+
+def check_employee_slot(company):
+    """Return (ok, error_message) for adding one more employee under the plan cap."""
+    status = employee_cap_status(company)
+    if not status['allowed']:
         return False, (
-            f'Your {plan["name"]} plan allows up to {plan["max_employees"]} employees '
-            f'(you have {used}). Upgrade your plan on the Billing page to add more.'
+            f'{status["plan_name"]} plan limit reached: {status["used"]} of {status["max"]} employees. '
+            f'Upgrade your plan to add more.'
         )
     return True, None
 

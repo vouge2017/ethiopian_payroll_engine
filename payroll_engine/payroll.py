@@ -417,7 +417,7 @@ def generate_calculation_flow(result: dict) -> dict:
                 '7% of basic salary, deducted before PAYE — legacy rule (RC-38000-01)'
                 if before_tax
                 else '7% of basic salary, deducted from pay; it does not reduce taxable income '
-                '(Income Tax Proclamation No. 1395/2025)'
+                '(Income Tax Proclamation No. 979/2016)'
             ),
             'is_deduction': True,
             'icon': '🏦',

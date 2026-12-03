@@ -134,7 +134,7 @@ def test_example_a_pension_before_tax(setup, monkeypatch):
     assert r['calculation_details']['leave']['rule_confirmed'] is True
     assert r['calculation_details']['tax_method_status'] == 'statutory_default'
     assert r['calculation_details']['tax_method_note'] == TAX_METHOD_NOTE
-    assert 'Income Tax Proclamation No. 1395/2025' in TAX_METHOD_NOTE
+    assert 'Proc. 979/2016 Arts 10, 12, 88 as amended by 1395/2025' in TAX_METHOD_NOTE
 
 
 def test_example_b_pension_not_before_tax(setup, monkeypatch):

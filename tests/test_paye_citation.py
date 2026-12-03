@@ -1,8 +1,10 @@
-"""The PAYE legal citation shown to users is Income Tax Proclamation 1395/2025.
+"""PAYE citation: Proclamation 979/2016 as amended by Proclamation 1395/2025.
 
-The old text cited 979/2016 on the approve screen, the approved-run screen,
-the employee-portal payslip, the payslip PDF footer and several help/verification
-strings. This is text only: no tax, pension or rounding logic is involved.
+1395/2025 is the Income Tax (Amendment) Proclamation. It amends 979/2016 and
+does not replace it, so law-naming text keeps 979/2016 and adds "as amended by
+1395/2025". The pension statement keeps its pre-existing 979/2016 citation and
+is not attributed to 1395/2025 alone. Text only: no tax, pension or rounding
+logic is involved.
 """
 
 from datetime import date
@@ -14,8 +16,11 @@ import pytest
 from payroll_engine import constants
 
 ROOT = Path(__file__).resolve().parents[1]
-OLD = '979/2016'
-NEW = '1395/2025'
+PRINCIPAL = '979/2016'
+AMENDMENT = '1395/2025'
+WRONG_FULL_NAME = 'Income Tax Proclamation No. 1395/2025'
+WRONG_SHORT_NAME = 'Income Tax Proc. 1395/2025'
+AMENDED_PHRASE = 'Proc. 979/2016 Arts 10, 12, 88 as amended by 1395/2025'
 
 
 @pytest.fixture
@@ -104,14 +109,14 @@ def _enable_notice(monkeypatch):
     monkeypatch.setattr(constants, 'PENDING_CONFIRMATION_NOTICE', True)
 
 
-def test_notice_constant_cites_1395_2025():
+def test_pension_notice_keeps_principal_law_cite():
     text = constants.PENDING_PAYE_NOTICE_TEXT
-    assert 'Proclamation No. 1395/2025' in text
-    assert OLD not in text
+    assert 'Income Tax Proclamation No. 979/2016' in text
+    assert AMENDMENT not in text
     assert 'RC-38000-01' in text
 
 
-def test_approve_page_shows_new_citation(app, pages, monkeypatch):
+def test_approve_page_shows_pension_cite(app, pages, monkeypatch):
     _enable_notice(monkeypatch)
 
     client = app.test_client()
@@ -120,11 +125,11 @@ def test_approve_page_shows_new_citation(app, pages, monkeypatch):
     confirm = client.get(f'/payroll/{pages["review_run_id"]}/confirm')
     assert confirm.status_code == 200
     confirm_html = confirm.get_data(as_text=True)
-    assert NEW in confirm_html
-    assert OLD not in confirm_html
+    assert 'Income Tax Proclamation No. 979/2016' in confirm_html
+    assert WRONG_FULL_NAME not in confirm_html
 
 
-def test_results_page_shows_new_citation(app, pages, monkeypatch):
+def test_results_page_shows_pension_cite(app, pages, monkeypatch):
     _enable_notice(monkeypatch)
 
     client = app.test_client()
@@ -133,23 +138,23 @@ def test_results_page_shows_new_citation(app, pages, monkeypatch):
     results = client.get(f'/payroll/runs/{pages["locked_run_id"]}')
     assert results.status_code == 200
     results_html = results.get_data(as_text=True)
-    assert NEW in results_html
-    assert OLD not in results_html
+    assert 'Income Tax Proclamation No. 979/2016' in results_html
+    assert WRONG_FULL_NAME not in results_html
 
 
-def test_portal_payslip_shows_new_citation(app, pages, monkeypatch):
+def test_portal_payslip_shows_pension_cite(app, pages, monkeypatch):
     _enable_notice(monkeypatch)
 
     portal = app.test_client()
-    portal.post('/auth/login', data={'login_id': '0911000202', 'password': 'Test1234!'})
+    _login(portal, pages['employee_user_id'], pages['company_id'])
     payslip_page = portal.get(f'/my/payslips/{pages["payslip_id"]}')
     assert payslip_page.status_code == 200
     payslip_html = payslip_page.get_data(as_text=True)
-    assert NEW in payslip_html
-    assert OLD not in payslip_html
+    assert 'Income Tax Proclamation No. 979/2016' in payslip_html
+    assert WRONG_FULL_NAME not in payslip_html
 
 
-def test_payslip_pdf_footer_shows_new_citation(app, monkeypatch, tmp_path):
+def test_payslip_pdf_footer_shows_pension_cite(app, monkeypatch, tmp_path):
     _enable_notice(monkeypatch)
 
     from pypdf import PdfReader
@@ -176,8 +181,19 @@ def test_payslip_pdf_footer_shows_new_citation(app, monkeypatch, tmp_path):
     reader = PdfReader(path)
     raw_text = '\n'.join((page.extract_text() or '') for page in reader.pages)
     text = ' '.join(raw_text.split())
-    assert 'Proclamation No. 1395/2025' in text
-    assert OLD not in text
+    assert 'Proclamation No. 979/2016' in text
+    assert 'Proclamation No. 1395/2025' not in text
+
+
+def test_settlement_tax_method_note_keeps_articles_and_amendment():
+    from payroll_engine.services.settlement_service import TAX_METHOD_NOTE
+
+    assert AMENDED_PHRASE in TAX_METHOD_NOTE
+
+
+def test_settlement_detail_keeps_article_and_amendment():
+    text = (ROOT / 'payroll_engine' / 'templates' / 'settlement_detail.html').read_text(encoding='utf-8')
+    assert 'Income Tax Proc. 979/2016 Art. 12(1)(c) as amended by 1395/2025; rates per Proc. 1395/2025' in text
 
 
 def _scanned_files():
@@ -185,19 +201,34 @@ def _scanned_files():
     files = sorted(template_dir.rglob('*.html'))
     files += [
         ROOT / 'payroll_engine' / name
-        for name in ('help_bp.py', 'verification_bp.py', 'constants.py', 'i18n.py', 'i18n_om.py')
+        for name in (
+            'help_bp.py',
+            'verification_bp.py',
+            'constants.py',
+            'i18n.py',
+            'i18n_om.py',
+            'services/settlement_service.py',
+        )
     ]
     return files
 
 
-def test_no_user_visible_old_citation_remains():
-    """Guard: only the GROUP C source comments may still mention 979/2016."""
+def test_no_amendment_alone_full_name_remains():
+    """1395/2025 may appear alone only for brackets/rates, never as the full law name."""
     leftovers = []
     for path in _scanned_files():
         for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
-            if OLD not in line:
+            if WRONG_FULL_NAME in line or WRONG_SHORT_NAME in line:
+                leftovers.append(f'{path.relative_to(ROOT)}:{lineno}: {line.strip()}')
+    assert not leftovers, 'Amendment cited as the law on its own:\n' + '\n'.join(leftovers)
+
+
+def test_every_as_amended_phrase_names_principal_law():
+    missing = []
+    for path in _scanned_files():
+        for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+            if 'as amended by' not in line:
                 continue
-            if line.lstrip().startswith('#'):
-                continue
-            leftovers.append(f'{path.relative_to(ROOT)}:{lineno}: {line.strip()}')
-    assert not leftovers, 'User-visible 979/2016 citation remains:\n' + '\n'.join(leftovers)
+            if PRINCIPAL not in line:
+                missing.append(f'{path.relative_to(ROOT)}:{lineno}: {line.strip()}')
+    assert not missing, '"as amended" without 979/2016:\n' + '\n'.join(missing)

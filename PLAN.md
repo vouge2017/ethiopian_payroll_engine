@@ -7,38 +7,6 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
-### Free-plan employee cap now says so (branch `fix/wave4-free-plan-employee-cap-message`, 2026-12-02)
-
-- Implemented on `fix/wave4-free-plan-employee-cap-message`, cut from latest
-  `origin/main` `12b9d9e` (the wave-4 prompt's verified base `4759ec2` had moved;
-  started from the new head as instructed). Not merged, not deployed.
-- Root cause (plain words): the Free-plan employee cap was enforced server-side
-  (`check_employee_slot`) and the refusal was flashed plus re-rendered, but the Add
-  Employee form carried no cap state and no persistent inline notice, so a refused
-  submission surfaced nothing user-facing (silent).
-- Fix: new read-only `employee_cap_status(company)` helper (plan_name/used/max/
-  allowed); `check_employee_slot` behaviour unchanged. `add_employee` passes cap
-  facts into `add_employee.html` for GET and refused POSTs; the template adds a
-  persistent `alert-warning` notice ("Free plan limit reached: {used} of {max}
-  employees. Upgrade your plan to add more.") with an Upgrade button to
-  `billing.view`; submit disabled at cap; flash kept as secondary.
-- Tests: new `tests/test_employee_cap_message.py` (7): cap helper facts; POST at cap
-  shows notice, retains entered values, writes no Employee row and no employee_added
-  audit; GET at cap shows notice + disables save; GET under cap no notice; Standard
-  plan at 5 no notice; bulk import refuses beyond headroom (402) with upgrade message.
-  Fail-before **4 failed / 3 passed** → pass-after **7 passed**. Related suites
-  (billing, create_employee_autoid, employee_form_presentation, employee_phone,
-  employee_assignments, i18n) → **84 passed, 28 skipped** (PG files skip on SQLite).
-- Full SQLite suite (`DATABASE_URL` unset, `python run_tests.py --continue`,
-  Python 3.12.10, 216 files): **2316 passed, 15 failed, 0 errors, 275 skipped**
-  in **2245.3s**. The 15 failures are pre-existing environmental
-  `UnicodeDecodeError` (cp1252 default encoding on UTF-8 files) in migration/catalog/
-  golden/i18n-draft tests untouched by this slice; not caused by this change.
-- Out of scope (untouched): tax/pension/calculation, ERCA columns, deadline-date
-  legal rules, approve-step 503, payslip design/teal theming, UI frames, plan sizes/
-  prices, cap logic, billing status, "free plan never locks".
-- Not merged, not deployed, not hosted tested; awaiting Instinct review / owner.
-
 ### ERCA export review fixes (branch `fix/erca-export-gaps-cleanup`, 2026-12-02)
 
 - State: implemented, locally tested on SQLite. PR only — not merged, not
@@ -1730,15 +1698,6 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
-- 2026-12-02 — AI session (OpenCode) — Wave 4 job 3 (free-plan employee cap
-  message) implemented on `fix/wave4-free-plan-employee-cap-message` (cut from
-  latest `origin/main` `12b9d9e`; wave prompt base `4759ec2` had moved). Added
-  `employee_cap_status` (plan/used/max/allowed); add-employee inline cap alert +
-  Upgrade button to billing + disabled submit; i18n keys; new
-  `tests/test_employee_cap_message.py` (7, fail-before 4 / pass-after 7).
-  Related 84 passed / 28 skipped; full suite 2316 passed, 15 failed (pre-existing
-  cp1252 UnicodeDecodeError, unrelated), 275 skipped, 2245.3s. Branch not yet pushed;
-  final handoff pending.
 - 2026-12-02 — AI session (OpenCode) — Applied the six ERCA export review
   fixes on `fix/erca-export-gaps-cleanup` (implementation `c02a9cf`, cut from
   `4f56a7f`): missing `InvalidOperation` import, ruff fixes/format, leading

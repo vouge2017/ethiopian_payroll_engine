@@ -182,11 +182,6 @@ FIRST_USE_COPY.update(
         ),
         'employee_save_changes': ('Save changes', 'ለውጦቹን ያስቀምጡ'),
         'employee_add_save': ('Save employee', 'ሰራተኛውን ያስቀምጡ'),
-        'employee_cap_reached': (
-            'Free plan limit reached: {used} of {max} employees. Upgrade your plan to add more.',
-            'ዋፋይ ደረጃዎ ስለ ምንጭ አይቀርብም፡ {used} ከ {max} ሰራተኞች ነው። የደመወዝ ደረጃዎን ያሻሽሉ።',
-        ),
-        'upgrade_plan': ('Upgrade plan', 'ዋፋይ ደረጃውን ያውጣ'),
         'monthly_empty_title': ('Start with your employees', 'በሰራተኞችዎ ይጀምሩ'),
         'monthly_empty_intro': (
             'Add employees first. Then enter monthly changes and review the saved amounts.',
@@ -272,12 +267,15 @@ FIRST_USE_COPY.update(
             'Enter the 12-digit Fayda ID. This does not verify identity.',
             '12 \u12a0\u122b\u1265 \u12e8Fayda \u1218\u1208\u12eb \u1241\u1325\u122d \u12eb\u1235\u1308\u1261\u1362 \u12ed\u1205 \u1218\u1263\u1228\u1275 \u1218\u1208\u12eb\u1290\u1275\u1295 \u12a0\u12eb\u1228\u130b\u130d\u1325\u121d\u1362',
         ),
+        # Plan-neutral employee cap notice; {plan} is the billing plan name.
+        # Amharic: DRAFT, needs a native-speaker check.
         'employee_cap_limit': (
-            'Annual tax limit reached: {used} of {max} employees. Review to increase limit.',
-            'የነፃ አጠቃቀም ገደብ ደርሷል፡ {used} ከ {max} ሰራተኞች። ተጨማሪ ለመጨመር የአጠቃቀም ገደብዎን ያሻሽሉ።',
+            '{plan} plan limit reached: {used} of {max} employees. Upgrade your plan to add more.',
+            'የ{plan} እቅድ ገደብ ደርሷል፡ ከ{max} ሰራተኞች {used} ተመዝግበዋል። ተጨማሪ ለመጨመር እቅድዎን ያሻሽሉ።',
         ),
+        # Amharic: DRAFT, needs a native-speaker check.
         'employee_cap_review_button': (
-            'Review',
+            'Upgrade plan',
             'እቅድ ያሻሽሉ',
         ),
         'employee_bank_help': (

@@ -24,8 +24,8 @@
                 <div class="card-body p-4">
                     {% if employee_cap and not employee_cap.allowed %}
                     <div class="alert alert-warning" role="alert" data-testid="employee-cap-warning">
-                        <p class="mb-0">{{ _('employee_cap_reached').format(used=employee_cap.used, max=employee_cap.max) }}</p>
-                        <a href="{{ url_for('billing.view') }}" class="btn btn-primary mt-2">{{ _('upgrade_plan') }}</a>
+                        <p class="mb-0">{{ _('employee_cap_limit').format(plan=employee_cap['plan_name'], used=employee_cap.used, max=employee_cap.max) }}</p>
+                        <a href="{{ url_for('billing.view') }}" class="btn btn-primary mt-2">{{ _('employee_cap_review_button') }}</a>
                     </div>
                     {% endif %}
                     <p class="small text-muted">{{ _('employee_required_note') }}</p>

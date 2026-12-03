@@ -199,6 +199,4 @@ STRINGS_OM = {
     'default_amount': 'Hanga Idilee',
     'starts_on': 'Guyyaa Itti Jalqabu',
     'own_amount': 'Hanga Mataa Isaa',
-    'employee_cap_reached': 'Hojjetti kee hin dabalataa: {used} gadi {max} hojjetti isa. Kaffaltii kee sirreeffuuf deemna.',
-    'upgrade_plan': 'Kaaftuu kee sirreeffuun akkaataa',
 }

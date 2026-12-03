@@ -1,11 +1,11 @@
-"""Wave 4 job 3: the free-plan employee cap must say so instead of failing silently.
+"""Wave 4 job 3: the employee plan cap must say so instead of failing silently.
 
-On a Free plan with 5 active employees, submitting Add Employee for a 6th
-employee must surface a clear user-facing cap notice (inline alert + upgrade
-link), must not create the Employee row and must not write a creation audit.
+On a plan at its employee cap, submitting Add Employee must surface a clear
+user-facing cap notice (inline alert + upgrade link), must not create the
+Employee row and must not write a creation audit.
 
-The Free plan notice wording (English source of truth):
-    "Free plan limit reached: {used} of {max} employees. Upgrade your plan to add more."
+The notice is plan-neutral; the English source of truth is:
+    "{plan} plan limit reached: {used} of {max} employees. Upgrade your plan to add more."
 """
 
 import os
@@ -23,7 +23,12 @@ os.environ['CELERY_BROKER_URL'] = 'memory://'
 from payroll_engine import create_app, db
 from payroll_engine.models import AuditLog, Company, Employee, User
 
-FREE_CAP_NOTICE = 'Free plan limit reached: 5 of 5 employees. Upgrade your plan to add more.'
+
+def _cap_notice(plan_name, used, max_employees):
+    return f'{plan_name} plan limit reached: {used} of {max_employees} employees. Upgrade your plan to add more.'
+
+
+FREE_CAP_NOTICE = _cap_notice('Free', 5, 5)
 
 
 @pytest.fixture
@@ -166,6 +171,23 @@ def test_add_employee_get_at_free_cap_shows_inline_notice_and_disables_save(app)
     assert 'disabled' in submit.group(0)
 
 
+def test_add_employee_get_at_free_cap_renders_amharic_cap_notice(app):
+    from payroll_engine.i18n import get_string
+
+    client = app.test_client()
+    company = _company(plan_code='free')
+    _add_employees(company, 5)
+    owner = _owner(company.id)
+    _login(client, owner)
+    with client.session_transaction() as sess:
+        sess['language'] = 'am'
+
+    html = client.get('/employees/add').get_data(as_text=True)
+    expected = get_string('employee_cap_limit', 'am').format(plan='Free', used=5, max=5)
+    assert expected in html
+    assert get_string('employee_cap_review_button', 'am') in html
+
+
 def test_add_employee_get_under_free_cap_has_no_notice(app):
     client = app.test_client()
     company = _company(plan_code='free')
@@ -188,6 +210,52 @@ def test_add_employee_get_standard_plan_under_cap_has_no_notice(app):
     response = client.get('/employees/add')
     assert response.status_code == 200
     assert FREE_CAP_NOTICE not in response.get_data(as_text=True)
+
+
+def test_add_employee_get_standard_plan_at_cap_names_standard_not_free(app):
+    """The same template must name the plan from plan_name, not a hardcoded 'Free'."""
+    client = app.test_client()
+    company = _company(plan_code='standard')
+    _add_employees(company, 25)
+    owner = _owner(company.id)
+    _login(client, owner)
+
+    response = client.get('/employees/add')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert _cap_notice('Standard', 25, 25) in html
+    assert 'Free plan limit reached' not in html
+    assert 'Upgrade plan' in html
+
+
+# ---------------------------------------------------------------------------
+# One key pair only; plan-neutral English; Amharic without "free"
+# ---------------------------------------------------------------------------
+
+
+def test_cap_strings_have_one_key_pair_and_are_plan_neutral():
+    from payroll_engine.i18n import get_string
+    from payroll_engine.i18n_first_use import FIRST_USE_COPY
+    from payroll_engine.i18n_om import STRINGS_OM
+
+    # Only the surviving pair exists; the old pair is gone everywhere.
+    for old_key in ('employee_cap_reached', 'upgrade_plan'):
+        assert old_key not in FIRST_USE_COPY
+        assert old_key not in STRINGS_OM
+
+    en = get_string('employee_cap_limit', 'en')
+    assert en == '{plan} plan limit reached: {used} of {max} employees. Upgrade your plan to add more.'
+    assert 'Free' not in en
+    assert 'Annual tax' not in en
+    assert 'Review' not in en
+
+    am = get_string('employee_cap_limit', 'am')
+    assert '{plan}' in am and '{used}' in am and '{max}' in am
+    # "ነፃ" is the Amharic word for "free"; the cap notice must not use it.
+    assert 'ነፃ' not in am
+
+    assert get_string('employee_cap_review_button', 'en') == 'Upgrade plan'
+    assert get_string('employee_cap_review_button', 'am') == 'እቅድ ያሻሽሉ'
 
 
 # ---------------------------------------------------------------------------

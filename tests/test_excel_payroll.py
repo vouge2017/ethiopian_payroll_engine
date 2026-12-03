@@ -379,10 +379,10 @@ class TestCalculationFlow:
         )
 
         # RC-38000-01 closed: the pension step carries no legal_reference badge;
-        # its note cites Proc. 979/2016 (pension does not reduce taxable income).
+        # its note cites 979/2016 as amended by 1395/2025 (pension does not reduce taxable income).
         pension_steps = [s for s in result.steps if 'Pension' in s.label]
         assert all(not s.legal_reference for s in pension_steps)
-        assert any('979/2016' in (s.note or '') for s in pension_steps)
+        assert any('979/2016, as amended by Proclamation No. 1395/2025' in (s.note or '') for s in pension_steps)
 
         # Tax step should reference the proclamation (bracket schedule)
         tax_steps = [s for s in result.steps if 'Income Tax' in s.label]

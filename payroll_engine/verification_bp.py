@@ -37,10 +37,10 @@ VERIFICATION_STEPS = [
         'title': 'PAYE Calculation Method',
         'section': 2,
         'description': 'Verify the order of deductions from gross salary — the '
-        'PAYE is on gross taxable pay before the 7% pension (Income Tax Proclamation No. 979/2016)',
+        'PAYE is on gross taxable pay before the 7% pension (Income Tax Proclamation No. 979/2016, as amended by Proclamation No. 1395/2025)',
         'what_to_check': (
             'Our PAYE is calculated on gross taxable pay before the 7% pension '
-            '(Income Tax Proclamation No. 979/2016). Check whether any '
+            '(Income Tax Proclamation No. 979/2016, as amended by Proclamation No. 1395/2025). Check whether any '
             'additional pre-tax deductions should apply.'
         ),
         'impact': 'HIGH — wrong order = wrong tax for every employee',

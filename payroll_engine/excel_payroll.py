@@ -462,7 +462,7 @@ class ExcelPayrollEngine:
                 note=(
                     'Deducted before PAYE — legacy rule (RC-38000-01)'
                     if _constants.PENSION_DEDUCTED_BEFORE_TAX
-                    else 'Deducted from pay; does not reduce taxable income (Income Tax Proclamation No. 979/2016)'
+                    else 'Deducted from pay; does not reduce taxable income (Income Tax Proclamation No. 979/2016, as amended by Proclamation No. 1395/2025)'
                 ),
                 is_deduction=True,
             )

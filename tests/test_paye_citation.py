@@ -1,10 +1,10 @@
 """PAYE citation: Proclamation 979/2016 as amended by Proclamation 1395/2025.
 
 1395/2025 is the Income Tax (Amendment) Proclamation. It amends 979/2016 and
-does not replace it, so law-naming text keeps 979/2016 and adds "as amended by
-1395/2025". The pension statement keeps its pre-existing 979/2016 citation and
-is not attributed to 1395/2025 alone. Text only: no tax, pension or rounding
-logic is involved.
+does not replace it, so every user-visible law-naming text uses the combined
+phrase and keeps the original article numbers (Arts 10, 12, 88; Art. 12(1)(c)).
+1395/2025 alone is allowed only for the new brackets or rates. Text only: no
+tax, pension or rounding logic is involved.
 """
 
 from datetime import date
@@ -18,6 +18,7 @@ from payroll_engine import constants
 ROOT = Path(__file__).resolve().parents[1]
 PRINCIPAL = '979/2016'
 AMENDMENT = '1395/2025'
+COMBINED = 'Income Tax Proclamation No. 979/2016, as amended by Proclamation No. 1395/2025'
 WRONG_FULL_NAME = 'Income Tax Proclamation No. 1395/2025'
 WRONG_SHORT_NAME = 'Income Tax Proc. 1395/2025'
 AMENDED_PHRASE = 'Proc. 979/2016 Arts 10, 12, 88 as amended by 1395/2025'
@@ -109,14 +110,14 @@ def _enable_notice(monkeypatch):
     monkeypatch.setattr(constants, 'PENDING_CONFIRMATION_NOTICE', True)
 
 
-def test_pension_notice_keeps_principal_law_cite():
+def test_pension_notice_uses_combined_phrase():
     text = constants.PENDING_PAYE_NOTICE_TEXT
-    assert 'Income Tax Proclamation No. 979/2016' in text
-    assert AMENDMENT not in text
+    assert COMBINED in text
     assert 'RC-38000-01' in text
+    assert WRONG_FULL_NAME not in text
 
 
-def test_approve_page_shows_pension_cite(app, pages, monkeypatch):
+def test_approve_page_shows_combined_phrase(app, pages, monkeypatch):
     _enable_notice(monkeypatch)
 
     client = app.test_client()
@@ -125,11 +126,11 @@ def test_approve_page_shows_pension_cite(app, pages, monkeypatch):
     confirm = client.get(f'/payroll/{pages["review_run_id"]}/confirm')
     assert confirm.status_code == 200
     confirm_html = confirm.get_data(as_text=True)
-    assert 'Income Tax Proclamation No. 979/2016' in confirm_html
+    assert COMBINED in confirm_html
     assert WRONG_FULL_NAME not in confirm_html
 
 
-def test_results_page_shows_pension_cite(app, pages, monkeypatch):
+def test_results_page_shows_combined_phrase(app, pages, monkeypatch):
     _enable_notice(monkeypatch)
 
     client = app.test_client()
@@ -138,11 +139,11 @@ def test_results_page_shows_pension_cite(app, pages, monkeypatch):
     results = client.get(f'/payroll/runs/{pages["locked_run_id"]}')
     assert results.status_code == 200
     results_html = results.get_data(as_text=True)
-    assert 'Income Tax Proclamation No. 979/2016' in results_html
+    assert COMBINED in results_html
     assert WRONG_FULL_NAME not in results_html
 
 
-def test_portal_payslip_shows_pension_cite(app, pages, monkeypatch):
+def test_portal_payslip_shows_combined_phrase(app, pages, monkeypatch):
     _enable_notice(monkeypatch)
 
     portal = app.test_client()
@@ -150,11 +151,11 @@ def test_portal_payslip_shows_pension_cite(app, pages, monkeypatch):
     payslip_page = portal.get(f'/my/payslips/{pages["payslip_id"]}')
     assert payslip_page.status_code == 200
     payslip_html = payslip_page.get_data(as_text=True)
-    assert 'Income Tax Proclamation No. 979/2016' in payslip_html
+    assert COMBINED in payslip_html
     assert WRONG_FULL_NAME not in payslip_html
 
 
-def test_payslip_pdf_footer_shows_pension_cite(app, monkeypatch, tmp_path):
+def test_payslip_pdf_footer_shows_combined_phrase(app, monkeypatch, tmp_path):
     _enable_notice(monkeypatch)
 
     from pypdf import PdfReader
@@ -182,13 +183,15 @@ def test_payslip_pdf_footer_shows_pension_cite(app, monkeypatch, tmp_path):
     raw_text = '\n'.join((page.extract_text() or '') for page in reader.pages)
     text = ' '.join(raw_text.split())
     assert 'Proclamation No. 979/2016' in text
-    assert 'Proclamation No. 1395/2025' not in text
+    assert 'as amended by Proclamation No. 1395/2025' in text
+    assert WRONG_FULL_NAME not in text
 
 
 def test_settlement_tax_method_note_keeps_articles_and_amendment():
     from payroll_engine.services.settlement_service import TAX_METHOD_NOTE
 
     assert AMENDED_PHRASE in TAX_METHOD_NOTE
+    assert 'Arts 10, 12, 88' in TAX_METHOD_NOTE
 
 
 def test_settlement_detail_keeps_article_and_amendment():
@@ -232,3 +235,15 @@ def test_every_as_amended_phrase_names_principal_law():
             if PRINCIPAL not in line:
                 missing.append(f'{path.relative_to(ROOT)}:{lineno}: {line.strip()}')
     assert not missing, '"as amended" without 979/2016:\n' + '\n'.join(missing)
+
+
+def test_bracket_tooltips_name_the_amendment():
+    """Bracket tooltips must attribute the schedule to 1395/2025 or the combined phrase."""
+    missing = []
+    for path in _scanned_files():
+        for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+            if 'Brackets:' not in line and 'Bracket rates:' not in line:
+                continue
+            if AMENDMENT not in line:
+                missing.append(f'{path.relative_to(ROOT)}:{lineno}: {line.strip()}')
+    assert not missing, 'Bracket text without 1395/2025:\n' + '\n'.join(missing)

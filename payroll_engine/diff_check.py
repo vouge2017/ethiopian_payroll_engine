@@ -475,7 +475,7 @@ def compare_spreadsheet(
                 + (
                     'pension-first timing: legacy rule, not current law (RC-38000-01)'
                     if _pension_before_tax()
-                    else 'tax on gross taxable income before the 7% pension (Income Tax Proclamation No. 1395/2025; RC-38000-01 closed)'
+                    else 'tax on gross taxable income before the 7% pension (Proc. 979/2016 as amended by 1395/2025; RC-38000-01 closed)'
                 ),
             )
             _diff(
@@ -584,7 +584,7 @@ def _explain_tax(theirs: Decimal | None, ours: Decimal | None, engine: dict[str,
         return (
             'Your spreadsheet does not include a Tax (PAYE) column. Our engine computed the tax on gross '
             'taxable income; the 7% employee pension does not reduce taxable income (Income Tax '
-            'Proclamation No. 1395/2025).'
+            'Proclamation No. 979/2016, as amended by Proclamation No. 1395/2025).'
         )
     if ours is None:
         return 'Value missing on one side — cannot compare.'
@@ -623,7 +623,7 @@ def _explain_tax(theirs: Decimal | None, ours: Decimal | None, engine: dict[str,
         return (
             f'Their tax ({theirs:,.2f}) < ours ({ours:,.2f}). '
             f'Possible: (1) their sheet deducts the 7% pension before tax (we tax gross taxable income, '
-            f'per Income Tax Proclamation No. 1395/2025), (2) personal relief, (3) outdated tax bracket. '
+            f'per Income Tax Proclamation No. 979/2016, as amended by Proclamation No. 1395/2025), (2) personal relief, (3) outdated tax bracket. '
             f'Verify the bracket amounts against the current income-tax schedule.'
         )
     return f'Tax matches: {theirs:,.2f}'

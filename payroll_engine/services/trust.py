@@ -8,7 +8,7 @@ Every function in this module answers one of the five trust questions:
 5. Can I safely proceed?
 """
 
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 
 def _D(value) -> Decimal:
@@ -86,7 +86,9 @@ def get_payroll_change_summary(company_id: int) -> dict:
         d = current[key] - previous[key]
         delta[key] = d
         if previous[key] > 0:
-            delta_pct[key] = (d / previous[key] * 100).quantize(Decimal('0.1'))
+            delta_pct[key] = (Decimal(d) / Decimal(previous[key]) * 100).quantize(
+                Decimal('0.1'), rounding=ROUND_HALF_UP
+            )
         else:
             delta_pct[key] = Decimal('0')
 

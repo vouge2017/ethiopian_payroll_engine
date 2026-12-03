@@ -129,7 +129,7 @@ def _is_first_payroll(Payslip, PayrollRun, employee_id, company_id, current_run_
         return False
 
 
-def classify_exceptions(current_run_id, company_id, db, models, change_summary=None):
+def classify_exceptions(current_run_id, company_id, db, models, change_summary=None, refresh=False):
     """
     Classify all issues in a payroll run.
 
@@ -295,12 +295,14 @@ def classify_exceptions(current_run_id, company_id, db, models, change_summary=N
 
             saved = published_row(ps)
             payment_identity = saved['bank'] if saved else emp.bank_or_telebirr
-        elif current_run.source != 'spreadsheet' or payment_identity is None or not payment_identity.strip():
+        elif current_run.source != 'spreadsheet' or (
+            refresh and (payment_identity is None or not payment_identity.strip())
+        ):
             # Fall back to the Employee row bank_or_telebirr when the
-            # draft/computed payment_identity is missing or blank — this
-            # ensures the refresh button re-evaluates bank data from
-            # current Employee rows rather than sticking with a stale
-            # empty string from a previous draft snapshot.
+            # draft/computed payment_identity is missing or blank — but
+            # only on the refresh path. A saved spreadsheet review stays
+            # frozen: a blank draft bank is not silently substituted from
+            # the current Employee row unless the user presses Refresh.
             payment_identity = emp.bank_account or emp.bank_or_telebirr
         if not payment_identity or payment_identity.strip() == '':
             report.issues.append(

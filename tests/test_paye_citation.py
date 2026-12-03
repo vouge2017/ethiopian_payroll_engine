@@ -76,9 +76,7 @@ def pages(app):
     db.session.add(locked_run)
     db.session.flush()
     locked_run.generate_reference()
-    payslip = Payslip(
-        payroll_run_id=locked_run.id, company_id=company.id, employee_id=employee.id, **values
-    )
+    payslip = Payslip(payroll_run_id=locked_run.id, company_id=company.id, employee_id=employee.id, **values)
     db.session.add(payslip)
 
     review_run = PayrollRun(company_id=company.id, run_date=date(2026, 10, 1), status='review')

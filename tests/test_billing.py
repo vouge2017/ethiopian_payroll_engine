@@ -24,6 +24,7 @@ os.environ['CELERY_BROKER_URL'] = 'memory://'
 from payroll_engine import create_app, db
 from payroll_engine.billing import (
     BILLING_GRACE_DAYS,
+    FREE_PLAN_MAX_EMPLOYEES,
     effective_billing_status,
     get_plan,
 )
@@ -145,19 +146,19 @@ def test_free_plan_operator_suspend_still_wins(app):
 
 
 def test_plan_lookup_falls_back_to_free(app):
-    assert get_plan(Company(name='x', plan_code='nonsense'))['max_employees'] == 5
+    assert get_plan(Company(name='x', plan_code='nonsense'))['max_employees'] == FREE_PLAN_MAX_EMPLOYEES
 
 
 def test_employee_slot_cap(app):
     from payroll_engine.billing import check_employee_slot
     from payroll_engine.models import Employee
 
-    c = _company(plan_code='free')  # max 5
-    for i in range(5):
+    c = _company(plan_code='free')
+    for i in range(FREE_PLAN_MAX_EMPLOYEES):
         db.session.add(Employee(company_id=c.id, name=f'E{i}', employee_id=f'EMP{i:03d}', basic_salary=100))
     db.session.commit()
     ok, err = check_employee_slot(c)
-    assert not ok and '5 employees' in err
+    assert not ok and f'{FREE_PLAN_MAX_EMPLOYEES} employees' in err
 
     # Soft-deleted employees do not consume slots
     emp = Employee.query.filter_by(company_id=c.id).first()

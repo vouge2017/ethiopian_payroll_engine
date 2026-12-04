@@ -243,6 +243,19 @@ def quick_import():
     company_id = _company_id()
     salary_reason = None
 
+    # Whole-batch plan cap: check every employee that would be created before
+    # writing anything. A batch that crosses the limit is refused in full, never
+    # silently truncated.
+    from payroll_engine.billing import check_employee_slot
+
+    company = db.session.get(Company, company_id)
+    if company is not None:
+        slot_ok, slot_error = check_employee_slot(company, requested=len(valid_rows))
+        if not slot_ok:
+            # The cap blocks the whole batch, so report only that reason: the
+            # UI must not tell the user to fix rows when upgrading is the fix.
+            return jsonify(_error_payload([], f'{slot_error} Nothing was imported.')), 402
+
     # Collect ALL employee IDs ever used for this company (including
     # soft-deleted) once before the loop — generated IDs must never collide
     # with uq_employee_company_empid.

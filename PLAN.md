@@ -7,6 +7,17 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Issue #133: PAYE and pension filing deadlines = Ethiopian salary month end + 30 days (branch `fix/issue-133-filing-deadlines`, 2026-12-04)
+
+- State: implemented, locally tested on SQLite. Pushed, not merged, not deployed, awaiting Instinct's review. Cut from `origin/main` @ `dce045f`; HEAD `10b9aeb`.
+- Deadline month rule (UNCONFIRMED interim rule, documented in code): the salary month is the Ethiopian month containing the LAST day of the period (`period_end`); deadline = that month's end + 30 days (Gregorian). `get_deadline_for_type(company, filing_type, period_start, period_end=None)`. `2026-12-01/15/31` all give `2027-02-07`.
+- Statutory defaults are informational only ("Confirm with your tax centre"): NOT fed into compliance score, overdue status, push notifications, or scheduled reminders. Company overrides keep current behaviour and are labelled "set by your company".
+- `payroll_engine/compliance.py`: period-based deadlines; `_resolve_deadline` returns None for statutory (excluded from score/reminders); `get_upcoming_deadlines`/`get_reminder_candidates` carry an `override` flag. `payroll_engine/scheduled.py`: `generate_monthly_erca_reminder` sends only binding (override) reminders. `payroll_engine/templates/dashboard.html`: reverted layout churn and the duplicate Pension card; kept the note + override label; disbursement card uses its own deadline.
+- New `tests/test_issue_133_filing_deadlines.py`: Pagume leap/non-leap, period-start invariance, override wins+labelled, note present, no hardcoded 10/25, statutory not binding.
+- Tests: `test_compliance.py` + `test_ethiopian_calendar.py` + `test_issue_133_filing_deadlines.py` = 56 passed on branch; same two files = 36 passed on origin/main worktree. Ruff clean on changed files. Dashboard/reports/companies-dashboard/role-dashboard templates render.
+- Fail-first: new deadline assertions fail on origin/main (hardcoded day 25/10) and pass on the branch.
+- Pre-existing failures (unrelated to deadlines/compliance): 5 files `test_catalog_caps_golden.py`, `test_catalog_legal_attributes.py`, `test_item_versions.py`, `test_migration_chain.py`, `test_pay_item_settings.py` → branch 16 failed / origin/main 15 failed. The single difference, `test_item_versions::test_migration_matches_app_and_single_head`, passes on clean main but fails on this checkout only because of the pre-existing untracked migration `migrations/versions/z7a8b9c0d1e0_add_webhook_tables.py` (creates a second alembic head); not deleted, per "do not delete user work". No payroll math, rates, thresholds, routes, models, migrations, or the approve/calculate flow touched.
+
 ### ERCA export review fixes (branch `fix/erca-export-gaps-cleanup`, 2026-12-02)
 
 - State: implemented, locally tested on SQLite. PR only — not merged, not
@@ -1698,7 +1709,7 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
-- 2026-12-02 — AI session (OpenCode) — Applied the six ERCA export review
+- 2026-12-04 — Kilo — Issue #133: period-based deadline month rule (salary month = Ethiopian month containing the LAST day of the period; deadline = month end + 30 days); statutory defaults informational only (not fed into score/overdue/push/reminders); company overrides keep behaviour + "set by your company" label; dashboard layout churn and duplicate Pension card reverted (note + override label kept); new `tests/test_issue_133_filing_deadlines.py`. Branch `fix/issue-133-filing-deadlines` pushed @ `10b9aeb` (cut from `origin/main` `dce045f`). Affected tests 56 passed on branch; ruff clean; templates render. Pre-existing catalog/migration failures confirmed identical on origin/main worktree (16 vs 15; the 1 difference is the pre-existing untracked migration `z7a8b9c0d1e0`). Not merged, not deployed, not practitioner accepted.- 2026-12-02 — AI session (OpenCode) — Applied the six ERCA export review
   fixes on `fix/erca-export-gaps-cleanup` (implementation `c02a9cf`, cut from
   `4f56a7f`): missing `InvalidOperation` import, ruff fixes/format, leading
   `row_number` default ERCA column, stronger bonus/rounding regression test,

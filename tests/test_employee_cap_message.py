@@ -21,6 +21,7 @@ os.environ['DATABASE_URL'] = 'sqlite:///:memory:'
 os.environ['CELERY_BROKER_URL'] = 'memory://'
 
 from payroll_engine import create_app, db
+from payroll_engine.billing import FREE_PLAN_MAX_EMPLOYEES
 from payroll_engine.models import AuditLog, Company, Employee, User
 
 
@@ -28,7 +29,7 @@ def _cap_notice(plan_name, used, max_employees):
     return f'{plan_name} plan limit reached: {used} of {max_employees} employees. Upgrade your plan to add more.'
 
 
-FREE_CAP_NOTICE = _cap_notice('Free', 5, 5)
+FREE_CAP_NOTICE = _cap_notice('Free', FREE_PLAN_MAX_EMPLOYEES, FREE_PLAN_MAX_EMPLOYEES)
 
 
 @pytest.fixture
@@ -78,7 +79,7 @@ def _add_employees(company, count):
     db.session.commit()
 
 
-def _submit_sixth(client):
+def _submit_over_cap(client):
     return client.post(
         '/employees/add',
         data={'name': 'New Hire', 'first_name': 'New', 'basic_salary': '10000'},
@@ -95,16 +96,16 @@ def test_employee_cap_status_helper_reports_used_max_plan_and_allowed(app):
     from payroll_engine.billing import employee_cap_status
 
     company = _company(plan_code='free')
-    _add_employees(company, 5)
+    _add_employees(company, FREE_PLAN_MAX_EMPLOYEES)
     status = employee_cap_status(company)
-    assert status['used'] == 5
-    assert status['max'] == 5
+    assert status['used'] == FREE_PLAN_MAX_EMPLOYEES
+    assert status['max'] == FREE_PLAN_MAX_EMPLOYEES
     assert status['plan_name'] == 'Free'
     assert status['allowed'] is False
 
     db.session.expire_all()
     fresh = db.session.get(Company, company.id)
-    assert employee_cap_status(fresh)['used'] == 5
+    assert employee_cap_status(fresh)['used'] == FREE_PLAN_MAX_EMPLOYEES
 
 
 # ---------------------------------------------------------------------------
@@ -112,14 +113,14 @@ def test_employee_cap_status_helper_reports_used_max_plan_and_allowed(app):
 # ---------------------------------------------------------------------------
 
 
-def test_free_plan_sixth_employee_post_shows_cap_alert_and_retains_form(app):
+def test_free_plan_over_cap_post_shows_cap_alert_and_retains_form(app):
     client = app.test_client()
     company = _company(plan_code='free')
-    _add_employees(company, 5)
+    _add_employees(company, FREE_PLAN_MAX_EMPLOYEES)
     owner = _owner(company.id)
     _login(client, owner)
 
-    response = _submit_sixth(client)
+    response = _submit_over_cap(client)
     assert response.status_code == 400
     html = response.get_data(as_text=True)
     assert FREE_CAP_NOTICE in html
@@ -127,14 +128,14 @@ def test_free_plan_sixth_employee_post_shows_cap_alert_and_retains_form(app):
     assert 'Upgrade plan' in html
 
     with app.app_context():
-        assert Employee.query.filter_by(company_id=company.id, is_deleted=False).count() == 5
+        assert Employee.query.filter_by(company_id=company.id, is_deleted=False).count() == FREE_PLAN_MAX_EMPLOYEES
         assert AuditLog.query.filter_by(company_id=company.id, action='employee_added').count() == 0
 
 
-def test_free_plan_sixth_employee_post_keeps_entering_values(app):
+def test_free_plan_over_cap_post_keeps_entering_values(app):
     client = app.test_client()
     company = _company(plan_code='free')
-    _add_employees(company, 5)
+    _add_employees(company, FREE_PLAN_MAX_EMPLOYEES)
     owner = _owner(company.id)
     _login(client, owner)
 
@@ -156,7 +157,7 @@ def test_free_plan_sixth_employee_post_keeps_entering_values(app):
 def test_add_employee_get_at_free_cap_shows_inline_notice_and_disables_save(app):
     client = app.test_client()
     company = _company(plan_code='free')
-    _add_employees(company, 5)
+    _add_employees(company, FREE_PLAN_MAX_EMPLOYEES)
     owner = _owner(company.id)
     _login(client, owner)
 
@@ -176,14 +177,16 @@ def test_add_employee_get_at_free_cap_renders_amharic_cap_notice(app):
 
     client = app.test_client()
     company = _company(plan_code='free')
-    _add_employees(company, 5)
+    _add_employees(company, FREE_PLAN_MAX_EMPLOYEES)
     owner = _owner(company.id)
     _login(client, owner)
     with client.session_transaction() as sess:
         sess['language'] = 'am'
 
     html = client.get('/employees/add').get_data(as_text=True)
-    expected = get_string('employee_cap_limit', 'am').format(plan='Free', used=5, max=5)
+    expected = get_string('employee_cap_limit', 'am').format(
+        plan='Free', used=FREE_PLAN_MAX_EMPLOYEES, max=FREE_PLAN_MAX_EMPLOYEES
+    )
     assert expected in html
     assert get_string('employee_cap_review_button', 'am') in html
 
@@ -191,7 +194,7 @@ def test_add_employee_get_at_free_cap_renders_amharic_cap_notice(app):
 def test_add_employee_get_under_free_cap_has_no_notice(app):
     client = app.test_client()
     company = _company(plan_code='free')
-    _add_employees(company, 4)
+    _add_employees(company, FREE_PLAN_MAX_EMPLOYEES - 1)
     owner = _owner(company.id)
     _login(client, owner)
 
@@ -203,7 +206,7 @@ def test_add_employee_get_under_free_cap_has_no_notice(app):
 def test_add_employee_get_standard_plan_under_cap_has_no_notice(app):
     client = app.test_client()
     company = _company(plan_code='standard')
-    _add_employees(company, 5)
+    _add_employees(company, 1)
     owner = _owner(company.id)
     _login(client, owner)
 
@@ -266,13 +269,13 @@ def test_cap_strings_have_one_key_pair_and_are_plan_neutral():
 def test_bulk_import_beyond_free_cap_refuses_with_cap_message(app):
     client = app.test_client()
     company = _company(plan_code='free')
-    _add_employees(company, 5)
+    _add_employees(company, FREE_PLAN_MAX_EMPLOYEES)
     owner = _owner(company.id)
     _login(client, owner)
 
     response = client.post(
         '/api/v1/employees/bulk',
-        json={'employees': [{'name': f'Bulk {i}', 'basic_salary': 100} for i in range(6)]},
+        json={'employees': [{'name': f'Bulk {i}', 'basic_salary': 100} for i in range(FREE_PLAN_MAX_EMPLOYEES + 1)]},
     )
     assert response.status_code == 402
     assert response.is_json

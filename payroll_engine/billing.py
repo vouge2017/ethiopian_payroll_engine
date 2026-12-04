@@ -39,11 +39,15 @@ from payroll_engine.schema_health import HEALTH_ENDPOINTS
 Q = None  # placeholder to keep Decimal import local where used
 
 # ---------------------------------------------------------------------------
-# Plans — matches the pricing strategy: Free 1-5, ETB 500/mo 6-25, 1500/mo 26+
+# Plans — pricing tiers. Each plan's employee cap lives in its entry below.
 # ---------------------------------------------------------------------------
 
+# The Free-plan employee cap. Temporary: the owner will raise or remove it.
+# This is the single setting every Free-plan cap path must follow.
+FREE_PLAN_MAX_EMPLOYEES = 10
+
 PLANS = {
-    'free': {'name': 'Free', 'max_employees': 5, 'monthly_etb': 0},
+    'free': {'name': 'Free', 'max_employees': FREE_PLAN_MAX_EMPLOYEES, 'monthly_etb': 0},
     'standard': {'name': 'Standard', 'max_employees': 25, 'monthly_etb': 500},
     'pro': {'name': 'Pro', 'max_employees': 100, 'monthly_etb': 1500},
 }
@@ -83,8 +87,15 @@ ALWAYS_EXEMPT = {
 
 
 def get_plan(company):
-    """Return the plan dict for a company (falling back safely)."""
-    return PLANS.get(getattr(company, 'plan_code', None) or DEFAULT_PLAN, PLANS[DEFAULT_PLAN])
+    """Return the plan dict for a company (falling back safely).
+
+    The Free plan's cap is read from FREE_PLAN_MAX_EMPLOYEES at call time, so
+    changing that one setting changes every path that reads the plan.
+    """
+    plan = PLANS.get(getattr(company, 'plan_code', None) or DEFAULT_PLAN, PLANS[DEFAULT_PLAN])
+    if plan is PLANS[DEFAULT_PLAN]:
+        return {**plan, 'max_employees': FREE_PLAN_MAX_EMPLOYEES}
+    return plan
 
 
 def _as_date(value):
@@ -158,12 +169,24 @@ def employee_cap_status(company):
     }
 
 
-def check_employee_slot(company):
-    """Return (ok, error_message) for adding one more employee under the plan cap."""
+def check_employee_slot(company, requested=1):
+    """Return (ok, error_message) for adding `requested` employees under the plan cap.
+
+    The default of one keeps the existing single-employee message unchanged.
+    Callers importing a batch pass the whole batch size so the cap is checked
+    before anything is written and the batch is never silently truncated.
+    """
     status = employee_cap_status(company)
-    if not status['allowed']:
+    remaining = max(0, status['max'] - status['used'])
+    if requested > remaining:
+        if requested == 1:
+            return False, (
+                f'{status["plan_name"]} plan limit reached: {status["used"]} of {status["max"]} employees. '
+                f'Upgrade your plan to add more.'
+            )
         return False, (
             f'{status["plan_name"]} plan limit reached: {status["used"]} of {status["max"]} employees. '
+            f'This request adds {requested} employee(s) but only {remaining} slot(s) remain. '
             f'Upgrade your plan to add more.'
         )
     return True, None

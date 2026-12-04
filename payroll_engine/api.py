@@ -323,6 +323,17 @@ def create_employee():
     existing = Employee.with_deleted().filter_by(company_id=company_id, employee_id=data['employee_id'])
     if existing.first():
         return jsonify({'error': 'Employee ID already exists (including deleted employees)'}), 409
+
+    # Billing tier cap: the single-create API must enforce the same plan limit
+    # as the form add and bulk import.
+    from payroll_engine.billing import check_employee_slot
+
+    company = db.session.get(Company, company_id)
+    if company is not None:
+        slot_ok, slot_error = check_employee_slot(company)
+        if not slot_ok:
+            return jsonify({'error': slot_error}), 402
+
     emp = Employee(
         employee_id=data['employee_id'],
         name=data['name'],

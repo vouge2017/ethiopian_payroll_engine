@@ -11,6 +11,7 @@ from payroll_engine import db
 from payroll_engine.compliance import compute_compliance_score
 from payroll_engine.constants import COMPANY_TEMPLATE_ITEM_KEYS, SYSTEM_ITEM_KEYS
 from payroll_engine.models import (
+    Company,
     Employee,
     PayrollDraft,
     PayrollValidationResult,
@@ -441,6 +442,20 @@ def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_
         )
         emp_by_eid = {e.employee_id: e for e in existing_emps}
 
+        # The spreadsheet approval path may auto-create employees that are not
+        # on file yet. Check the whole set of new employees against the plan cap
+        # before creating any of them.
+        new_employee_ids = [emp_data['id'] for emp_data in employees_data if emp_data['id'] not in emp_by_eid]
+        if new_employee_ids:
+            from payroll_engine.billing import check_employee_slot
+
+            company = db.session.get(Company, company_id)
+            if company is not None:
+                slot_ok, slot_error = check_employee_slot(company, requested=len(new_employee_ids))
+                if not slot_ok:
+                    db.session.rollback()
+                    return ApprovalResult(success=False, message=slot_error, redirect_to='detail')
+
         # --- BUG FIX: Compute leave reductions from actual Leave records ---
         # The draft has stale values; we need real leave data at approval time.
         from payroll_engine.leave import DEFAULT_SICK_TIER_1_DAYS, LeaveType
@@ -756,8 +771,6 @@ def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_
         run.status = 'completed'
 
         # Compliance scoring
-        from payroll_engine.models import Company
-
         company = db.session.get(Company, company_id)
         run_date_str = run.run_date.isoformat()
         score, _status = compute_compliance_score(

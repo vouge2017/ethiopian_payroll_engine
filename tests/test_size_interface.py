@@ -66,7 +66,7 @@ class TestSidebarAdaptation:
     """Test that sidebar adapts to company size."""
 
     def test_small_company_sidebar(self, app):
-        """Company with 3 employees: basic sidebar, no Leave, no Impact Calculator."""
+        """Company with 3 employees: basic sidebar, no Leave, Impact Calculator visible."""
         _cid, _oid = _setup(app, num_employees=3)
         client = app.test_client()
         client.post('/auth/login', data={'login_id': '0910000000', 'password': 'OwnerPass1!'})
@@ -81,11 +81,11 @@ class TestSidebarAdaptation:
         # Note: we check for the sidebar link, not the word "leave" in any context
         assert b'leave_management' not in resp.data
 
-        # Impact Calculator should NOT appear (<=20 employees)
-        assert b'impact_calculator' not in resp.data
+        # Impact Calculator should appear for every company (issue #128)
+        assert b'href="/impact"' in resp.data
 
     def test_medium_company_sidebar(self, app):
-        """Company with 10 employees: Leave appears, but not Impact Calculator."""
+        """Company with 10 employees: Leave and Impact Calculator appear."""
         _cid, _oid = _setup(app, num_employees=10)
         client = app.test_client()
         client.post('/auth/login', data={'login_id': '0910000000', 'password': 'OwnerPass1!'})
@@ -94,8 +94,8 @@ class TestSidebarAdaptation:
         # Leave should appear (>5 employees)
         assert b'Leave' in resp.data
 
-        # Impact Calculator should NOT appear (<=20 employees)
-        assert b'impact_calculator' not in resp.data
+        # Impact Calculator should appear for every company (issue #128)
+        assert b'href="/impact"' in resp.data
 
     def test_large_company_sidebar(self, app):
         """Company with 25 employees: all features visible."""
@@ -107,8 +107,8 @@ class TestSidebarAdaptation:
         # Leave should appear
         assert b'Leave' in resp.data
 
-        # Impact Calculator should appear (>20 employees)
-        assert b'impact_calculator' in resp.data or b'Impact Calculator' in resp.data
+        # Impact Calculator should appear for every company (issue #128)
+        assert b'href="/impact"' in resp.data
 
     def test_reports_label_small_company(self, app):
         """Small companies retain a labeled Reports navigation link."""

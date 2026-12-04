@@ -2075,3 +2075,24 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   `tests/test_seed_rules_2025.py` only; targeted Ruff and tests pass. The
   repository-wide Ruff check reports 39 unrelated existing findings; they
   were not changed.
+- 2026-12-04 — Kilo — Issue #133: PAYE and pension filing deadlines computed as
+  last day of the Ethiopian salary month + 30 days (Gregorian), replacing the
+  hardcoded 25th/10th defaults (branch `fix/issue-133-filing-deadlines` from
+  `origin/main` @ `dce045f`). `payroll_engine/ethiopian_calendar.py` gains
+  `ethiopian_month_end` / `ethiopian_month_end_plus_days` (handles Pagume
+  5/6 and leap years `year % 4 == 3`); `payroll_engine/compliance.py` computes
+  ERCA/pension/PSSA defaults from that (no hardcoded day remains), keeps
+  company overrides winning, marks overrides `override=True`, and cites Art.
+  97/102 (Proc. 979/2016 as amended by Proc. 1395/2025) plus Art. 12(2)
+  (Proc. 1268/2022). `settings/compliance_deadlines`, `filing_workspace`,
+  `dashboard`, `companies_dashboard`, `role_dashboard`, `reports`, `base.html`
+  deadline strip, `push.notify_deadline_approaching` and `scheduled`
+  reminders all show "Confirm with your tax centre." and label company-set
+  overrides "set by your company". i18n keys added for en/am/om. Tests:
+  `tests/test_compliance.py` + `tests/test_ethiopian_calendar.py` (month-end +
+  leap-year/Pagume coverage) pass; focused compliance/filing/cockpit/dashboard
+  regressions pass; full SQLite suite 2315 passed, 16 failed, 1 error, 275
+  skipped — the 5 failing files (catalog caps/legal attributes, item versions,
+  migration chain, pay item settings) are pre-existing and unrelated to
+  deadlines/compliance. ruff check/format clean. Locally tested only; not
+  merged, deployed, or practitioner accepted.

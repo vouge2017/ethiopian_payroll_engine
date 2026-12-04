@@ -621,7 +621,9 @@ def role_dashboard():
         flash('Unable to load dashboard.', 'danger')
         return redirect(url_for('payroll.payroll_upload'))
 
-    return render_template('role_dashboard.html', dashboard=data, year=date.today().year)
+    return render_template(
+        'role_dashboard.html', dashboard=data, company=db.session.get(Company, cid), year=date.today().year
+    )
 
 
 @payroll_bp.route('/payroll/api/dashboard')
@@ -2889,6 +2891,7 @@ def filing_workspace(run_id):
         'filing_workspace.html',
         run=run,
         workspace=workspace,
+        company=db.session.get(Company, cid),
         year=date.today().year,
     )
 

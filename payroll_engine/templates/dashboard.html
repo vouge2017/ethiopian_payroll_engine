@@ -179,9 +179,26 @@
                     <div class="d-flex align-items-center gap-2">
                         <i class="bi bi-building"></i>
                         <div>
-                            <div class="fw-bold">ERCA Filing</div>
-                            <div class="text-muted small">{% if deadlines.erca_days_left < 0 %}Overdue by {{ abs(deadlines.erca_days_left) }} days{% else %}Due in {{ deadlines.erca_days_left }} days{% endif %}</div>
+                        <div class="fw-bold">ERCA Filing</div>
+                        <div class="text-muted small">{% if deadlines.erca_days_left < 0 %}Overdue by {{ abs(deadlines.erca_days_left) }} days{% else %}Due in {{ deadlines.erca_days_left }} days{% endif %}</div>
+                        <br><small class="text-muted">{{ _('confirm_with_tax_centre') }}</small>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+        {% if deadlines.pension_days_left is defined and deadlines.pension_days_left <= 3 %}
+        <div class="col-md-4">
+            <div class="card action-card {{ 'danger' if deadlines.pension_days_left < 0 else '' }}">
+                <div class="card-body">
+                    <div class="d-flex align-items-center gap-2">
+                        <i class="bi bi-piggy-bank"></i>
+                        <div>
+                            <div class="fw-bold">Pension Remittance</div>
+                            <div class="text-muted small">{% if deadlines.pension_days_left < 0 %}Overdue by {{ abs(deadlines.pension_days_left) }} days{% else %}Due in {{ deadlines.pension_days_left }} days{% endif %}</div>
+                            <br><small class="text-muted">{{ _('confirm_with_tax_centre') }}</small>
                         </div>
+                    </div>
                     </div>
                 </div>
             </div>
@@ -284,12 +301,17 @@
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <div>
-                            <div class="text-muted small fw-semibold">ERCA Filing</div>
-                            <div class="fw-bold">{{ eth_date(deadlines.erca_deadline[:10]|default(deadlines.erca_deadline, true)) if deadlines.erca_deadline else 'N/A' }}</div>
-                        </div>
-                        <span class="badge {{ 'badge-success' if deadlines.erca_days_left > 7 else 'badge-warning' if deadlines.erca_days_left > 0 else 'badge-danger' }}">
-                            {% if deadlines.erca_days_left < 0 %}OVERDUE{% else %}{{ deadlines.erca_days_left }}d{% endif %}
-                        </span>
+                    <div class="text-muted small fw-semibold">ERCA Filing</div>
+                    <div class="fw-bold">{{ eth_date(deadlines.erca_deadline[:10]|default(deadlines.erca_deadline, true)) if deadlines.erca_deadline else 'N/A' }}</div>
+                    <br>
+                    <small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+                    {% if (company.compliance_deadlines or {}).get('erca', {}).get('day') is not none %}
+                    <small class="text-info d-block">{{ _('deadline_set_by_company') }}</small>
+                    {% endif %}
+                </div>
+                <span class="badge {{ 'badge-success' if deadlines.erca_days_left > 7 else 'badge-warning' if deadlines.erca_days_left > 0 else 'badge-danger' }}">
+                    {% if deadlines.erca_days_left < 0 %}OVERDUE{% else %}{{ deadlines.erca_days_left }}d{% endif %}
+                </span>
                     </div>
                     <a href="{{ url_for('reports.download_erca_report', run_id=selected_run.id) if selected_run else '#' }}" class="btn btn-sm btn-outline-primary w-100 mt-2">
                         <i class="bi bi-download me-1"></i>Download ERCA
@@ -302,12 +324,17 @@
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <div>
-                            <div class="text-muted small fw-semibold">PSSA Remittance</div>
-                            <div class="fw-bold">{{ eth_date(deadlines.pssa_deadline[:10]|default(deadlines.pssa_deadline, true)) if deadlines.pssa_deadline else 'N/A' }}</div>
-                        </div>
-                        <span class="badge {{ 'badge-success' if deadlines.pssa_days_left > 7 else 'badge-warning' if deadlines.pssa_days_left > 0 else 'badge-danger' }}">
-                            {% if deadlines.pssa_days_left < 0 %}OVERDUE{% else %}{{ deadlines.pssa_days_left }}d{% endif %}
-                        </span>
+                    <div class="text-muted small fw-semibold">PSSA Remittance</div>
+                    <div class="fw-bold">{{ eth_date(deadlines.pssa_deadline[:10]|default(deadlines.pssa_deadline, true)) if deadlines.pssa_deadline else 'N/A' }}</div>
+                    <br>
+                    <small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+                    {% if (company.compliance_deadlines or {}).get('pssa', {}).get('day') is not none %}
+                    <small class="text-info d-block">{{ _('deadline_set_by_company') }}</small>
+                    {% endif %}
+                </div>
+                <span class="badge {{ 'badge-success' if deadlines.pssa_days_left > 7 else 'badge-warning' if deadlines.pssa_days_left > 0 else 'badge-danger' }}">
+                    {% if deadlines.pssa_days_left < 0 %}OVERDUE{% else %}{{ deadlines.pssa_days_left }}d{% endif %}
+                </span>
                     </div>
                     <a href="{{ url_for('reports.download_pension_report', run_id=selected_run.id) if selected_run else '#' }}" class="btn btn-sm btn-outline-primary w-100 mt-2">
                         <i class="bi bi-download me-1"></i>Download Pension
@@ -320,12 +347,14 @@
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <div>
-                            <div class="text-muted small fw-semibold">Disbursement</div>
-                            <div class="fw-bold">{{ eth_date(deadlines.pension_deadline[:10]|default(deadlines.pension_deadline, true)) if deadlines.pension_deadline else 'N/A' }}</div>
-                        </div>
-                        <span class="badge {{ 'badge-success' if deadlines.pension_days_left > 7 else 'badge-warning' if deadlines.pension_days_left > 0 else 'badge-danger' }}">
-                            {% if deadlines.pension_days_left < 0 %}OVERDUE{% else %}{{ deadlines.pension_days_left }}d{% endif %}
-                        </span>
+                    <div class="text-muted small fw-semibold">Disbursement</div>
+                    <div class="fw-bold">{{ eth_date(deadlines.pension_deadline[:10]|default(deadlines.pension_deadline, true)) if deadlines.pension_deadline else 'N/A' }}</div>
+                    <br>
+                    <small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+                </div>
+                <span class="badge {{ 'badge-success' if deadlines.pension_days_left > 7 else 'badge-warning' if deadlines.pension_days_left > 0 else 'badge-danger' }}">
+                    {% if deadlines.pension_days_left < 0 %}OVERDUE{% else %}{{ deadlines.pension_days_left }}d{% endif %}
+                </span>
                     </div>
                     <a href="{{ url_for('reports.filing_history') }}" class="btn btn-sm btn-ghost w-100 mt-2">
                         <i class="bi bi-clock-history me-1"></i>Filing History

@@ -199,4 +199,7 @@ STRINGS_OM = {
     'default_amount': 'Hanga Idilee',
     'starts_on': 'Guyyaa Itti Jalqabu',
     'own_amount': 'Hanga Mataa Isaa',
+    # Filing deadline note (Issue #133)
+    'confirm_with_tax_centre': 'Gibiraa hojjechisaa keessa walqabsiisi.',
+    'deadline_set_by_company': 'Masaajii keessa walqaafi.',
 }

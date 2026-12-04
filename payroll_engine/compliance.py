@@ -3,44 +3,51 @@ Compliance Scoring Module
 
 Evaluates payroll compliance based on company-configurable deadlines.
 
-Default deadlines (sensible defaults based on common Ethiopian practice):
-  - ERCA tax filing: 25th of following month
-  - Pension contribution: 10th of following month (Proclamation 1268/2022, Art. 10(6))
-  - Disbursement: 5 days after month end
+Statutory filing defaults (no hardcoded day-of-month):
+  - ERCA tax filing (PAYE): last day of the Ethiopian salary month + 30 days,
+    shown as a Gregorian date (Income Tax Proclamation No. 979/2016, as
+    amended by Proclamation No. 1395/2025; Art. 97, renumbered Art. 102).
+  - Pension remittance: last day of the Ethiopian salary month + 30 days,
+    shown as a Gregorian date (Proclamation No. 1268/2022, Art. 12(2)).
+  - Disbursement: 5 days after Gregorian month end.
 
-Companies can override these via Company.compliance_deadlines JSON field.
-Additional filing types (PSSA, custom) can be added per company.
+Companies can override ERCA/pension/PSSA/custom deadlines via
+Company.compliance_deadlines (a fixed day of the next Gregorian month).
+An override wins over the statutory date and is labelled "set by your company".
+Companies with no override switch to the computed statutory date.
 
 Score: 0-100 (percentage of deadlines met on time)
 Status: 'green' (>=80), 'yellow' (50-79), 'red' (<50)
 """
 
+import calendar
 from datetime import date, datetime, timedelta
 
+from payroll_engine.ethiopian_calendar import ethiopian_month_end_plus_days
+
 # Sensible defaults — companies override via Company.compliance_deadlines
-DEFAULT_ERCA_FILING_DAY = 25
-DEFAULT_PENSION_DEADLINE_DAY = 10
 DEFAULT_DISBURSEMENT_DAYS = 5
 DEFAULT_REMINDER_DAYS_BEFORE = 3
 
-# All known filing types with their defaults
+# Statutory filing window: last day of the Ethiopian salary month + N days.
+FILING_DEADLINE_DAYS = 30
+
+# All known filing types with their defaults. The deadline itself is computed
+# (Ethiopian month end + 30 days); no hardcoded day-of-month remains here.
 FILING_TYPE_DEFAULTS = {
     'erca': {
         'label': 'ERCA Tax Filing',
         'label_am': 'የERCA ግብር ማስገቢያ',
-        'day': DEFAULT_ERCA_FILING_DAY,
         'enabled': True,
     },
     'pension': {
         'label': 'Pension Remittance',
         'label_am': 'የጡረታ መዋጮ',
-        'day': DEFAULT_PENSION_DEADLINE_DAY,
         'enabled': True,
     },
     'pssa': {
         'label': 'PSSA Contribution',
         'label_am': 'የPSSA መዋጮ',
-        'day': 10,
         'enabled': True,
     },
 }
@@ -50,30 +57,37 @@ def get_company_deadlines(company) -> dict:
     """Get effective deadlines for a company.
 
     Merges company-specific overrides with defaults.
-    Returns dict of filing_type -> {label, day, enabled, ...}.
+    Returns dict of filing_type -> {label, label_am, day, enabled, override}.
+    `day` is only present when the company set an override (`override=True`);
+    otherwise the statutory date (Ethiopian month end + 30 days) is used.
     """
     stored = company.compliance_deadlines if company and company.compliance_deadlines else {}
     result = {}
 
     for ftype, defaults in FILING_TYPE_DEFAULTS.items():
         cfg = stored.get(ftype, {})
+        override_day = cfg.get('day')
         result[ftype] = {
             'label': cfg.get('label', defaults['label']),
             'label_am': cfg.get('label_am', defaults['label_am']),
-            'day': cfg.get('day', defaults['day']),
+            'day': override_day,
             'enabled': cfg.get('enabled', defaults['enabled']),
+            'override': override_day is not None,
         }
 
-    # Add custom filing types from company config
+    # Add custom filing types from company config (an explicit day is required)
     for custom in stored.get('custom_deadlines', []):
         ftype = custom.get('name', '').lower().replace(' ', '_')
-        if ftype and ftype not in result:
-            result[ftype] = {
-                'label': custom.get('name', ftype),
-                'label_am': custom.get('label_am', ''),
-                'day': custom.get('day', 10),
-                'enabled': custom.get('enabled', True),
-            }
+        day = custom.get('day')
+        if not ftype or day is None or ftype in result:
+            continue
+        result[ftype] = {
+            'label': custom.get('name', ftype),
+            'label_am': custom.get('label_am', ''),
+            'day': day,
+            'enabled': custom.get('enabled', True),
+            'override': True,
+        }
 
     # Disbursement and reminder settings
     result['_disbursement_days'] = stored.get('disbursement_days', DEFAULT_DISBURSEMENT_DAYS)
@@ -91,30 +105,38 @@ def get_deadline_for_type(company, filing_type: str, payroll_date: date) -> date
         payroll_date: The payroll period date
 
     Returns:
-        Deadline date, or None if filing type not found/disabled
+        Deadline date, or None if filing type not found/disabled.
+        A company override (fixed day of next Gregorian month) wins;
+        otherwise the statutory date is the last day of the Ethiopian
+        salary month plus 30 days, shown as a Gregorian date.
     """
-    deadlines = get_company_deadlines(company)
-    cfg = deadlines.get(filing_type)
-
-    if not cfg or not cfg.get('enabled', True):
+    if payroll_date is None:
         return None
 
-    day = cfg['day']
-    # Deadline is in the month following payroll
-    if payroll_date.month == 12:
-        target_month = 1
-        target_year = payroll_date.year + 1
-    else:
-        target_month = payroll_date.month + 1
-        target_year = payroll_date.year
+    deadlines = get_company_deadlines(company) if company else {}
+    cfg = deadlines.get(filing_type)
 
-    # Handle months with fewer days (e.g., day 31 in February)
-    import calendar
+    if cfg is not None and not cfg.get('enabled', True):
+        return None
 
-    max_day = calendar.monthrange(target_year, target_month)[1]
-    actual_day = min(day, max_day)
+    # Company override wins: fixed day of the next Gregorian month.
+    if cfg and cfg.get('override') and cfg.get('day'):
+        day = cfg['day']
+        if payroll_date.month == 12:
+            target_month = 1
+            target_year = payroll_date.year + 1
+        else:
+            target_month = payroll_date.month + 1
+            target_year = payroll_date.year
 
-    return date(target_year, target_month, actual_day)
+        max_day = calendar.monthrange(target_year, target_month)[1]
+        actual_day = min(day, max_day)
+
+        return date(target_year, target_month, actual_day)
+
+    # Statutory default: last day of the Ethiopian salary month plus 30 days,
+    # shown as a Gregorian date. Applies to ERCA/PAYE and pension alike.
+    return ethiopian_month_end_plus_days(payroll_date, FILING_DEADLINE_DAYS)
 
 
 def _days_late(deadline: date, actual: date) -> int:
@@ -157,26 +179,18 @@ def compute_compliance_score(
         try:
             pension_dl = datetime.strptime(pension_deadline, '%Y-%m-%d').date()
         except (ValueError, TypeError):
-            pension_dl = get_deadline_for_type(company, 'pension', payroll_dt) or _fallback_deadline(
-                payroll_dt, DEFAULT_PENSION_DEADLINE_DAY
-            )
+            pension_dl = _resolve_deadline(company, 'pension', payroll_dt)
     else:
-        pension_dl = get_deadline_for_type(company, 'pension', payroll_dt) or _fallback_deadline(
-            payroll_dt, DEFAULT_PENSION_DEADLINE_DAY
-        )
+        pension_dl = _resolve_deadline(company, 'pension', payroll_dt)
 
     # ERCA tax filing deadline
     if tax_deadline:
         try:
             tax_dl = datetime.strptime(tax_deadline, '%Y-%m-%d').date()
         except (ValueError, TypeError):
-            tax_dl = get_deadline_for_type(company, 'erca', payroll_dt) or _fallback_deadline(
-                payroll_dt, DEFAULT_ERCA_FILING_DAY
-            )
+            tax_dl = _resolve_deadline(company, 'erca', payroll_dt)
     else:
-        tax_dl = get_deadline_for_type(company, 'erca', payroll_dt) or _fallback_deadline(
-            payroll_dt, DEFAULT_ERCA_FILING_DAY
-        )
+        tax_dl = _resolve_deadline(company, 'erca', payroll_dt)
 
     # Disbursement date
     if disbursement_date:
@@ -202,11 +216,13 @@ def compute_compliance_score(
     return total_score, status
 
 
-def _fallback_deadline(payroll_date: date, day: int) -> date:
-    """Compute deadline in the month following payroll for a given day."""
-    if payroll_date.month == 12:
-        return date(payroll_date.year + 1, 1, day)
-    return date(payroll_date.year, payroll_date.month + 1, day)
+def _resolve_deadline(company, filing_type: str, payroll_date: date) -> date:
+    """Resolve the effective deadline, falling back to the statutory date."""
+    dl = get_deadline_for_type(company, filing_type, payroll_date)
+    if dl is None:
+        # Disabled filing type: still score against the statutory date.
+        dl = ethiopian_month_end_plus_days(payroll_date, FILING_DEADLINE_DAYS)
+    return dl
 
 
 def _deadline_score(deadline: date, actual: date) -> float:
@@ -273,11 +289,9 @@ def get_upcoming_deadlines(company=None, payroll_date: str | None = None) -> dic
         if not cfg.get('enabled', True):
             continue
 
-        dl = (
-            get_deadline_for_type(company, ftype, payroll_dt)
-            if company
-            else _fallback_deadline(payroll_dt, cfg.get('day', 10))
-        )
+        dl = get_deadline_for_type(company, ftype, payroll_dt)
+        if dl is None:
+            continue
         days_left = (dl - today).days
 
         result[f'{ftype}_deadline'] = dl.isoformat()
@@ -302,11 +316,7 @@ def get_upcoming_deadlines(company=None, payroll_date: str | None = None) -> dic
             continue
         if not cfg.get('enabled', True):
             continue
-        dl = (
-            get_deadline_for_type(company, ftype, payroll_dt)
-            if company
-            else _fallback_deadline(payroll_dt, cfg.get('day', 10))
-        )
+        dl = get_deadline_for_type(company, ftype, payroll_dt)
         if dl:
             days_left = (dl - today).days
             result[f'{ftype}_deadline'] = dl.isoformat()

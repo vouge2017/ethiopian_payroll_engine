@@ -10,6 +10,14 @@ Usage in templates:
 from payroll_engine.i18n_first_use import FIRST_USE_COPY
 from payroll_engine.i18n_om import STRINGS_OM
 
+# Exact English renderings for strings whose title-cased key form would not
+# match the required user-facing wording. Amharic/Oromo live in STRINGS /
+# STRINGS_OM; English falls back to key.replace('_', ' ').title().
+ENGLISH_OVERRIDES = {
+    'confirm_with_tax_centre': 'Confirm with your tax centre.',
+    'deadline_set_by_company': 'set by your company',
+}
+
 # Amharic strings — 164 keys
 STRINGS = {
     # Navigation & Actions
@@ -203,6 +211,9 @@ STRINGS = {
     'default_amount': 'መደበኛ መጠን',
     'starts_on': 'የሚጀምርበት ቀን',
     'own_amount': 'የሠራተኛው የራሱ መጠን',
+    # Filing deadline note (Issue #133)
+    'confirm_with_tax_centre': 'የግብር ምክንያቱን ከመረቃቸው ጋር ያረጋግጡ።',
+    'deadline_set_by_company': 'በመሪያዎ የተመዘገበው።',
 }
 
 
@@ -222,6 +233,8 @@ def get_string(key: str, language: str = 'en') -> str:
     """
     if key in FIRST_USE_COPY:
         return FIRST_USE_COPY[key][1 if language == 'am' else 0]
+    if language == 'en' and key in ENGLISH_OVERRIDES:
+        return ENGLISH_OVERRIDES[key]
     if language == 'am':
         return STRINGS.get(key, key)
     if language == 'om':

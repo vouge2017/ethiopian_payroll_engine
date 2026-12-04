@@ -27,7 +27,7 @@ Sep 11, 2023 = Pagume 6, 2015; Sep 12, 2023 = Meskerem 1, 2016;
 Sep 11, 2027 = Pagume 6, 2019; Sep 12, 2027 = Meskerem 1, 2020.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 # Ethiopian month names
 ETHIOPIAN_MONTHS = [
@@ -116,6 +116,84 @@ def gregorian_to_ethiopian(greg_date: date) -> tuple[int, int, int]:
         eth_day = (day_in_year % 30) + 1
 
     return eth_year, eth_month, eth_day
+
+
+def jdn_to_gregorian(jdn: int) -> date:
+    """Convert a Julian Day Number to a Gregorian date."""
+    j = jdn
+    f = j + 1401 + (((4 * j + 274277) // 146097) * 3) // 4 - 38
+    e = 4 * f + 3
+    g = (e % 1461) // 4
+    h = 5 * g + 2
+    day = (h % 153) // 5 + 1
+    month = (h // 153 + 2) % 12 + 1
+    year = e // 1461 - 4716 + (12 + 2 - month) // 12
+    return date(year, month, day)
+
+
+def ethiopian_to_gregorian(eth_year: int, eth_month: int, eth_day: int) -> date:
+    """
+    Convert an Ethiopian calendar date to a Gregorian date.
+
+    Inverse of gregorian_to_ethiopian. Handles Pagume (month 13, 5 days or
+    6 in an Ethiopian leap year where eth_year % 4 == 3) correctly.
+
+    Args:
+        eth_year: Ethiopian year
+        eth_month: Ethiopian month (1=Meskerem, 13=Pagume)
+        eth_day: Ethiopian day of month
+
+    Returns:
+        Gregorian date object
+    """
+    # First day of the Ethiopian year in days since the Ethiopic epoch.
+    jd = 1461 * (eth_year // 4) + 365 * (eth_year % 4)
+    if eth_month == 13:
+        # Pagume follows the twelve 30-day months.
+        day_in_year = 360 + eth_day - 1
+    else:
+        day_in_year = (eth_month - 1) * 30 + eth_day - 1
+    return jdn_to_gregorian(_ETH_JDN_EPOCH + jd + day_in_year)
+
+
+def ethiopian_month_end(greg_date: date) -> date:
+    """
+    Return the Gregorian date of the last day of the Ethiopian month
+    containing greg_date.
+
+    Months 1-12 have 30 days; Pagume (month 13) has 5 days, or 6 in an
+    Ethiopian leap year (eth_year % 4 == 3).
+
+    Args:
+        greg_date: Any Gregorian day in the target Ethiopian salary month.
+
+    Returns:
+        Gregorian date of that Ethiopian month's last day.
+    """
+    eth_year, eth_month, _ = gregorian_to_ethiopian(greg_date)
+    if eth_month == 13:
+        last_day = 6 if eth_year % 4 == 3 else 5
+    else:
+        last_day = 30
+    return ethiopian_to_gregorian(eth_year, eth_month, last_day)
+
+
+def ethiopian_month_end_plus_days(greg_date: date, days: int = 30) -> date:
+    """
+    Return the Gregorian date `days` after the last day of the Ethiopian
+    month containing greg_date.
+
+    Used to compute filing deadlines: last day of the Ethiopian salary
+    month plus a statutory number of days (e.g. 30 for PAYE and pension).
+
+    Args:
+        greg_date: Any Gregorian day in the target Ethiopian salary month.
+        days: Days to add after the Ethiopian month end.
+
+    Returns:
+        Gregorian deadline date.
+    """
+    return ethiopian_month_end(greg_date) + timedelta(days=days)
 
 
 def format_ethiopian_date(greg_date: date, language: str = 'am') -> str:

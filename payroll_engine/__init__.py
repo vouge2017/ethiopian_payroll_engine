@@ -1025,13 +1025,22 @@ def create_app():
             else:
                 label = labels.get(ftype, {}).get('label') or ftype.replace('_', ' ').title()
             due_date = date.fromisoformat(due).strftime('%d %b %Y') if due else ''
+            # A company override (fixed day) wins over the statutory date;
+            # remember it so the strip can be labelled "set by your company".
+            override = bool(
+                company
+                and company.compliance_deadlines
+                and company.compliance_deadlines.get(ftype, {}).get('day') is not None
+            )
             return {
                 'deadline_strip': {
                     'label': label,
+                    'ftype': ftype,
                     'days_left': days,
                     'overdue': days < 0,
                     'due_date': due_date,
                     'more_count': len(candidates) - 1,
+                    'override': override,
                 }
             }
         except Exception:

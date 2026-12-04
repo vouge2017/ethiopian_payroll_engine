@@ -20,6 +20,9 @@ from datetime import date, timedelta
 from payroll_engine.ethiopian_calendar import (
     ETHIOPIAN_MONTHS,
     ETHIOPIAN_MONTHS_EN,
+    ethiopian_month_end,
+    ethiopian_month_end_plus_days,
+    ethiopian_to_gregorian,
     format_dual_date,
     format_ethiopian_date,
     get_ethiopian_month_name,
@@ -245,3 +248,51 @@ def test_known_dates_stay_stable():
     assert gregorian_to_ethiopian(date(2026, 7, 7)) == (2018, 10, 30)
     assert gregorian_to_ethiopian(date(2026, 1, 1)) == (2018, 4, 23)
     assert gregorian_to_ethiopian(date(2026, 10, 21)) == (2019, 2, 11)
+
+
+# ---------------------------------------------------------------
+# TEST: Ethiopian month end (for filing deadlines)
+# ---------------------------------------------------------------
+def test_ethiopian_month_end_30_day_month():
+    """Months 1-12 have 30 days: Meskerem 30 = Gregorian Oct 10, 2026."""
+    assert ethiopian_month_end(date(2026, 9, 11)) == date(2026, 10, 10)
+    assert ethiopian_month_end(date(2026, 10, 5)) == date(2026, 10, 10)
+
+
+def test_ethiopian_month_end_pagume_non_leap():
+    """Pagume has 5 days in a non-leap year: 2018 % 4 == 2 -> Pagume 5 = Sep 10, 2026."""
+    assert ethiopian_month_end(date(2026, 9, 6)) == date(2026, 9, 10)
+    assert ethiopian_month_end(date(2026, 9, 10)) == date(2026, 9, 10)
+
+
+def test_ethiopian_month_end_pagume_leap():
+    """Pagume has 6 days in a leap year: 2015 % 4 == 3 -> Pagume 6 = Sep 11, 2023."""
+    assert ethiopian_month_end(date(2023, 9, 10)) == date(2023, 9, 11)
+    assert ethiopian_month_end(date(2023, 9, 11)) == date(2023, 9, 11)
+
+
+def test_ethiopian_month_end_new_year_boundary():
+    """Meskerem 1, 2016 starts Sep 12, 2023; month end = Meskerem 30 = Oct 11, 2023."""
+    assert ethiopian_month_end(date(2023, 9, 12)) == date(2023, 10, 11)
+
+
+def test_ethiopian_month_end_year_rollover():
+    """Tahsas (month 4) ends in Gregorian January of next year."""
+    assert ethiopian_month_end(date(2026, 12, 31)) == date(2027, 1, 8)
+
+
+def test_ethiopian_to_gregorian_round_trip():
+    """ethiopian_to_gregorian is the inverse of gregorian_to_ethiopian."""
+    for ey in range(2012, 2028):
+        for em in range(1, 14):
+            max_day = 30 if em <= 12 else (6 if ey % 4 == 3 else 5)
+            for ed in range(1, max_day + 1):
+                g = ethiopian_to_gregorian(ey, em, ed)
+                assert gregorian_to_ethiopian(g) == (ey, em, ed), (ey, em, ed, g)
+
+
+def test_ethiopian_month_end_plus_days_is_deadline():
+    """Deadline = Ethiopian month end + 30 days (Gregorian)."""
+    assert ethiopian_month_end_plus_days(date(2026, 9, 10), 30) == date(2026, 10, 10)
+    assert ethiopian_month_end_plus_days(date(2023, 9, 11), 30) == date(2023, 10, 11)
+    assert ethiopian_month_end_plus_days(date(2026, 12, 31), 30) == date(2027, 2, 7)

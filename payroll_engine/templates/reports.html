@@ -101,20 +101,24 @@
                     </div>
                     <div class="flex-grow-1">
                         <div class="fw-semibold">{{ step.label }}</div>
-                        <div class="text-muted small">
-                            {% if step.status == 'done' and step.date %}
-                            Completed {{ step.date }}
-                            {% elif step.deadline %}
-                            Due {{ step.deadline }}
-                            {% if step.days_remaining is not none %}
-                            {% if step.days_remaining < 0 %}
-                            <span class="text-danger">({{ step.days_remaining|abs }} days overdue)</span>
-                            {% else %}
-                            ({{ step.days_remaining }} days remaining)
-                            {% endif %}
-                            {% endif %}
-                            {% endif %}
-                        </div>
+                    <div class="text-muted small">
+                        {% if step.status == 'done' and step.date %}
+                        Completed {{ step.date }}
+                        {% elif step.deadline %}
+                        Due {{ step.deadline }}
+                        {% if step.days_remaining is not none %}
+                        {% if step.days_remaining < 0 %}
+                        <span class="text-danger">({{ step.days_remaining|abs }} days overdue)</span>
+                        {% else %}
+                        ({{ step.days_remaining }} days remaining)
+                        {% endif %}
+                        {% endif %}
+                        <br><small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+                        {% if company and (company.compliance_deadlines or {}).get(step.filing_type, {}).get('day') is not none %}
+                        <small class="text-info d-block">{{ _('deadline_set_by_company') }}</small>
+                        {% endif %}
+                        {% endif %}
+                    </div>
                     </div>
                     {% if step.action_url and step.status != 'done' %}
                     <div class="d-flex gap-2">

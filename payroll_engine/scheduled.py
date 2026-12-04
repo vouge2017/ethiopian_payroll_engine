@@ -109,7 +109,7 @@ def generate_monthly_erca_reminder():
                 send_push_notification(
                     user_id=owner.id,
                     title='ERCA Filing Due',
-                    body=f'Run payroll for {format_ethiopian_period(today)} — ERCA filing due on the 25th.',
+                    body=f'Run payroll for {format_ethiopian_period(today)} — ERCA filing due 30 days after the Ethiopian salary month end. Confirm with your tax centre.',
                     url='/payroll/spreadsheet',
                     notif_type='deadline',
                 )

@@ -287,6 +287,10 @@
                     {% endif %}
                 </div>
                 <div class="deadline-strip__subline">Due {{ deadline_strip.due_date }}{% if deadline_strip.more_count %} - {{ deadline_strip.more_count }} more {{ 'deadline' if deadline_strip.more_count == 1 else 'deadlines' }} {{ 'needs' if deadline_strip.more_count == 1 else 'need' }} attention{% endif %}</div>
+                <br><small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+                {% if deadline_strip.override %}
+                <small class="text-info d-block">{{ _('deadline_set_by_company') }}</small>
+                {% endif %}
             </div>
             <div class="deadline-strip__actions">
                 <span class="deadline-strip__chip {% if deadline_strip.overdue %}is-overdue{% else %}is-due-soon{% endif %}">{{ 'OVERDUE' if deadline_strip.overdue else 'DUE SOON' }}</span>

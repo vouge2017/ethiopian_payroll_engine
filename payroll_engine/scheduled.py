@@ -85,8 +85,6 @@ def generate_monthly_erca_reminder():
     if today.day != 20:
         return  # Only run on 20th
 
-    from payroll_engine.compliance import get_company_deadlines, get_deadline_for_type
-
     companies = Company.query.all()
 
     for company in companies:

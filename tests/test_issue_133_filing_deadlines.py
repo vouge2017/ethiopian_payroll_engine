@@ -27,7 +27,6 @@ from payroll_engine.compliance import (
     FILING_DEADLINE_DAYS,
     FILING_TYPE_DEFAULTS,
     _resolve_deadline,
-    compute_compliance_score,
     get_company_deadlines,
     get_deadline_for_type,
     get_upcoming_deadlines,

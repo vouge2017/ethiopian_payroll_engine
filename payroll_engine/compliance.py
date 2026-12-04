@@ -243,7 +243,7 @@ def compute_compliance_score(
     weights.append(0.2)
 
     total_weight = sum(weights)
-    total_score = sum(s * w for s, w in zip(scores, weights)) / total_weight if total_weight else 100.0
+    total_score = sum(s * w for s, w in zip(scores, weights, strict=False)) / total_weight if total_weight else 100.0
     total_score = round(min(100.0, max(0.0, total_score)), 1)
 
     status = _status_from_score(total_score)

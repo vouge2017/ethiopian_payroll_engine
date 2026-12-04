@@ -77,7 +77,7 @@ def generate_monthly_erca_reminder():
     Called by cron or heartbeat on the 20th.
     """
     from payroll_engine import db
-    from payroll_engine.ethiopian_calendar import format_ethiopian_period
+    from payroll_engine.compliance import get_company_deadlines, get_deadline_for_type
     from payroll_engine.models import Company, PayrollRun, User
     from payroll_engine.push import send_push_notification
 
@@ -85,9 +85,17 @@ def generate_monthly_erca_reminder():
     if today.day != 20:
         return  # Only run on 20th
 
+    from payroll_engine.compliance import get_company_deadlines, get_deadline_for_type
+
     companies = Company.query.all()
 
     for company in companies:
+        company_deadlines = get_company_deadlines(company)
+        erca_cfg = company_deadlines.get('erca', {})
+        # Statutory defaults are informational only — no binding reminder for them.
+        if not erca_cfg.get('override'):
+            continue
+
         # Check if current month payroll is completed
         current_month_run = PayrollRun.query.filter(
             PayrollRun.company_id == company.id,
@@ -96,23 +104,25 @@ def generate_monthly_erca_reminder():
             db.extract('month', PayrollRun.run_date) == today.month,
         ).first()
 
-        if not current_month_run:
-            # No payroll run this month — remind owner
-            owners = (
-                db.session.query(User)
-                .join(User.companies)
-                .filter(User.companies.any(company_id=company.id), User.role == 'owner')
-                .all()
-            )
+        payroll_date = current_month_run.run_date if current_month_run else today
+        erca_deadline = get_deadline_for_type(company, 'erca', payroll_date, payroll_date)
 
-            for owner in owners:
-                send_push_notification(
-                    user_id=owner.id,
-                    title='ERCA Filing Due',
-                    body=f'Run payroll for {format_ethiopian_period(today)} — ERCA filing due 30 days after the Ethiopian salary month end. Confirm with your tax centre.',
-                    url='/payroll/spreadsheet',
-                    notif_type='deadline',
-                )
+        owners = (
+            db.session.query(User)
+            .join(User.companies)
+            .filter(User.companies.any(company_id=company.id), User.role == 'owner')
+            .all()
+        )
+
+        for owner in owners:
+            body = f'ERCA filing due {erca_deadline.isoformat() if erca_deadline else "soon"}. Confirm with your tax centre.'
+            send_push_notification(
+                user_id=owner.id,
+                title='ERCA Filing Due',
+                body=body,
+                url='/payroll/spreadsheet',
+                notif_type='deadline',
+            )
 
 
 def generate_payroll_summary_email(company_id, run_id):

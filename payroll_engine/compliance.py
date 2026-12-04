@@ -96,13 +96,25 @@ def get_company_deadlines(company) -> dict:
     return result
 
 
-def get_deadline_for_type(company, filing_type: str, payroll_date: date) -> date | None:
+def get_deadline_for_type(company, filing_type: str, period_start: date, period_end: date | None = None) -> date | None:
     """Get the deadline date for a specific filing type.
+
+    Interim rule (UNCONFIRMED): the salary month is the Ethiopian month
+    containing the LAST day of the payroll period (``period_end``). The
+    statutory deadline is the last day of that Ethiopian salary month plus
+    ``FILING_DEADLINE_DAYS`` (30) days, shown as a Gregorian date
+    (Income Tax Proclamation No. 979/2016, as amended by Proclamation
+    No. 1395/2025; Art. 97, renumbered Art. 102; Proclamation No. 1268/2022,
+    Art. 12(2)).
+
+    A company override (fixed day of the next Gregorian month after
+    ``period_end``) wins over the statutory date.
 
     Args:
         company: Company model instance
         filing_type: 'erca', 'pension', 'pssa', or custom type
-        payroll_date: The payroll period date
+        period_start: First day of the payroll period
+        period_end: Last day of the payroll period (defaults to period_start)
 
     Returns:
         Deadline date, or None if filing type not found/disabled.
@@ -110,7 +122,9 @@ def get_deadline_for_type(company, filing_type: str, payroll_date: date) -> date
         otherwise the statutory date is the last day of the Ethiopian
         salary month plus 30 days, shown as a Gregorian date.
     """
-    if payroll_date is None:
+    if period_end is None:
+        period_end = period_start
+    if period_end is None:
         return None
 
     deadlines = get_company_deadlines(company) if company else {}
@@ -122,12 +136,12 @@ def get_deadline_for_type(company, filing_type: str, payroll_date: date) -> date
     # Company override wins: fixed day of the next Gregorian month.
     if cfg and cfg.get('override') and cfg.get('day'):
         day = cfg['day']
-        if payroll_date.month == 12:
+        if period_end.month == 12:
             target_month = 1
-            target_year = payroll_date.year + 1
+            target_year = period_end.year + 1
         else:
-            target_month = payroll_date.month + 1
-            target_year = payroll_date.year
+            target_month = period_end.month + 1
+            target_year = period_end.year
 
         max_day = calendar.monthrange(target_year, target_month)[1]
         actual_day = min(day, max_day)
@@ -136,7 +150,7 @@ def get_deadline_for_type(company, filing_type: str, payroll_date: date) -> date
 
     # Statutory default: last day of the Ethiopian salary month plus 30 days,
     # shown as a Gregorian date. Applies to ERCA/PAYE and pension alike.
-    return ethiopian_month_end_plus_days(payroll_date, FILING_DEADLINE_DAYS)
+    return ethiopian_month_end_plus_days(period_end, FILING_DEADLINE_DAYS)
 
 
 def _days_late(deadline: date, actual: date) -> int:
@@ -148,6 +162,8 @@ def _days_late(deadline: date, actual: date) -> int:
 def compute_compliance_score(
     company=None,
     payroll_date: str | None = None,
+    period_start: date | None = None,
+    period_end: date | None = None,
     pension_deadline: str | None = None,
     tax_deadline: str | None = None,
     disbursement_date: str | None = None,
@@ -155,9 +171,14 @@ def compute_compliance_score(
     """
     Compute a compliance score based on deadline adherence.
 
+    Company override dates keep current behaviour. Statutory defaults are
+    informational only and are NOT fed into the compliance score.
+
     Args:
         company: Company instance (reads deadlines from company config)
         payroll_date: Date payroll was processed (YYYY-MM-DD), defaults to today
+        period_start: First day of the payroll period
+        period_end: Last day of the payroll period (basis for the salary-month rule)
         pension_deadline: Override pension deadline (YYYY-MM-DD)
         tax_deadline: Override tax deadline (YYYY-MM-DD)
         disbursement_date: Date disbursement was made (YYYY-MM-DD), defaults to today
@@ -167,32 +188,36 @@ def compute_compliance_score(
     """
     today = date.today()
 
-    try:
-        payroll_dt = datetime.strptime(payroll_date, '%Y-%m-%d').date() if payroll_date else today
-    except (ValueError, TypeError):
-        payroll_dt = today
+    # Period end is the basis for the salary-month deadline rule.
+    if period_end is not None:
+        payroll_dt = period_end
+    else:
+        try:
+            payroll_dt = datetime.strptime(payroll_date, '%Y-%m-%d').date() if payroll_date else today
+        except (ValueError, TypeError):
+            payroll_dt = today
 
     deadlines = get_company_deadlines(company) if company else {}
 
-    # Pension deadline
+    # Pension deadline — binding only when the company set an override.
     if pension_deadline:
         try:
             pension_dl = datetime.strptime(pension_deadline, '%Y-%m-%d').date()
         except (ValueError, TypeError):
-            pension_dl = _resolve_deadline(company, 'pension', payroll_dt)
+            pension_dl = _resolve_deadline(company, 'pension', payroll_dt, payroll_dt)
     else:
-        pension_dl = _resolve_deadline(company, 'pension', payroll_dt)
+        pension_dl = _resolve_deadline(company, 'pension', payroll_dt, payroll_dt)
 
-    # ERCA tax filing deadline
+    # ERCA tax filing deadline — binding only when the company set an override.
     if tax_deadline:
         try:
             tax_dl = datetime.strptime(tax_deadline, '%Y-%m-%d').date()
         except (ValueError, TypeError):
-            tax_dl = _resolve_deadline(company, 'erca', payroll_dt)
+            tax_dl = _resolve_deadline(company, 'erca', payroll_dt, payroll_dt)
     else:
-        tax_dl = _resolve_deadline(company, 'erca', payroll_dt)
+        tax_dl = _resolve_deadline(company, 'erca', payroll_dt, payroll_dt)
 
-    # Disbursement date
+    # Disbursement date (fixed rule: N days after Gregorian month end).
     if disbursement_date:
         try:
             disb_dt = datetime.strptime(disbursement_date, '%Y-%m-%d').date()
@@ -201,28 +226,45 @@ def compute_compliance_score(
     else:
         disb_dt = today
 
-    # Score each category
-    pension_score = _deadline_score(pension_dl, today)
-    tax_score = _deadline_score(tax_dl, today)
-    disbursement_score = _disbursement_score(
-        payroll_dt, disb_dt, deadlines.get('_disbursement_days', DEFAULT_DISBURSEMENT_DAYS)
+    # Score only binding deadlines; statutory defaults are excluded.
+    scores: list[float] = []
+    weights: list[float] = []
+    if pension_dl is not None:
+        scores.append(_deadline_score(pension_dl, today))
+        weights.append(0.4)
+    if tax_dl is not None:
+        scores.append(_deadline_score(tax_dl, today))
+        weights.append(0.4)
+    scores.append(
+        _disbursement_score(
+            payroll_dt, disb_dt, deadlines.get('_disbursement_days', DEFAULT_DISBURSEMENT_DAYS)
+        )
     )
+    weights.append(0.2)
 
-    # Weighted average: pension 40%, tax 40%, disbursement 20%
-    total_score = pension_score * 0.4 + tax_score * 0.4 + disbursement_score * 0.2
+    total_weight = sum(weights)
+    total_score = sum(s * w for s, w in zip(scores, weights)) / total_weight if total_weight else 100.0
     total_score = round(min(100.0, max(0.0, total_score)), 1)
 
     status = _status_from_score(total_score)
     return total_score, status
 
 
-def _resolve_deadline(company, filing_type: str, payroll_date: date) -> date:
-    """Resolve the effective deadline, falling back to the statutory date."""
-    dl = get_deadline_for_type(company, filing_type, payroll_date)
-    if dl is None:
-        # Disabled filing type: still score against the statutory date.
-        dl = ethiopian_month_end_plus_days(payroll_date, FILING_DEADLINE_DAYS)
-    return dl
+def _resolve_deadline(company, filing_type: str, period_start: date, period_end: date | None = None) -> date | None:
+    """Resolve the binding deadline for scoring/reminders/overdue.
+
+    Company override dates keep current behaviour. Statutory defaults are
+    informational only (shown with "Confirm with your tax centre") and are
+    NOT fed into the compliance score, overdue status, push notifications or
+    scheduled reminders.
+
+    Returns None when the company has not set an override for the filing type.
+    """
+    deadlines = get_company_deadlines(company) if company else {}
+    cfg = deadlines.get(filing_type)
+    if cfg is None or not cfg.get('override'):
+        return None
+    return get_deadline_for_type(company, filing_type, period_start, period_end)
 
 
 def _deadline_score(deadline: date, actual: date) -> float:
@@ -260,17 +302,29 @@ def get_status_message(status: str) -> str:
     return messages.get(status, 'Unknown / ያልታወቀ')
 
 
-def get_upcoming_deadlines(company=None, payroll_date: str | None = None) -> dict:
+def get_upcoming_deadlines(company=None, payroll_date: str | None = None, period_start: date | None = None, period_end: date | None = None) -> dict:
     """Get upcoming compliance deadlines for display on dashboard.
 
-    Returns dict with deadline dates, days remaining, and status color
-    for each enabled filing type.
+    Returns dict with deadline dates, days remaining, status color and an
+    ``override`` flag for each enabled filing type. Company override dates
+    keep current behaviour (binding: scored, overdue, reminders). Statutory
+    defaults are returned for display only (shown with "Confirm with your tax
+    centre") and are NOT binding.
+
+    Args:
+        company: Company instance
+        payroll_date: Date payroll was processed (YYYY-MM-DD), defaults to today
+        period_start: First day of the payroll period
+        period_end: Last day of the payroll period (basis for the salary-month rule)
     """
     today = date.today()
-    try:
-        payroll_dt = datetime.strptime(payroll_date, '%Y-%m-%d').date() if payroll_date else today
-    except (ValueError, TypeError):
-        payroll_dt = today
+    if period_end is not None:
+        payroll_dt = period_end
+    else:
+        try:
+            payroll_dt = datetime.strptime(payroll_date, '%Y-%m-%d').date() if payroll_date else today
+        except (ValueError, TypeError):
+            payroll_dt = today
 
     deadlines = get_company_deadlines(company) if company else {}
 
@@ -289,7 +343,7 @@ def get_upcoming_deadlines(company=None, payroll_date: str | None = None) -> dic
         if not cfg.get('enabled', True):
             continue
 
-        dl = get_deadline_for_type(company, ftype, payroll_dt)
+        dl = get_deadline_for_type(company, ftype, payroll_dt, payroll_dt)
         if dl is None:
             continue
         days_left = (dl - today).days
@@ -297,8 +351,10 @@ def get_upcoming_deadlines(company=None, payroll_date: str | None = None) -> dic
         result[f'{ftype}_deadline'] = dl.isoformat()
         result[f'{ftype}_days_left'] = days_left
         result[f'{ftype}_status'] = _status(days_left)
+        result[f'{ftype}_override'] = bool(cfg.get('override'))
+        result[f'{ftype}_label'] = cfg.get('label', ftype.upper())
 
-    # Disbursement
+    # Disbursement (fixed rule: N days after Gregorian month end)
     disb_days = deadlines.get('_disbursement_days', DEFAULT_DISBURSEMENT_DAYS)
     if payroll_dt.month == 12:
         month_end = date(payroll_dt.year + 1, 1, 1)
@@ -309,6 +365,8 @@ def get_upcoming_deadlines(company=None, payroll_date: str | None = None) -> dic
     result['disbursement_deadline'] = disb_dl.isoformat()
     result['disbursement_days_left'] = disb_days_left
     result['disbursement_status'] = _status(disb_days_left)
+    result['disbursement_override'] = False
+    result['disbursement_label'] = 'Disbursement'
 
     # Custom filing types
     for ftype, cfg in deadlines.items():
@@ -316,12 +374,14 @@ def get_upcoming_deadlines(company=None, payroll_date: str | None = None) -> dic
             continue
         if not cfg.get('enabled', True):
             continue
-        dl = get_deadline_for_type(company, ftype, payroll_dt)
+        dl = get_deadline_for_type(company, ftype, payroll_dt, payroll_dt)
         if dl:
             days_left = (dl - today).days
             result[f'{ftype}_deadline'] = dl.isoformat()
             result[f'{ftype}_days_left'] = days_left
             result[f'{ftype}_status'] = _status(days_left)
+            result[f'{ftype}_override'] = bool(cfg.get('override'))
+            result[f'{ftype}_label'] = cfg.get('label', ftype.upper())
 
     return result
 
@@ -346,6 +406,10 @@ def get_reminder_candidates(company=None, days_before: int | None = None) -> lis
             continue
         ftype = key.replace('_days_left', '')
         days_left = value
+
+        # Statutory defaults are informational only — no reminders for them.
+        if not upcoming.get(f'{ftype}_override'):
+            continue
 
         if 0 < days_left <= days_before:
             cfg = deadlines_cfg.get(ftype, FILING_TYPE_DEFAULTS.get(ftype, {}))

@@ -163,16 +163,16 @@
     <!-- Action Needed -->
     {% set has_actions = false %}
     {% if deadlines %}
-        {% if deadlines.erca_days_left is defined and deadlines.erca_days_left <= 3 %}{% set has_actions = true %}{% endif %}
-        {% if deadlines.pension_days_left is defined and deadlines.pension_days_left <= 3 %}{% set has_actions = true %}{% endif %}
-        {% if deadlines.pssa_days_left is defined and deadlines.pssa_days_left <= 3 %}{% set has_actions = true %}{% endif %}
+        {% if deadlines.erca_override and deadlines.erca_days_left is defined and deadlines.erca_days_left <= 3 %}{% set has_actions = true %}{% endif %}
+        {% if deadlines.pension_override and deadlines.pension_days_left is defined and deadlines.pension_days_left <= 3 %}{% set has_actions = true %}{% endif %}
+        {% if deadlines.pssa_override and deadlines.pssa_days_left is defined and deadlines.pssa_days_left <= 3 %}{% set has_actions = true %}{% endif %}
     {% endif %}
     {% if has_actions or ot_over_limit %}
     <div class="row g-3 mb-4">
         <div class="col-12">
             <h5 class="fw-bold mb-3"><i class="bi bi-exclamation-circle me-2 text-warning"></i>Action Needed</h5>
         </div>
-        {% if deadlines.erca_days_left is defined and deadlines.erca_days_left <= 3 %}
+        {% if deadlines.erca_override and deadlines.erca_days_left is defined and deadlines.erca_days_left <= 3 %}
         <div class="col-md-4">
             <div class="card action-card {{ 'danger' if deadlines.erca_days_left < 0 else '' }}">
                 <div class="card-body">
@@ -191,7 +191,7 @@
             </div>
         </div>
         {% endif %}
-        {% if deadlines.pension_days_left is defined and deadlines.pension_days_left <= 3 %}
+        {% if deadlines.pension_override and deadlines.pension_days_left is defined and deadlines.pension_days_left <= 3 %}
         <div class="col-md-4">
             <div class="card action-card {{ 'danger' if deadlines.pension_days_left < 0 else '' }}">
                 <div class="card-body">

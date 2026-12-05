@@ -54,6 +54,11 @@ def _setup(app):
     """Create company, owner, employees."""
     with app.app_context():
         company = Company(name='ProactiveTestCo')
+        # Company override dates (binding) so the old nudge behaviour is tested.
+        company.compliance_deadlines = {
+            'erca': {'day': 25, 'enabled': True},
+            'pension': {'day': 25, 'enabled': True},
+        }
         db.session.add(company)
         db.session.flush()
 
@@ -304,3 +309,26 @@ class TestSendComplianceNudges:
             # Pass invalid company_id — should not crash
             alerts = send_compliance_nudges(99999)
             assert isinstance(alerts, list)
+
+    def test_no_nudge_without_override(self, app):
+        """Issue #133: a statutory default (no override) must not nudge, even when overdue."""
+        cid, uid = _setup(app)
+        with app.app_context():
+            company = Company.query.get(cid)
+            company.compliance_deadlines = {}
+            db.session.commit()
+
+            old_date = date.today() - timedelta(days=60)
+            run = PayrollRun(
+                company_id=cid,
+                run_date=old_date,
+                status='completed',
+            )
+            run.generate_period()
+            db.session.add(run)
+            db.session.commit()
+
+            alerts = send_compliance_nudges(cid)
+            assert len(alerts) == 0
+            notifs = Notification.query.filter_by(user_id=uid, company_id=cid).all()
+            assert len(notifs) == 0

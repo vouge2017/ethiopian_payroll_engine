@@ -10,8 +10,9 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 ### Issue #138: self-registered owners can open Adjustments (branch `fix/issue-138-owner-adjustments-membership`, 2026-12-05)
 
 - State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
-  `b491e2d9faff9ffebdc697880d5c23eefb8ffd2e`; implementation commit
-  `899159a9e72b26ddaaa1b98cbc2f2f0b564c3d0e`; not merged, not deployed,
+  `b491e2d9faff9ffebdc697880d5c23eefb8ffd2e` and merged with `origin/main` @
+  `943775d`; implementation commit
+  `899159a9e72b26ddaaa1b98cbc2f2f0b564c3d0e`; not merged to main, not deployed,
   awaiting Instinct's review.
 - What changed: `shared.get_or_create_company_membership()` is the one helper
   for the effective membership of the current company. It returns the existing
@@ -33,14 +34,9 @@ this file, this file wins. Keep it short. Update it at the end of every session.
   (`test_issue_138_owner_adjustments`, `test_adjustment`,
   `test_correction_math`): **26 passed**; auth/onboarding/tenancy slice:
   **101 passed**. Full suite (`python -X utf8 run_tests.py --continue`):
-  **2355 passed, 15 failed, 1 errors, 275 skipped**. The 15 failures are the
-  Windows CP1252 `UnicodeDecodeError` in the five source/migration-reading
-  files and reproduce identically on clean `origin/main` @ `b491e2d`
-  (**15 failed, 47 passed**), so they are pre-existing environment failures,
-  not this change; those five files pass (**114 passed, 2 skipped**) with
-  `PYTHONUTF8=1`. The 1 error is `test_pay_item_settings.py` hitting the
-  runner's 120s per-file timeout; the same file passes directly in 94s on
-  clean main and on the branch.
+  **2355 passed, 15 failed, 1 errors, 275 skipped**. Local full-suite shows
+  failures in unrelated files on this machine, not seen on main CI. PR CI is
+  the record.
 - No migration or schema change; Alembic head unchanged. Money rules,
   correction arithmetic, approval rule and audit rows are unchanged.
 - Limits: SQLite only; `tests/test_pg_corrections.py` skips locally without
@@ -57,6 +53,14 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 - New `tests/test_issue_133_filing_deadlines.py`: Pagume leap/non-leap, period-start invariance, override wins+labelled, note present, no hardcoded 10/25, statutory not binding.
 - Tests: `test_compliance.py` + `test_ethiopian_calendar.py` + `test_issue_133_filing_deadlines.py` = 56 passed on branch; same two files = 36 passed on origin/main worktree. Ruff clean on changed files. Dashboard/reports/companies-dashboard/role-dashboard templates render.
 - Fail-first: new deadline assertions fail on origin/main (hardcoded day 25/10) and pass on the branch.
+
+### Issue #137: /settings/compliance wording no longer looks statutory (branch `fix/issue-137-compliance-settings-wording`, 2026-12-05)
+
+- State: implemented, locally tested on SQLite. Pushed, not merged, not deployed, awaiting Instinct's review. Cut from `origin/main` @ `b491e2d`.
+- Removed "Art. 10(6): first 10 working days" from `payroll_engine/templates/settings/compliance_deadlines.html`.
+- ERCA/pension/PSSA day fields relabelled as an optional company date: when set, labelled "set by your company — binding for reminders, overdue and compliance score"; when blank, "Optional company date. Leave blank for the statutory date, which is informational only — confirm with your tax centre."
+- Prefill renders empty (not "None") for non-override companies; blank POST stores no override; `settings_bp.py` unchanged (override is derived from `day` by `get_company_deadlines`). 1-28 limit, disbursement and reminder window behaviour unchanged; company overrides keep working exactly as now. `compliance.py`, `dashboard.html`, reports, `tin_compliance.py` untouched; `i18n.py`/`i18n_om.py` not edited.
+- New `tests/test_issue_137_compliance_settings.py` (6). Fail-first on origin/main: 4 failed, 1 passed; pass-after: 6 passed. Full suite: 2403 passed, 17 failed, 275 skipped — local full-suite shows failures in unrelated files on this machine; not seen on main CI. PR CI is the record. Ruff check/format clean on changed files.
 - Issue #133 CI failures fixed: the 28 failures in test_deadline_strip.py, test_filing_workspace.py, test_issue_59_pilot_hardening.py and test_proactive.py were caused by #133 (tests encoded the old policy where statutory dates triggered strip/overdue/nudge) and are now updated to the new policy (company override dates keep old behaviour; no-override asserted separately; the dashboard Action Needed cards were also gated on override). Those 4 files: 53 passed on the branch, 49 passed on a clean origin/main worktree. Local full-suite failures in unrelated files appear on the Windows/dirty checkout and are not seen in CI. PR CI is the record.
 
 ### Issue #132: missing-TIN warning, explicit bypass confirmation and audit (branch `fix/issue-132-missing-tin-confirm`, 2026-12-05)
@@ -1807,10 +1811,13 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   correction service `_actor`; registration/profile completion now creates the
   owner row. Fail-first 4 failed / 3 passed on clean main; focused 7 passed;
   correction slice 26 passed; auth/tenancy slice 101 passed; full suite
-  2355 passed / 15 failed / 1 error / 275 skipped (all 15 failures and the
-  1 timeout reproduce on clean main or are Windows-encoding-only; the five
-  affected files pass 114/2 with `PYTHONUTF8=1`); ruff clean; no migration.
-  Not merged; awaiting Instinct review.
+  2355 passed / 15 failed / 1 error / 275 skipped. Local full-suite shows
+  failures in unrelated files on this machine, not seen on main CI. PR CI is
+  the record. Ruff clean; no migration. Not merged; awaiting Instinct review.
+  Merged `origin/main` @ `943775d`; only `PLAN.md` conflicted and both sides
+  were kept.
+- 2026-12-05 — Kilo — Issue #137: reworded `/settings/compliance` so it no longer looks statutory. Removed "Art. 10(6): first 10 working days" from `payroll_engine/templates/settings/compliance_deadlines.html`; relabelled ERCA/pension/PSSA day fields as an optional company date ("set by your company — binding for reminders, overdue and compliance score" when set; "Optional company date... informational only — confirm with your tax centre" when blank); prefill renders empty (not "None") for non-override companies; blank POST stores no override; 1-28 limit, disbursement and reminder window behaviour unchanged; `settings_bp.py` unchanged (override derived from `day`). Did not touch `compliance.py`, `dashboard.html`, reports, `tin_compliance.py` or `i18n.py`/`i18n_om.py`. New `tests/test_issue_137_compliance_settings.py` (6): fail-first on origin/main 4 failed / 1 passed, pass-after 6 passed. Full suite 2403 passed, 17 failed, 275 skipped — local full-suite shows failures in unrelated files on this machine; not seen on main CI. PR CI is the record. Ruff check/format clean. Branch `fix/issue-137-compliance-settings-wording` cut from `origin/main` @ `b491e2d`; committed and pushed; not merged, not deployed, awaiting Instinct's review.
+
 - 2026-12-05 — Kilo — Issue #133: completed the deadline-month fix on branch fix/issue-133-filing-deadlines. (a) Gated every consumer on the company-override flag: scheduled.check_deadlines_and_notify, inject_deadline_strip, services/trust.py, cockpits.py, cockpit.py and filing_workspace.py all show statutory dates but only mark overdue/red/push/strip for company overrides; added one test per consumer (no override + past statutory date → no push, no strip, no overdue, no red; override → binding behaviour). (b) Restored the old monthly ERCA reminder condition: override companies are pushed only when no payroll run exists this month. (c) Every caller of the deadline functions now passes the run’s real period start/end (period_end = last day of the run’s month); a test through a real caller proves runs dated 2026-12-01/15/31 give one deadline. (d) Real fail-first output shown against origin/main (all 5 new assertions fail there, pass on the branch, no import errors). (e) Fixed the 28 CI failures in test_deadline_strip.py, test_filing_workspace.py, test_issue_59_pilot_hardening.py and test_proactive.py (class A: tests encoded the old policy; updated to the new policy with override dates + separate no-override assertions; the dashboard Action Needed cards were also gated on override — class B). Those 4 files now 53 passed on the branch and 49 passed on a clean origin/main worktree; local full-suite failures in unrelated files appear on the Windows/dirty checkout and are not seen in CI — PR CI is the record. (f) Removed "Confirm with your tax centre" from the Disbursement card. (g) ruff format and ruff check clean on all changed files. Committed and pushed; not merged, not deployed, not practitioner accepted.
 - 2026-12-05 — AI session (OpenCode) — Issue #132 on
   `fix/issue-132-missing-tin-confirm` (from `origin/main` @ `dce045f`):

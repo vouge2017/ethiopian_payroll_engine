@@ -4,7 +4,7 @@ import io
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from flask import Blueprint, flash, redirect, render_template, request, send_file, session, url_for
+from flask import Blueprint, flash, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
 
 from payroll_engine import db
@@ -30,11 +30,8 @@ def impact_calculator():
     return render_template('impact_calculator.html', year=date.today().year)
 
 
-@reports_bp.route('/reports')
-@role_required('owner', 'accountant')
-def reports():
-    """Compliance and summary reports."""
-    company = current_user.company
+def _reports_context(company, selected_run_id=None, *, erca_download_warning=None):
+    """Shared context for the Reports page and the ERCA download warning page."""
     total_employees = Employee.query.filter_by(company_id=company.id, is_deleted=False).count()
 
     # All completed runs for period selector
@@ -46,7 +43,7 @@ def reports():
     )
 
     # Period selection
-    selected_run_id = request.args.get('run_id', type=int)
+    selected_run = None
     if selected_run_id:
         selected_run = (
             PayrollRun.query.filter_by(id=selected_run_id, company_id=company.id)
@@ -55,8 +52,7 @@ def reports():
         )
         if not selected_run:
             flash('Payroll run not found.', 'warning')
-            selected_run = all_completed_runs[0] if all_completed_runs else None
-    else:
+    if selected_run is None:
         selected_run = all_completed_runs[0] if all_completed_runs else None
 
     payroll_date_str = selected_run.run_date.isoformat() if selected_run else date.today().isoformat()
@@ -73,17 +69,11 @@ def reports():
     )
     status_msg = get_status_message(status)
 
-    from payroll_engine.services.tin_compliance import missing_tin_export_message, missing_tin_payslips
+    from payroll_engine.services.tin_compliance import missing_tin_payslips
 
+    # The approved payslip's frozen TIN decides the warning (#56 rule); a later
+    # edit to the employee profile must not add or remove it.
     erca_missing_tin = missing_tin_payslips(selected_run.payslips) if selected_run else []
-    # The report page is the export screen. Warn here, but do not duplicate a
-    # missing-TIN warning the download action already queued for the next page.
-    pending = session.get('_flashes') or []
-    if erca_missing_tin and not any('no TIN' in message for _category, message in pending):
-        flash(
-            missing_tin_export_message(erca_missing_tin, session.get('language', 'en')),
-            'warning',
-        )
 
     from payroll_engine.compliance import get_upcoming_deadlines
 
@@ -96,21 +86,30 @@ def reports():
 
     filing_progress = get_filing_progress(company.id)
 
-    return render_template(
-        'reports.html',
-        company=company,
-        compliance_score=score,
-        compliance_status=status,
-        status_message=status_msg,
-        total_employees=total_employees,
-        last_run=selected_run,
-        all_completed_runs=all_completed_runs,
-        selected_run=selected_run,
-        selected_run_id=selected_run_id,
-        deadlines=deadlines,
-        year=date.today().year,
-        filing_progress=filing_progress,
-    )
+    return {
+        'company': company,
+        'compliance_score': score,
+        'compliance_status': status,
+        'status_message': status_msg,
+        'total_employees': total_employees,
+        'last_run': selected_run,
+        'all_completed_runs': all_completed_runs,
+        'selected_run': selected_run,
+        'selected_run_id': selected_run_id,
+        'deadlines': deadlines,
+        'year': date.today().year,
+        'filing_progress': filing_progress,
+        'erca_missing_tin': erca_missing_tin,
+        'erca_download_warning': erca_download_warning,
+    }
+
+
+@reports_bp.route('/reports')
+@role_required('owner', 'accountant')
+def reports():
+    """Compliance and summary reports."""
+    context = _reports_context(current_user.company, request.args.get('run_id', type=int))
+    return render_template('reports.html', **context)
 
 
 @reports_bp.route('/audit-log')
@@ -137,16 +136,18 @@ def download_erca_report(run_id):
         flash('Can only generate reports for completed or locked payroll runs.', 'warning')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
 
-    from payroll_engine.services.tin_compliance import missing_tin_export_message, missing_tin_payslips
-
-    missing_tin = missing_tin_payslips(run.payslips)
-    if missing_tin:
-        flash(
-            missing_tin_export_message(missing_tin, session.get('language', 'en')),
-            'warning',
-        )
+    from payroll_engine.services.tin_compliance import missing_tin_payslips
 
     company = current_user.company
+    missing_tin = missing_tin_payslips(run.payslips)
+    # The download response is a file, so a flash would only surface on a later
+    # page (if at all). A warning page names the frozen-TIN gaps at download
+    # time; the Reports-page link carries confirmed=1 because the same notice is
+    # already rendered next to that link. The export is never blocked.
+    if missing_tin and request.args.get('confirmed') != '1':
+        context = _reports_context(company, run.id, erca_download_warning=run)
+        return render_template('reports.html', **context)
+
     period = run.run_date.strftime('%B %Y')
     report_bytes = generate_erca_report(run.payslips, company.name, period, company=company)
 

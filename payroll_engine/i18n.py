@@ -224,6 +224,7 @@ STRINGS = {
     'missing_tin_approve_anyway': 'ያለ TIN ቀጥል',
     'missing_tin_export_warning_title': 'በዚህ የታክስ ሪፖርት ውስጥ TIN ይጎድላል',
     'missing_tin_export_warning_body': 'eTax እና የገቢዎች ሚኒስቴር ለእያንዳንዱ ሠራተኛ ረድፍ TIN ይፈልጋሉ። TIN የሌላቸው ረድፎች በeTax አይሳኩም። ሆኖም ማውጣቱ አሁንም ይቻላል።',
+    'missing_tin_export_continue': 'ወደ ማውረድ ይቀጥሉ',
 }
 
 # English copy for keys that are not simple title-case words. Kept separate so
@@ -244,6 +245,7 @@ STRINGS_EN = {
         'eTax and the Ministry of Revenues require a TIN for every employee row. Rows without a TIN '
         'will not pass eTax. The export is still available.'
     ),
+    'missing_tin_export_continue': 'Continue to download',
 }
 
 

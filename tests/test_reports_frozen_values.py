@@ -232,10 +232,11 @@ def _generate_everything(client, ctx):
         'yearly': _xlsx_rows(generate_yearly_summary(payslips, company.name, PERIOD_YEAR)),
     }
 
-    # HTTP routes, as the accountant downloads them (locked run).
+    # HTTP routes, as the accountant downloads them (locked run). This fixture
+    # has no TINs, so confirm the missing-TIN warning to reach the workbook.
     _login(client, ctx['owner_id'])
     for key, url in (
-        ('route_erca', f'/reports/erca/{ctx["run_id"]}'),
+        ('route_erca', f'/reports/erca/{ctx["run_id"]}?confirmed=1'),
         ('route_pension', f'/reports/pension/{ctx["run_id"]}'),
         ('route_bank', f'/reports/bank/{ctx["run_id"]}?format=xlsx'),
         ('route_yearly', f'/reports/yearly/{PERIOD_YEAR}'),

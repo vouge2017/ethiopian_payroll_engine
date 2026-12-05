@@ -9,14 +9,16 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ### Issue #133: PAYE and pension filing deadlines = Ethiopian salary month end + 30 days (branch `fix/issue-133-filing-deadlines`, 2026-12-04)
 
-- State: implemented, locally tested on SQLite. Pushed, not merged, not deployed, awaiting Instinct's review. Cut from `origin/main` @ `dce045f`; HEAD `10b9aeb`.
+- State: implemented, locally tested on SQLite. Pushed, not merged, not deployed, awaiting Instinct's review. Cut from `origin/main` @ `dce045f`; HEAD `5d25976`.
 - Deadline month rule (UNCONFIRMED interim rule, documented in code): the salary month is the Ethiopian month containing the LAST day of the period (`period_end`); deadline = that month's end + 30 days (Gregorian). `get_deadline_for_type(company, filing_type, period_start, period_end=None)`. `2026-12-01/15/31` all give `2027-02-07`.
 - Statutory defaults are informational only ("Confirm with your tax centre"): NOT fed into compliance score, overdue status, push notifications, or scheduled reminders. Company overrides keep current behaviour and are labelled "set by your company".
 - `payroll_engine/compliance.py`: period-based deadlines; `_resolve_deadline` returns None for statutory (excluded from score/reminders); `get_upcoming_deadlines`/`get_reminder_candidates` carry an `override` flag. `payroll_engine/scheduled.py`: `generate_monthly_erca_reminder` sends only binding (override) reminders. `payroll_engine/templates/dashboard.html`: reverted layout churn and the duplicate Pension card; kept the note + override label; disbursement card uses its own deadline.
 - New `tests/test_issue_133_filing_deadlines.py`: Pagume leap/non-leap, period-start invariance, override wins+labelled, note present, no hardcoded 10/25, statutory not binding.
 - Tests: `test_compliance.py` + `test_ethiopian_calendar.py` + `test_issue_133_filing_deadlines.py` = 56 passed on branch; same two files = 36 passed on origin/main worktree. Ruff clean on changed files. Dashboard/reports/companies-dashboard/role-dashboard templates render.
 - Fail-first: new deadline assertions fail on origin/main (hardcoded day 25/10) and pass on the branch.
-- - Pre-existing failures (unrelated to deadlines/compliance): 5 files test_catalog_caps_golden.py, test_catalog_legal_attributes.py, test_item_versions.py, test_migration_chain.py, test_pay_item_settings.py. These fail identically on origin/main (15 failures) - they are NOT caused by Issue #133. The 16th failure seen only on this checkout (test_item_versions::test_migration_matches_app_and_single_head) is caused solely by the pre-existing untracked local migration migrations/versions/z7a8b9c0d1e0_add_webhook_tables.py, which creates a second alembic head and breaks the single-head assertion; it is not deleted, per "do not delete user work". Issue #133 introduces zero new test failures. No payroll math, rates, thresholds, routes, models, migrations, or the approve/calculate flow touched.
+- - Pre-existing failures (unrelated to deadlines/compliance): 5 test files fail only on the local checkout (dirty: untracked migration z7a8b9c0d1e0_add_webhook_tables.py creates a second alembic head). Main CI is green. See PR CI.
+### ERCA export review fixes (branch `fix/erca-export-gaps-cleanup`, 2026-12-02)
+
 - State: implemented, locally tested on SQLite. PR only — not merged, not
   deployed, awaiting Instinct's review. Cut from `origin/main` @ `4f56a7f`
   (PR #114, merged before these review fixes). Implementation commit
@@ -1706,7 +1708,8 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
-- 2026-12-05 — Kilo — Issue #133: completed the deadline-month fix on branch fix/issue-133-filing-deadlines. (a) Gated every consumer on the company-override flag: scheduled.check_deadlines_and_notify, inject_deadline_strip, services/trust.py, cockpits.py, cockpit.py and filing_workspace.py all show statutory dates but only mark overdue/red/push/strip for company overrides; added one test per consumer (no override + past statutory date → no push, no strip, no overdue, no red; override → binding behaviour). (b) Restored the old monthly ERCA reminder condition: override companies are pushed only when no payroll run exists this month. (c) Every caller of the deadline functions now passes the run’s real period start/end (period_end = last day of the run’s month); a test through a real caller proves runs dated 2026-12-01/15/31 give one deadline. (d) Real fail-first output shown against origin/main (all 5 new assertions fail there, pass on the branch, no import errors). (e) Removed the stale "16 failed pre-existing" PLAN.md claim; stated plainly that 15 failures are pre-existing on origin/main and the 16th is solely due to the untracked local migration z7a8b9c0d1e0_add_webhook_tables.py (second alembic head); Issue #133 introduces zero new failures. (f) Removed "Confirm with your tax centre" from the Disbursement card. (g) ruff format and ruff check clean on all changed files. Committed and pushed; not merged, not deployed, not practitioner accepted.- 2026-12-02 — AI session (OpenCode) — Applied the six ERCA export review
+- 2026-12-05 — Kilo — Issue #133: completed the deadline-month fix on branch fix/issue-133-filing-deadlines. (a) Gated every consumer on the company-override flag: scheduled.check_deadlines_and_notify, inject_deadline_strip, services/trust.py, cockpits.py, cockpit.py and filing_workspace.py all show statutory dates but only mark overdue/red/push/strip for company overrides; added one test per consumer (no override + past statutory date → no push, no strip, no overdue, no red; override → binding behaviour). (b) Restored the old monthly ERCA reminder condition: override companies are pushed only when no payroll run exists this month. (c) Every caller of the deadline functions now passes the run’s real period start/end (period_end = last day of the run’s month); a test through a real caller proves runs dated 2026-12-01/15/31 give one deadline. (d) Real fail-first output shown against origin/main (all 5 new assertions fail there, pass on the branch, no import errors). (e) Removed the stale "16 failed pre-existing" PLAN.md claim; stated plainly that 5 test files fail only on this dirty checkout (untracked migration z7a8b9c0d1e0_add_webhook_tables.py creates a second alembic head); Main CI is green. See PR CI. (f) Removed "Confirm with your tax centre" from the Disbursement card. (g) ruff format and ruff check clean on all changed files. Committed and pushed; not merged, not deployed, not practitioner accepted.
+- 2026-12-02 — AI session (OpenCode) — Applied the six ERCA export review
   fixes on `fix/erca-export-gaps-cleanup` (implementation `c02a9cf`, cut from
   `4f56a7f`): missing `InvalidOperation` import, ruff fixes/format, leading
   `row_number` default ERCA column, stronger bonus/rounding regression test,
@@ -2101,6 +2104,7 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   leap-year/Pagume coverage) pass; focused compliance/filing/cockpit/dashboard
   regressions pass; full SQLite suite 2315 passed, 16 failed, 1 error, 275
   skipped — the 5 failing files (catalog caps/legal attributes, item versions,
-  migration chain, pay item settings) are pre-existing and unrelated to
-  deadlines/compliance. ruff check/format clean. Locally tested only; not
-  merged, deployed, or practitioner accepted.
+  migration chain, pay item settings) fail only on this dirty checkout because
+  the untracked migration z7a8b9c0d1e0_add_webhook_tables.py creates a second
+  alembic head; Main CI is green. See PR CI. ruff check/format clean. Locally
+  tested only; not merged, deployed, or practitioner accepted.

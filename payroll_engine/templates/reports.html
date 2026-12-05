@@ -1,6 +1,28 @@
 {% extends "base.html" %}
 {% block title %}Reports — EthioPayroll{% endblock %}
 {% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/ui-review-actions.css') }}?v={{ static_version }}">{% endblock %}
+{% macro missing_tin_export_notice(employees, continue_run=None) %}
+<div class="mb-3" role="alert" data-testid="missing-tin-notice" style="background: var(--brand-primary-soft); border: 1px solid var(--brand-primary); border-radius: var(--radius-lg); padding: 1rem 1.25rem; color: var(--text-primary);">
+    <div class="d-flex align-items-start gap-3">
+        <i class="bi bi-exclamation-triangle-fill fs-5" style="color: var(--brand-primary);" aria-hidden="true"></i>
+        <div class="flex-grow-1">
+            <div class="fw-semibold mb-1" style="color: var(--brand-primary);">{{ _('missing_tin_export_warning_title') }}</div>
+            <p class="small mb-2">{{ _('missing_tin_export_warning_body') }}</p>
+            <ul class="small mb-2">
+                {% for employee in employees %}
+                <li>{{ employee.name }} <span style="color: var(--text-secondary);">({{ employee.employee_id }})</span></li>
+                {% endfor %}
+            </ul>
+            {% if continue_run %}
+            <a href="{{ url_for('reports.download_erca_report', run_id=continue_run.id, confirmed=1) }}" class="btn btn-primary btn-sm" data-testid="missing-tin-continue">
+                <i class="bi bi-download me-1" aria-hidden="true"></i>{{ _('missing_tin_export_continue') }}
+            </a>
+            <a href="{{ url_for('reports.reports', run_id=continue_run.id) }}" class="btn btn-outline-primary btn-sm ms-2">{{ _('cancel') }}</a>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endmacro %}
 {% block breadcrumb %}
 <nav aria-label="breadcrumb" class="mb-3">
     <ol class="breadcrumb breadcrumb-sm mb-0">
@@ -13,6 +35,10 @@
 {% endblock %}
 {% block content %}
 <div class="p-4 p-md-5">
+    {% if erca_download_warning and erca_missing_tin %}
+    {{ missing_tin_export_notice(erca_missing_tin, erca_download_warning) }}
+    {% endif %}
+
     <!-- Page Header -->
     <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
@@ -158,6 +184,9 @@
             <h5 class="mb-0">Download Reports — {{ selected_run.period or selected_run.run_date }}</h5>
         </div>
         <div class="card-body">
+            {% if erca_missing_tin and not erca_download_warning %}
+            {{ missing_tin_export_notice(erca_missing_tin) }}
+            {% endif %}
             <div class="row g-3">
                 <div class="col-md-4">
                     <div class="d-flex align-items-center p-3 rounded-3" style="background: var(--bg-tertiary);">
@@ -165,9 +194,15 @@
                             <div class="fw-semibold">ERCA Tax Report</div>
                             <small class="text-muted">Excel format for ERCA filing</small>
                         </div>
+                        {% if erca_missing_tin %}
+                        <a href="{{ url_for('reports.download_erca_report', run_id=selected_run.id, confirmed=1) }}" class="btn btn-primary btn-sm">
+                            <i class="bi bi-download me-1"></i>.xlsx
+                        </a>
+                        {% else %}
                         <a href="{{ url_for('reports.download_erca_report', run_id=selected_run.id) }}" class="btn btn-primary btn-sm">
                             <i class="bi bi-download me-1"></i>.xlsx
                         </a>
+                        {% endif %}
                     </div>
                 </div>
                 <div class="col-md-4">

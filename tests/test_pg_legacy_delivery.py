@@ -129,7 +129,7 @@ def test_legacy_failure_rolls_back_key_and_retry_notifies_only_after_commit(work
         db.session.add(run)
         db.session.flush()
         rid = run.id
-        row = {'id': 'SHEET1', 'name': 'Synthetic monthly', 'basic': '10000', 'allowances': '2000'}
+        row = {'id': 'SHEET1', 'name': 'Synthetic monthly', 'basic': '10000', 'allowances': '2000', 'tin': '1234567890'}
         row.update(
             {key: float(calculation[key]) for key in ('gross', 'tax', 'pension_employee', 'pension_employer', 'net')}
         )
@@ -182,7 +182,7 @@ def test_legacy_undo_preserves_approved_facts_and_consumed_balance(worksheet, mo
         db.session.add(run)
         db.session.flush()
         rid = run.id
-        row = {'id': 'SHEET1', 'name': 'Synthetic monthly', 'basic': '10000', 'allowances': '2000'}
+        row = {'id': 'SHEET1', 'name': 'Synthetic monthly', 'basic': '10000', 'allowances': '2000', 'tin': '1234567890'}
         row.update(
             {key: float(calculation[key]) for key in ('gross', 'tax', 'pension_employee', 'pension_employer', 'net')}
         )

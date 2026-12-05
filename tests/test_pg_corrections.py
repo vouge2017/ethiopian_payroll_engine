@@ -73,6 +73,7 @@ def payroll(database, monkeypatch, tmp_path):
             basic_salary=10000,
             allowances=0,
             bank_or_telebirr='cbe:1000123456789',
+            tin='1234567890',
         )
         db.session.add_all([owner, accountant, outsider, employee])
         db.session.flush()

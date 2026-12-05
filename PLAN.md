@@ -16,7 +16,48 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 - New `tests/test_issue_133_filing_deadlines.py`: Pagume leap/non-leap, period-start invariance, override wins+labelled, note present, no hardcoded 10/25, statutory not binding.
 - Tests: `test_compliance.py` + `test_ethiopian_calendar.py` + `test_issue_133_filing_deadlines.py` = 56 passed on branch; same two files = 36 passed on origin/main worktree. Ruff clean on changed files. Dashboard/reports/companies-dashboard/role-dashboard templates render.
 - Fail-first: new deadline assertions fail on origin/main (hardcoded day 25/10) and pass on the branch.
-- Issue #133 CI failures fixed: the 28 failures in test_deadline_strip.py, test_filing_workspace.py, test_issue_59_pilot_hardening.py and test_proactive.py were caused by #133 (tests encoded the old policy where statutory dates triggered strip/overdue/nudge) and are now updated to the new policy (company override dates keep old behaviour; no-override asserted separately; the dashboard Action Needed cards were also gated on override). Those 4 files: 53 passed on the branch, 49 passed on a clean origin/main worktree. Remaining local full-suite failures (catalog golden, migration chain, item versions, employee_assignments, salary_audit, roles) are pre-existing/environmental (Windows cp1252, DB key, dirty checkout) — reproduced on a clean origin/main worktree; #133 introduces zero new failures.
+- Issue #133 CI failures fixed: the 28 failures in test_deadline_strip.py, test_filing_workspace.py, test_issue_59_pilot_hardening.py and test_proactive.py were caused by #133 (tests encoded the old policy where statutory dates triggered strip/overdue/nudge) and are now updated to the new policy (company override dates keep old behaviour; no-override asserted separately; the dashboard Action Needed cards were also gated on override). Those 4 files: 53 passed on the branch, 49 passed on a clean origin/main worktree. Local full-suite failures in unrelated files appear on the Windows/dirty checkout and are not seen in CI. PR CI is the record.
+
+### Issue #132: missing-TIN warning, explicit bypass confirmation and audit (branch `fix/issue-132-missing-tin-confirm`, 2026-12-05)
+
+- State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
+  `dce045f46e28b7e4404e8e92d86779b99d0c474d`. PR only — not merged, not
+  deployed; awaiting Instinct review. Implementation commit:
+  `407bc94af2f54cb1e88af887a093003820c41564`.
+- What changed: `services/tin_compliance.py` owns one canonical MISSING_TIN
+  message, hint and audit action. `validation.py`, `excel_payroll.py`,
+  `exceptions.py`, `services/proactive.py` and the approval refusal all use
+  that wording, so the user never sees two explanations for the same fact. The
+  approval confirmation page lists every employee without a TIN, defaults to
+  "go back and add TINs", and requires an explicit checkbox plus a fingerprint
+  bound to the listed employee IDs. `approve_payroll` refuses an unconfirmed
+  bypass before claiming the approval. A confirmed bypass writes exactly one
+  `TIN_MISSING_CONFIRMED` AuditLog row in the same transaction as the payroll
+  effects, with company, run, reference, period (run date), employee IDs and
+  names, role, approver, IP and acceptance. ERCA export still works and shows
+  the same warning on the report page and download; approved reports resolve
+  the frozen TIN in `reports.py` (CSV approvals now store
+  `payment_snapshot.tin`; worksheet approvals already freeze it), so a later
+  employee TIN edit cannot change an approved run. en/am/om copy is present
+  for every new key. Blank father/grandfather names raise a non-blocking MEDIUM
+  review note; first name remains required. `tin_format_warning` is an explicit
+  no-op hook: the official TIN format is OPEN and no length/digit rule is
+  enforced.
+- Tests: new `tests/test_missing_tin_confirm.py` (12). Fail-first on clean
+  `origin/main` @ `dce045f`: **11 failed, 1 passed** (the pass is the all-TIN
+  regression guard). Focused after: **12 passed**. Affected slice
+  (`test_missing_tin_confirm`, `test_run_item_snapshot`,
+  `test_reports_frozen_values`, `test_erca_export_gaps`, `test_i18n`,
+  `test_amharic_labels`, `test_exceptions`, `test_proactive`,
+  `test_bank_file`, `test_disbursement`, `test_adjustment`): **179 passed**.
+  Full suite: **2385 passed, 0 failed, 0 errors, 275 skipped** in 1908.4s.
+  Ruff check/format and `git diff --check` clean. Alembic has one head
+  (`l20261119a02`); no migration was needed.
+- Limits: SQLite only; PostgreSQL files skip locally and no schema change was
+  made. TIN format remains a product/legal decision. Pages were checked through
+  the Flask test client, not a real browser. No merge or deploy.
+
+
 ### ERCA export review fixes (branch `fix/erca-export-gaps-cleanup`, 2026-12-02)
 
 - State: implemented, locally tested on SQLite. PR only — not merged, not
@@ -1453,6 +1494,11 @@ second review; Q1 is the PAYE-on-gross answer).
 
 ## 2. Now
 
+**Review queue (2026-12-05):** issue #132 (missing-TIN confirmation and audit)
+is implemented on `fix/issue-132-missing-tin-confirm` at `407bc94` and awaits
+Instinct review; see "1. Status". After that, the owner-directed design slice
+remains issue #93 step 2 below.
+
 **Current owner-directed slice (issue #93 step 2):** "The status chip
 component, and finished stages look finished" — looks only, the second of
 the 10 design steps, recorded as assigned, run pending, in "1. Status"
@@ -1708,7 +1754,20 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
-- 2026-12-05 — Kilo — Issue #133: completed the deadline-month fix on branch fix/issue-133-filing-deadlines. (a) Gated every consumer on the company-override flag: scheduled.check_deadlines_and_notify, inject_deadline_strip, services/trust.py, cockpits.py, cockpit.py and filing_workspace.py all show statutory dates but only mark overdue/red/push/strip for company overrides; added one test per consumer (no override + past statutory date → no push, no strip, no overdue, no red; override → binding behaviour). (b) Restored the old monthly ERCA reminder condition: override companies are pushed only when no payroll run exists this month. (c) Every caller of the deadline functions now passes the run’s real period start/end (period_end = last day of the run’s month); a test through a real caller proves runs dated 2026-12-01/15/31 give one deadline. (d) Real fail-first output shown against origin/main (all 5 new assertions fail there, pass on the branch, no import errors). (e) Fixed the 28 CI failures in test_deadline_strip.py, test_filing_workspace.py, test_issue_59_pilot_hardening.py and test_proactive.py (class A: tests encoded the old policy; updated to the new policy with override dates + separate no-override assertions; the dashboard Action Needed cards were also gated on override — class B). Those 4 files now 53 passed on the branch and 49 passed on a clean origin/main worktree; remaining local full-suite failures are pre-existing/environmental (reproduced on clean worktree); #133 introduces zero new failures. (f) Removed "Confirm with your tax centre" from the Disbursement card. (g) ruff format and ruff check clean on all changed files. Committed and pushed; not merged, not deployed, not practitioner accepted.
+- 2026-12-05 — Kilo — Issue #133: completed the deadline-month fix on branch fix/issue-133-filing-deadlines. (a) Gated every consumer on the company-override flag: scheduled.check_deadlines_and_notify, inject_deadline_strip, services/trust.py, cockpits.py, cockpit.py and filing_workspace.py all show statutory dates but only mark overdue/red/push/strip for company overrides; added one test per consumer (no override + past statutory date → no push, no strip, no overdue, no red; override → binding behaviour). (b) Restored the old monthly ERCA reminder condition: override companies are pushed only when no payroll run exists this month. (c) Every caller of the deadline functions now passes the run’s real period start/end (period_end = last day of the run’s month); a test through a real caller proves runs dated 2026-12-01/15/31 give one deadline. (d) Real fail-first output shown against origin/main (all 5 new assertions fail there, pass on the branch, no import errors). (e) Fixed the 28 CI failures in test_deadline_strip.py, test_filing_workspace.py, test_issue_59_pilot_hardening.py and test_proactive.py (class A: tests encoded the old policy; updated to the new policy with override dates + separate no-override assertions; the dashboard Action Needed cards were also gated on override — class B). Those 4 files now 53 passed on the branch and 49 passed on a clean origin/main worktree; local full-suite failures in unrelated files appear on the Windows/dirty checkout and are not seen in CI — PR CI is the record. (f) Removed "Confirm with your tax centre" from the Disbursement card. (g) ruff format and ruff check clean on all changed files. Committed and pushed; not merged, not deployed, not practitioner accepted.
+- 2026-12-05 — AI session (OpenCode) — Issue #132 on
+  `fix/issue-132-missing-tin-confirm` (from `origin/main` @ `dce045f`):
+  implementation `407bc94`. Missing TIN now names every affected employee at
+  validation/review/approval, requires an explicit fingerprint-bound
+  confirmation, refuses an unconfirmed bypass, and writes one
+  `TIN_MISSING_CONFIRMED` audit row in the approval transaction. ERCA export
+  still runs with an honest warning; approved reports use the frozen TIN; blank
+  father/grandfather names warn without blocking; TIN-format hook is a
+  deliberate no-op while the format is OPEN. Fail-first 11 failed / 1 passed;
+  focused 12 passed; affected slice 179 passed; full suite 2385 passed, 0
+  failed, 275 skipped. SQLite only; PR only, not merged, awaiting Instinct
+  review.
+
 - 2026-12-02 — AI session (OpenCode) — Applied the six ERCA export review
   fixes on `fix/erca-export-gaps-cleanup` (implementation `c02a9cf`, cut from
   `4f56a7f`): missing `InvalidOperation` import, ruff fixes/format, leading

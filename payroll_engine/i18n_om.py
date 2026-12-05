@@ -202,4 +202,14 @@ STRINGS_OM = {
     # Filing deadline note (Issue #133)
     'confirm_with_tax_centre': 'Gibiraa hojjechisaa keessa walqabsiisi.',
     'deadline_set_by_company': 'Masaajii keessa walqaafi.',
+    # Issue #132 missing TIN. DRAFT TRANSLATION, pending native-speaker review.
+    'missing_tin_warning_title': 'TIN Hin Qabu',
+    'missing_tin_warning_body': 'eTax fi Ministeera Galii Hojjettoota hundaaf TIN barbaada. TIN malee gabaasni gibiraa sirriitti qophaaʼuu hin dandaʼu; TIN hirʼate galmeeffamuu dandaʼa.',
+    'missing_tin_warning_default': "Tarkaanfiin durtii deebi'ii TIN dabaludha.",
+    'missing_tin_confirm_label': 'Hojjettoota armaan olii TIN malee itti fufuuf hubadhee fudhadha.',
+    'missing_tin_confirm_required': 'TIN malee itti fufuuf sanduuqa kana mallattoo godhi; yookaan deebiʼii TIN dabali.',
+    'missing_tin_go_back': "Deebi'ii TIN Dabali",
+    'missing_tin_approve_anyway': 'TIN Malee Itti Fufi',
+    'missing_tin_export_warning_title': 'Gabaasa Gibiraa Kana Keessatti TIN Hin Qabu',
+    'missing_tin_export_warning_body': 'eTax fi Ministeera Galii Hojjettoota hundaaf TIN barbaada. Tarreen TIN hin qabne eTax hin darbe. Garuu baasuun ni dandaʼama.',
 }

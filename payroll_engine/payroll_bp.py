@@ -928,6 +928,9 @@ def payroll_confirm(run_id):
         from payroll_engine.services.worksheet_review import display_rows
 
         employees_data = display_rows(employees_data)
+    from payroll_engine.services.tin_compliance import missing_tin_employees, missing_tin_fingerprint
+
+    missing_tin = missing_tin_employees(employees_data)
     total_gross = sum(e.get('gross', 0) for e in employees_data)
     total_tax = sum(e.get('tax', 0) for e in employees_data)
     total_pension = sum(e.get('pension_employee', 0) for e in employees_data)
@@ -980,6 +983,8 @@ def payroll_confirm(run_id):
         blocks=blocks,
         flags=flags,
         approval_idempotency_key=keys[identity_scope],
+        missing_tin_employees=missing_tin,
+        missing_tin_fingerprint=missing_tin_fingerprint(missing_tin),
     )
 
 
@@ -1089,6 +1094,26 @@ def approve_payroll():
         flash('Payroll submitted for owner approval.', 'success')
         return redirect(url_for('payroll.payroll_runs'))
 
+    # Issue #132: a missing TIN is never a quiet warning. The owner must
+    # explicitly confirm the listed employees before the bypass is allowed.
+    from payroll_engine.services.tin_compliance import (
+        MISSING_TIN_REQUIREMENT,
+        confirmation_matches,
+        missing_tin_employees,
+    )
+
+    draft = PayrollDraft.query.filter_by(company_id=_company_id(), payroll_run_id=run.id).first()
+    missing_tin = missing_tin_employees(draft.employee_data if draft else [])
+    if missing_tin and not confirmation_matches(request.form, missing_tin):
+        names = ', '.join(f'{employee["name"]} ({employee["employee_id"]})' for employee in missing_tin)
+        flash(
+            f'Approval stopped: {len(missing_tin)} employee(s) have no TIN: {names}. '
+            f'{MISSING_TIN_REQUIREMENT} Go back and add the TINs, or tick the confirmation to '
+            'proceed without them.',
+            'danger',
+        )
+        return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
+
     # The unique reservation and all payroll effects commit or roll back together.
     record = claim_approval(identity, _company_id(), current_user.id, run.id, run.version_id)
     if record is not None:
@@ -1114,6 +1139,9 @@ def approve_payroll():
             user_email=current_user.email,
             request_ip=request.remote_addr,
             salary_credentials=request.form,
+            missing_tin_confirmed=bool(missing_tin),
+            actor_role=effective_role,
+            authorized_for=request.form.get('authorized_for') or None,
         )
     except StaleDataError:
         db.session.rollback()

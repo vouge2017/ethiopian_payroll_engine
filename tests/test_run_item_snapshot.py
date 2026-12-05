@@ -177,7 +177,7 @@ def test_precomputed_draft_retains_payment_without_inventing_tax_context(setup):
     run = _approve_draft(company, user, employee, bank='cbe:1000123456789')
     slip = _payslip(company.id, run.id)
     assert slip.calculation_context == {
-        'payment_snapshot': {'id': 'E1', 'name': 'Abebe Kebede', 'bank': 'cbe:1000123456789'}
+        'payment_snapshot': {'id': 'E1', 'name': 'Abebe Kebede', 'bank': 'cbe:1000123456789', 'tin': ''}
     }
     employee.name = 'Changed Name'
     employee.bank_account = 'telebirr:0912345678'

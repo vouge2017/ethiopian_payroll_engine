@@ -39,6 +39,17 @@ def _report_run_snapshot(payslip, cache):
     return cache[key]
 
 
+def _report_column_value(payslip, data_path, company, static_value, snapshot):
+    """Resolve one report cell, keeping employee TIN frozen at approval."""
+    if static_value is None and data_path == 'employee.tin':
+        from payroll_engine.services.tin_compliance import frozen_tin
+
+        return frozen_tin(payslip)
+    from payroll_engine.report_templates import get_column_value
+
+    return get_column_value(payslip, data_path, company, static_value, snapshot=snapshot)
+
+
 # Every money figure in a monthly report comes from the values frozen on the
 # payslip at approval (see payroll_engine/frozen_payslip.py), never from the
 # employee's current record: re-downloading a locked month must give the same
@@ -60,7 +71,7 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
     Returns:
         Excel file as bytes
     """
-    from payroll_engine.report_templates import get_column_value, get_enabled_columns
+    from payroll_engine.report_templates import get_enabled_columns
 
     # Get columns from template or use defaults (ERCA portal format)
     if company:
@@ -178,8 +189,8 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
             data_path = col_cfg.get('data_path', key)
             static_value = col_cfg.get('static_value')
 
-            # Extract value — use get_column_value for flexibility
-            val = get_column_value(p, data_path, company, static_value, snapshot=snapshot)
+            # Extract value — frozen TIN, otherwise the shared column resolver.
+            val = _report_column_value(p, data_path, company, static_value, snapshot)
             if static_value is None and val in (None, ''):
                 unknown_allowance |= data_path in relevant_paths
                 unknown_item |= data_path.startswith('_pay_item:')
@@ -558,7 +569,7 @@ def _generate_erca_csv(payslips, company_name, period):
     """
     import csv
 
-    from payroll_engine.report_templates import get_column_value, get_default_template
+    from payroll_engine.report_templates import get_default_template
 
     columns = [dict(c) for c in get_default_template('erca')['columns'] if c.get('enabled', True)]
     columns.sort(key=lambda c: c.get('order', 999))
@@ -583,7 +594,7 @@ def _generate_erca_csv(payslips, company_name, period):
             key = col_cfg['key']
             data_path = col_cfg.get('data_path', key)
             static_value = col_cfg.get('static_value')
-            val = get_column_value(p, data_path, None, static_value, snapshot=snapshot)
+            val = _report_column_value(p, data_path, None, static_value, snapshot)
             if static_value is None and val in (None, ''):
                 unknown_allowance |= data_path in relevant_paths
                 unknown_item |= str(data_path).startswith('_pay_item:')

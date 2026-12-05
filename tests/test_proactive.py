@@ -210,6 +210,9 @@ class TestPrepareMonthlyDraft:
             result = prepare_monthly_draft(cid)
             assert result is not None
             assert any('no TIN' in i for i in result['issues'])
+            assert any(
+                'eTax and the Ministry of Revenues require a TIN for every employee row' in i for i in result['issues']
+            )
 
     def test_notifies_owner(self, app):
         cid, uid = _setup(app)

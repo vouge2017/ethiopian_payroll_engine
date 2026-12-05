@@ -149,6 +149,8 @@ def classify_exceptions(current_run_id, company_id, db, models, change_summary=N
 
     report = ExceptionReport()
 
+    from payroll_engine.services.tin_compliance import MISSING_TIN_HINT, missing_tin_message
+
     # Get current run
     current_run = PayrollRun.query.filter_by(id=current_run_id, company_id=company_id).first()
     if not current_run:
@@ -329,15 +331,40 @@ def classify_exceptions(current_run_id, company_id, db, models, change_summary=N
                     severity=MEDIUM,
                     code='MISSING_TIN',
                     title='Missing TIN',
-                    description=f'{emp_name} has no TIN (Tax Identification Number). Required for ERCA filing.',
+                    description=missing_tin_message(emp_name),
                     employee_id=emp_id,
                     employee_name=emp_name,
-                    action_required='Add TIN before filing with ERCA',
-                    impact='ERCA filing will be incomplete. The employee cannot be included in the tax report.',
+                    action_required='Add TIN before filing with eTax/ERCA',
+                    impact='The tax report cannot be prepared correctly. The employee row will not pass eTax/ERCA.',
                     cause='TIN was not entered when the employee was added, or the employee has not obtained one yet.',
-                    recommendation="Ask the employee for their TIN. If they don't have one, they need to register at the nearest ERCA office.",
+                    recommendation=MISSING_TIN_HINT,
                     action_url=f'{employee_url}/edit',
                     estimated_time='2 minutes',
+                )
+            )
+
+        # MEDIUM: Incomplete three-part name (eTax expects first, father, grandfather)
+        first_name = str(getattr(emp, 'first_name', '') or '').strip()
+        father_name = str(getattr(emp, 'father_name', '') or '').strip()
+        grandfather_name = str(getattr(emp, 'grandfather_name', '') or '').strip()
+        if first_name and (not father_name or not grandfather_name):
+            report.issues.append(
+                Issue(
+                    severity=MEDIUM,
+                    code='INCOMPLETE_NAME',
+                    title='Incomplete three-part name',
+                    description=(
+                        f'{emp_name} is missing the father or grandfather name. eTax expects a three-part '
+                        "name (first, father's, grandfather's). First name stays required."
+                    ),
+                    employee_id=emp_id,
+                    employee_name=emp_name,
+                    action_required='Complete the three-part name',
+                    impact='eTax may reject or mismatch this employee name.',
+                    cause='The employee profile does not have all three name parts.',
+                    recommendation="Add the employee's father's and grandfather's names in their profile.",
+                    action_url=f'{employee_url}/edit',
+                    estimated_time='1 minute',
                 )
             )
 

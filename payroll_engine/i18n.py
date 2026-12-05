@@ -203,6 +203,36 @@ STRINGS = {
     'default_amount': 'መደበኛ መጠን',
     'starts_on': 'የሚጀምርበት ቀን',
     'own_amount': 'የሠራተኛው የራሱ መጠን',
+    # Issue #132 missing TIN. DRAFT TRANSLATION, pending native-speaker review.
+    'missing_tin_warning_title': 'TIN ይጎድላል',
+    'missing_tin_warning_body': 'eTax እና የገቢዎች ሚኒስቴር ለእያንዳንዱ ሠራተኛ ረድፍ TIN ይፈልጋሉ። ያለሱ የታክስ ሪፖርቱ በትክክል ሊዘጋጅ አይችልም፤ የጎደለው TIN ሊዘገብ ይችላል።',
+    'missing_tin_warning_default': 'ነባሪው እርምጃ ተመልሶ TINዎቹን ማከል ነው።',
+    'missing_tin_confirm_label': 'ከላይ የተዘረዘሩትን ሠራተኞች ያለ TIN ለመቀጠል ተረድቼ እቀበላለሁ።',
+    'missing_tin_confirm_required': 'ያለ TIN ለመቀጠል ይህን ሳጥን ይምረጡ፤ ወይም ተመልሰው TIN ያክሉ።',
+    'missing_tin_go_back': 'ተመልሼ TIN አክላለሁ',
+    'missing_tin_approve_anyway': 'ያለ TIN ቀጥል',
+    'missing_tin_export_warning_title': 'በዚህ የታክስ ሪፖርት ውስጥ TIN ይጎድላል',
+    'missing_tin_export_warning_body': 'eTax እና የገቢዎች ሚኒስቴር ለእያንዳንዱ ሠራተኛ ረድፍ TIN ይፈልጋሉ። TIN የሌላቸው ረድፎች በeTax አይሳኩም። ሆኖም ማውጣቱ አሁንም ይቻላል።',
+}
+
+# English copy for keys that are not simple title-case words. Kept separate so
+# the existing Amharic STRINGS map remains the source of available keys.
+STRINGS_EN = {
+    'missing_tin_warning_title': 'Missing TIN',
+    'missing_tin_warning_body': (
+        'eTax and the Ministry of Revenues require a TIN for every employee row. Without it the tax '
+        'report cannot be prepared correctly, and the missing TIN may be reported.'
+    ),
+    'missing_tin_warning_default': 'The default action is to go back and add the TINs.',
+    'missing_tin_confirm_label': 'I accept proceeding without a TIN for the employees listed above.',
+    'missing_tin_confirm_required': 'Tick this box to continue without TINs, or go back and add them.',
+    'missing_tin_go_back': 'Go back and add TINs',
+    'missing_tin_approve_anyway': 'Continue without TINs',
+    'missing_tin_export_warning_title': 'Missing TIN in this tax report',
+    'missing_tin_export_warning_body': (
+        'eTax and the Ministry of Revenues require a TIN for every employee row. Rows without a TIN '
+        'will not pass eTax. The export is still available.'
+    ),
 }
 
 
@@ -226,6 +256,8 @@ def get_string(key: str, language: str = 'en') -> str:
         return STRINGS.get(key, key)
     if language == 'om':
         return STRINGS_OM.get(key, key)
+    if key in STRINGS_EN:
+        return STRINGS_EN[key]
     return key.replace('_', ' ').title()
 
 

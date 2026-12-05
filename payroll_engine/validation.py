@@ -111,6 +111,7 @@ def validate_payroll_data(
     # --- WARN checks (informational) ---
 
     _check_missing_tin(employees_data, results)
+    _check_tin_format(employees_data, results)
     _check_missing_fayda_fin(employees_data, results)
 
     # --- Deduction checks ---
@@ -528,19 +529,48 @@ def _check_tax_mismatch(data: list[dict], results: list[ValidationResult]):
 
 
 def _check_missing_tin(data: list[dict], results: list[ValidationResult]):
-    """WARN: TIN needed for ERCA reporting."""
+    """WARN: name every employee without a TIN and explain the eTax impact."""
+    from payroll_engine.services.tin_compliance import MISSING_TIN_HINT, missing_tin_message
+
     for emp in data:
-        tin = emp.get('tin', '').strip()
+        tin = str(emp.get('tin') or '').strip()
         emp_name = emp.get('name', '')
         if not tin:
             results.append(
                 ValidationResult(
                     rule_code='MISSING_TIN',
                     severity='WARN',
-                    message=f'{emp_name} has no TIN number. Required for ERCA filing.',
+                    message=missing_tin_message(emp_name),
                     employee_id=emp.get('id'),
                     employee_name=emp_name,
-                    hint='Ask the employee for their TIN number before filing.',
+                    hint=MISSING_TIN_HINT,
+                )
+            )
+
+
+def _check_tin_format(data: list[dict], results: list[ValidationResult]):
+    """WARN when the TIN format hook reports a problem.
+
+    The official eTax TIN format is OPEN (issue #132), so the hook currently
+    returns None for every value and this rule produces no findings.
+    """
+    from payroll_engine.services.tin_compliance import tin_format_warning
+
+    for emp in data:
+        tin = str(emp.get('tin') or '').strip()
+        if not tin:
+            continue
+        warning = tin_format_warning(tin)
+        if warning:
+            emp_name = emp.get('name', '')
+            results.append(
+                ValidationResult(
+                    rule_code='TIN_FORMAT',
+                    severity='WARN',
+                    message=f'{emp_name}: {warning}',
+                    employee_id=emp.get('id'),
+                    employee_name=emp_name,
+                    hint='Check the TIN against the official eTax format when it is confirmed.',
                 )
             )
 

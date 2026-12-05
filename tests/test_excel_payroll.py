@@ -502,6 +502,7 @@ class TestExceptions:
         missing_tin = [e for e in result.exceptions if e.rule_code == 'MISSING_TIN']
         assert len(missing_tin) == 1
         assert missing_tin[0].severity == 'WARN'
+        assert 'eTax and the Ministry of Revenues require a TIN for every employee row' in missing_tin[0].message
 
     def test_salary_change_detected(self, engine):
         """Salary change > 30% must be flagged."""

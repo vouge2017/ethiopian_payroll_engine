@@ -22,7 +22,7 @@ from payroll_engine.change_summary import compute_change_summary
 from payroll_engine.cockpit import (
     AttentionItem,
 )
-from payroll_engine.compliance import get_deadline_for_type
+from payroll_engine.compliance import _resolve_deadline, get_deadline_for_type, period_bounds
 from payroll_engine.evidence import collect_evidence
 from payroll_engine.exceptions import classify_exceptions
 from payroll_engine.filing_workspace import build_filing_workspace
@@ -276,21 +276,31 @@ def _build_owner_view(company_id, company, latest_run, db, models):
             dept = emp.department or 'Unassigned'
             view.cost_breakdown[dept] = view.cost_breakdown.get(dept, 0) + float(ps.gross_salary or 0)
 
-    # Filing deadlines
+    # Filing deadlines — statutory date shown, overdue/red only when binding (override).
     if latest_run.run_date:
+        period_start, period_end = period_bounds(latest_run.run_date)
         for ftype in ['erca', 'pension', 'pssa']:
-            deadline = get_deadline_for_type(company, ftype, latest_run.run_date)
-            if deadline:
-                days_left = (deadline - date.today()).days
+            display_deadline = get_deadline_for_type(company, ftype, period_start, period_end)
+            binding_deadline = _resolve_deadline(company, ftype, period_start, period_end)
+            if binding_deadline:
+                days_left = (binding_deadline - date.today()).days
                 status = 'overdue' if days_left < 0 else 'due_soon' if days_left <= 7 else 'ok'
-                view.filing_deadlines.append(
-                    {
-                        'type': ftype,
-                        'deadline': str(deadline),
-                        'days_remaining': days_left,
-                        'status': status,
-                    }
-                )
+                deadline = str(binding_deadline)
+            elif display_deadline:
+                # Statutory default: show the date only, never overdue/red.
+                days_left = (display_deadline - date.today()).days
+                status = 'ok'
+                deadline = str(display_deadline)
+            else:
+                continue
+            view.filing_deadlines.append(
+                {
+                    'type': ftype,
+                    'deadline': deadline,
+                    'days_remaining': days_left,
+                    'status': status,
+                }
+            )
 
     # Compliance status
     overdue_count = len([d for d in view.filing_deadlines if d['status'] == 'overdue'])

@@ -340,8 +340,6 @@
                         <div>
                             <div class="text-muted small fw-semibold">Disbursement</div>
                             <div class="fw-bold">{{ eth_date(deadlines.disbursement_deadline[:10]|default(deadlines.disbursement_deadline, true)) if deadlines.disbursement_deadline else 'N/A' }}</div>
-                            <br>
-                            <small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
                         </div>
                         <span class="badge {{ 'badge-success' if deadlines.disbursement_days_left > 7 else 'badge-warning' if deadlines.disbursement_days_left > 0 else 'badge-danger' }}">
                             {% if deadlines.disbursement_days_left < 0 %}OVERDUE{% else %}{{ deadlines.disbursement_days_left }}d{% endif %}

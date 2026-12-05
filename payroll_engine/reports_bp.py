@@ -60,12 +60,24 @@ def reports():
         selected_run = all_completed_runs[0] if all_completed_runs else None
 
     payroll_date_str = selected_run.run_date.isoformat() if selected_run else date.today().isoformat()
-    score, status = compute_compliance_score(company=company, payroll_date=payroll_date_str)
+    # Issue #133: pass the run's real period start/end (period_end = last day of run's month).
+    if selected_run:
+        from payroll_engine.compliance import period_bounds
+
+        period_start, period_end = period_bounds(selected_run.run_date)
+        payroll_date_str = period_end.isoformat()
+    else:
+        period_start = period_end = None
+    score, status = compute_compliance_score(
+        company=company, payroll_date=payroll_date_str, period_start=period_start, period_end=period_end
+    )
     status_msg = get_status_message(status)
 
     from payroll_engine.compliance import get_upcoming_deadlines
 
-    deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date_str)
+    deadlines = get_upcoming_deadlines(
+        company=company, payroll_date=payroll_date_str, period_start=period_start, period_end=period_end
+    )
 
     # Trust Layer: Filing Progress
     from payroll_engine.services.trust import get_filing_progress

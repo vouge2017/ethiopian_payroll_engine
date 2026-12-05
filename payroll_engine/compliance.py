@@ -32,6 +32,20 @@ DEFAULT_REMINDER_DAYS_BEFORE = 3
 # Statutory filing window: last day of the Ethiopian salary month + N days.
 FILING_DEADLINE_DAYS = 30
 
+
+def period_bounds(on_or_after: date) -> tuple[date, date]:
+    """Return (period_start, period_end) for the calendar month containing the date.
+
+    ``period_end`` is the last day of the month — the basis for the Issue #133
+    salary-month rule (the Ethiopian month containing the LAST day of the
+    period sets the deadline).
+    """
+    start = date(on_or_after.year, on_or_after.month, 1)
+    last_day = calendar.monthrange(on_or_after.year, on_or_after.month)[1]
+    end = date(on_or_after.year, on_or_after.month, last_day)
+    return start, end
+
+
 # All known filing types with their defaults. The deadline itself is computed
 # (Ethiopian month end + 30 days); no hardcoded day-of-month remains here.
 FILING_TYPE_DEFAULTS = {
@@ -236,9 +250,7 @@ def compute_compliance_score(
         scores.append(_deadline_score(tax_dl, today))
         weights.append(0.4)
     scores.append(
-        _disbursement_score(
-            payroll_dt, disb_dt, deadlines.get('_disbursement_days', DEFAULT_DISBURSEMENT_DAYS)
-        )
+        _disbursement_score(payroll_dt, disb_dt, deadlines.get('_disbursement_days', DEFAULT_DISBURSEMENT_DAYS))
     )
     weights.append(0.2)
 
@@ -302,7 +314,9 @@ def get_status_message(status: str) -> str:
     return messages.get(status, 'Unknown / ያልታወቀ')
 
 
-def get_upcoming_deadlines(company=None, payroll_date: str | None = None, period_start: date | None = None, period_end: date | None = None) -> dict:
+def get_upcoming_deadlines(
+    company=None, payroll_date: str | None = None, period_start: date | None = None, period_end: date | None = None
+) -> dict:
     """Get upcoming compliance deadlines for display on dashboard.
 
     Returns dict with deadline dates, days remaining, status color and an
@@ -365,7 +379,7 @@ def get_upcoming_deadlines(company=None, payroll_date: str | None = None, period
     result['disbursement_deadline'] = disb_dl.isoformat()
     result['disbursement_days_left'] = disb_days_left
     result['disbursement_status'] = _status(disb_days_left)
-    result['disbursement_override'] = False
+    result['disbursement_override'] = True
     result['disbursement_label'] = 'Disbursement'
 
     # Custom filing types

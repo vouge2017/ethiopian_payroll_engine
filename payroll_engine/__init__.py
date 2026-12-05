@@ -992,22 +992,33 @@ def create_app():
             if not current_user.is_authenticated or not current_user.company_id:
                 return {'deadline_strip': None}
             company_id = flask_session.get('active_company_id', current_user.company_id)
-            from payroll_engine.compliance import get_company_deadlines, get_upcoming_deadlines
+            from payroll_engine.compliance import get_company_deadlines, get_upcoming_deadlines, period_bounds
             from payroll_engine.models import Company
-            from payroll_engine.payroll_periods import payroll_date_for_run, select_completed_payroll_run
+            from payroll_engine.payroll_periods import select_completed_payroll_run
 
             company = db.session.get(Company, company_id)
             selected_run_id = request.args.get('run_id', type=int)
             selected_run = select_completed_payroll_run(company_id, selected_run_id)
-            payroll_date = payroll_date_for_run(selected_run)
-            deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date)
+            # Issue #133: pass the run's real period start/end (period_end = last day of run's month).
+            if selected_run:
+                period_start, period_end = period_bounds(selected_run.run_date)
+                payroll_date = period_end.isoformat()
+            else:
+                period_start = period_end = None
+                payroll_date = date.today().isoformat()
+            deadlines = get_upcoming_deadlines(
+                company=company, payroll_date=payroll_date, period_start=period_start, period_end=period_end
+            )
             labels = get_company_deadlines(company)
 
             # Keep the old three-day window, including overdue items. The
             # enumeration order is a stable tie-break for equal days_left.
+            # Statutory defaults are informational only — skip non-override.
             candidates = []
             for index, key in enumerate(deadlines):
                 if not key.endswith('_days_left'):
+                    continue
+                if not deadlines.get(f'{key[: -len("_days_left")]}_override'):
                     continue
                 days = deadlines[key]
                 if days > 3:

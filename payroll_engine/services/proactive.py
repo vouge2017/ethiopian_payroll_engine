@@ -11,6 +11,7 @@ import logging
 from datetime import date
 
 from payroll_engine import db
+from payroll_engine.compliance import get_upcoming_deadlines, period_bounds
 
 logger = logging.getLogger('payroll_engine.proactive')
 
@@ -177,15 +178,9 @@ def prepare_monthly_draft(company_id):
 def send_compliance_nudges(company_id):
     """Send compliance deadline notifications when deadlines are within 3 days.
 
-    Called daily. Only sends once per day per company (tracked in session or DB).
-
-    Args:
-        company_id: Company ID to check
-
-    Returns:
-        list of notification messages sent, or empty list
+    Called via before_request hooks. Statutory defaults are informational
+    only — nudges fire only for binding (company-override) deadlines.
     """
-    from payroll_engine.compliance import get_upcoming_deadlines
     from payroll_engine.models import Company, PayrollRun, User, UserCompany
     from payroll_engine.notifications import notify
 
@@ -200,22 +195,35 @@ def send_compliance_nudges(company_id):
         .first()
     )
 
-    payroll_date = last_run.run_date.isoformat() if last_run else today.isoformat()
-    deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date)
+    # Issue #133: pass the run's real period start/end (period_end = last day of run's month).
+    if last_run:
+        period_start, period_end = period_bounds(last_run.run_date)
+        payroll_date = period_end.isoformat()
+    else:
+        period_start = period_end = None
+        payroll_date = today.isoformat()
+    deadlines = get_upcoming_deadlines(
+        company=company, payroll_date=payroll_date, period_start=period_start, period_end=period_end
+    )
 
     alerts = []
 
+    # Statutory defaults are informational only — nudge only on binding (override) deadlines.
+    erca_override = deadlines.get('erca_override', False)
     erca_days = deadlines.get('erca_days_left', 999)
-    if 0 <= erca_days <= 3:
-        alerts.append(f'ERCA filing due in {erca_days} days')
-    elif erca_days < 0:
-        alerts.append(f'ERCA filing overdue by {abs(erca_days)} days')
+    if erca_override:
+        if 0 <= erca_days <= 3:
+            alerts.append(f'ERCA filing due in {erca_days} days')
+        elif erca_days < 0:
+            alerts.append(f'ERCA filing overdue by {abs(erca_days)} days')
 
+    pension_override = deadlines.get('pension_override', False)
     pension_days = deadlines.get('pension_days_left', 999)
-    if 0 <= pension_days <= 3:
-        alerts.append(f'Pension remittance due in {pension_days} days')
-    elif pension_days < 0:
-        alerts.append(f'Pension remittance overdue by {abs(pension_days)} days')
+    if pension_override:
+        if 0 <= pension_days <= 3:
+            alerts.append(f'Pension remittance due in {pension_days} days')
+        elif pension_days < 0:
+            alerts.append(f'Pension remittance overdue by {abs(pension_days)} days')
 
     if not alerts:
         return []

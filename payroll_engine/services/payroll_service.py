@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
 from payroll_engine import db
-from payroll_engine.compliance import compute_compliance_score
+from payroll_engine.compliance import compute_compliance_score, period_bounds
 from payroll_engine.constants import COMPANY_TEMPLATE_ITEM_KEYS, SYSTEM_ITEM_KEYS
 from payroll_engine.models import (
     Company,
@@ -770,12 +770,14 @@ def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_
 
         run.status = 'completed'
 
-        # Compliance scoring
+        # Compliance scoring — Issue #133: real period start/end (period_end = last day of run's month).
         company = db.session.get(Company, company_id)
-        run_date_str = run.run_date.isoformat()
+        period_start, period_end = period_bounds(run.run_date)
         score, _status = compute_compliance_score(
             company=company,
-            payroll_date=run_date_str,
+            payroll_date=period_end.isoformat(),
+            period_start=period_start,
+            period_end=period_end,
             disbursement_date=run.approved_at.date().isoformat() if run.approved_at else None,
         )
 

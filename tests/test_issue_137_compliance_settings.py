@@ -189,3 +189,37 @@ def test_no_override_not_binding(client, app):
     payroll_dt = date.today()
     assert _resolve_deadline(db.session.get(Company, 1), 'erca', payroll_dt, payroll_dt) is None
     assert _resolve_deadline(db.session.get(Company, 1), 'pension', payroll_dt, payroll_dt) is None
+
+
+# ---------------------------------------------------------------
+# GET: override company renders its day and binding label
+# ---------------------------------------------------------------
+
+
+def test_get_override_renders_day_and_binding_label(client, app):
+    """A company with an override shows value="25" and the "set by your company" label."""
+    deadlines = {
+        'erca': {'day': 25, 'enabled': True, 'label': 'ERCA Tax Filing', 'label_am': ''},
+        'pension': {'day': 25, 'enabled': True, 'label': 'Pension Remittance', 'label_am': ''},
+        'pssa': {'day': 25, 'enabled': True, 'label': 'PSSA Contribution', 'label_am': ''},
+        'disbursement_days': 5,
+        'reminder_days_before': 3,
+    }
+    with app.app_context():
+        user = User.query.filter_by(email='owner@settings.test').first()
+        company = db.session.get(Company, user.company_id)
+        company.compliance_deadlines = deadlines
+        db.session.commit()
+
+    resp = client.get('/settings/compliance')
+    assert resp.status_code == 200, resp.get_data(as_text=True)[:500]
+    html = resp.get_data(as_text=True)
+
+    assert 'value="25"' in html
+    assert 'name="day_erca"' in html
+    assert 'name="day_pension"' in html
+    assert 'name="day_pssa"' in html
+
+    # Binding label present for each override field.
+    assert html.count('Set by your company') == 3
+    assert 'binding for reminders, overdue and compliance score' in html

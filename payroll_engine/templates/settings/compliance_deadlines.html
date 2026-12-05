@@ -5,7 +5,7 @@
     <div class="d-flex justify-content-between align-items-center mb-4">
         <div>
             <h4 class="mb-1"><i class="bi bi-calendar-check me-2"></i>Compliance Deadlines</h4>
-            <p class="text-muted mb-0">Configure filing deadlines for your company. These are used for compliance scoring and reminders.</p>
+            <p class="text-muted mb-0">Optional company dates. A date you set is used for reminders, overdue and the compliance score. Without one, the statutory date is shown for information only; confirm with your tax centre.</p>
         </div>
         <button onclick="window.print()" class="btn btn-ghost btn-sm no-print">
             <i class="bi bi-printer me-1"></i>Print
@@ -21,10 +21,7 @@
                 <h6 class="mb-0"><i class="bi bi-building me-2"></i>Filing Deadlines</h6>
             </div>
             <div class="card-body">
-                <p class="text-muted small mb-3">
-                    Set the day of month each filing is due. These are sent to ERCA/eTax, pension authority, etc.
-                    Adjust based on your regional office's requirements.
-                </p>
+                <p class="text-muted small mb-3">Optional company dates. A date you set is used for reminders, overdue and the compliance score. Without one, the statutory date is shown for information only; confirm with your tax centre.</p>
 
                 {% for ftype, cfg in defaults.items() %}
 {% set override = current.get(ftype, {}).get('override') %}

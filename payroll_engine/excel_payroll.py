@@ -915,6 +915,8 @@ class ExcelPayrollEngine:
                             )
 
         # Check missing TIN
+        from payroll_engine.services.tin_compliance import MISSING_TIN_HINT, missing_tin_message
+
         for emp in employees:
             if not emp.tin.strip():
                 exceptions.append(
@@ -923,8 +925,8 @@ class ExcelPayrollEngine:
                         employee_name=emp.employee_name,
                         rule_code='MISSING_TIN',
                         severity='WARN',
-                        message='No TIN number — required for ERCA filing',
-                        hint='Ask the employee for their TIN.',
+                        message=missing_tin_message(emp.employee_name),
+                        hint=MISSING_TIN_HINT,
                     )
                 )
 

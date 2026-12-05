@@ -93,7 +93,9 @@ def prepare_monthly_draft(company_id):
             if not emp_data['bank']:
                 issues.append(f'{emp.name}: no bank account')
             if not emp_data['tin']:
-                issues.append(f'{emp.name}: no TIN')
+                from payroll_engine.services.tin_compliance import missing_tin_message
+
+                issues.append(missing_tin_message(emp.name))
 
         except Exception as e:
             logger.error('Failed to calculate payroll for %s: %s', emp.name, e)

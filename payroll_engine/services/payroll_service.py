@@ -315,7 +315,18 @@ def apply_flag_overrides(run_id, form_data):
     return blocks
 
 
-def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_credentials=None):
+def process_payroll(
+    run,
+    company_id,
+    user_id,
+    user_email,
+    request_ip,
+    *,
+    salary_credentials=None,
+    missing_tin_confirmed=False,
+    actor_role=None,
+    authorized_for=None,
+):
     """
     Process an approved payroll run. Single transaction — all or nothing.
 
@@ -326,6 +337,9 @@ def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_
         user_email: User email (for audit log)
         request_ip: Request IP (for audit log)
         salary_credentials: Reason, note and password when the import changes salary
+        missing_tin_confirmed: The owner explicitly accepted the listed missing TINs
+        actor_role: Effective company role of the approver, for the bypass audit
+        authorized_for: Optional person the approver is authorizing on behalf of
 
     Returns:
         ApprovalResult
@@ -366,6 +380,25 @@ def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_
     except ValueError as error:
         db.session.rollback()
         return ApprovalResult(success=False, message=str(error), redirect_to='detail')
+
+    # Issue #132: exactly one audit row per confirmed missing-TIN bypass. It is
+    # added to the same transaction as the payroll effects, so a failure rolls
+    # back both the approval and the claim that a bypass was accepted.
+    if missing_tin_confirmed:
+        from payroll_engine.services.tin_compliance import missing_tin_employees, record_missing_tin_bypass
+
+        missing_tin = missing_tin_employees(employees_data)
+        if missing_tin:
+            record_missing_tin_bypass(
+                run=run,
+                company_id=company_id,
+                user_id=user_id,
+                user_email=user_email,
+                actor_role=actor_role,
+                employees=missing_tin,
+                request_ip=request_ip,
+                authorized_for=authorized_for,
+            )
 
     if run.source == 'spreadsheet':
         from payroll_engine.services.worksheet_review import apply_approved_rows
@@ -680,7 +713,7 @@ def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_
                     employee_id=emp.employee_id,
                     name=emp_data.get('name') or emp.name,
                     bank=emp_data.get('bank') or '',
-                    tin=emp_data.get('tin') or emp.tin,
+                    tin=emp_data.get('tin') or '',
                     department=emp.department,
                     position=emp.position,
                 )
@@ -726,6 +759,7 @@ def process_payroll(run, company_id, user_id, user_email, request_ip, *, salary_
                         'id': emp_data['id'],
                         'name': emp_data.get('name') or emp.name,
                         'bank': emp_data.get('bank') or '',
+                        'tin': emp_data.get('tin') or '',
                     }
                 }
 

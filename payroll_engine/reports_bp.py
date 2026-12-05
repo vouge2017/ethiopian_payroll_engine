@@ -4,7 +4,7 @@ import io
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from flask import Blueprint, flash, redirect, render_template, request, send_file, url_for
+from flask import Blueprint, flash, redirect, render_template, request, send_file, session, url_for
 from flask_login import current_user, login_required
 
 from payroll_engine import db
@@ -63,6 +63,18 @@ def reports():
     score, status = compute_compliance_score(company=company, payroll_date=payroll_date_str)
     status_msg = get_status_message(status)
 
+    from payroll_engine.services.tin_compliance import missing_tin_export_message, missing_tin_payslips
+
+    erca_missing_tin = missing_tin_payslips(selected_run.payslips) if selected_run else []
+    # The report page is the export screen. Warn here, but do not duplicate a
+    # missing-TIN warning the download action already queued for the next page.
+    pending = session.get('_flashes') or []
+    if erca_missing_tin and not any('no TIN' in message for _category, message in pending):
+        flash(
+            missing_tin_export_message(erca_missing_tin, session.get('language', 'en')),
+            'warning',
+        )
+
     from payroll_engine.compliance import get_upcoming_deadlines
 
     deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date_str)
@@ -112,6 +124,15 @@ def download_erca_report(run_id):
     if run.status not in ('completed', 'locked'):
         flash('Can only generate reports for completed or locked payroll runs.', 'warning')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
+
+    from payroll_engine.services.tin_compliance import missing_tin_export_message, missing_tin_payslips
+
+    missing_tin = missing_tin_payslips(run.payslips)
+    if missing_tin:
+        flash(
+            missing_tin_export_message(missing_tin, session.get('language', 'en')),
+            'warning',
+        )
 
     company = current_user.company
     period = run.run_date.strftime('%B %Y')

@@ -7,6 +7,45 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Issue #132: missing-TIN warning, explicit bypass confirmation and audit (branch `fix/issue-132-missing-tin-confirm`, 2026-12-05)
+
+- State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
+  `dce045f46e28b7e4404e8e92d86779b99d0c474d`. PR only — not merged, not
+  deployed; awaiting Instinct review. Implementation commit:
+  `407bc94af2f54cb1e88af887a093003820c41564`.
+- What changed: `services/tin_compliance.py` owns one canonical MISSING_TIN
+  message, hint and audit action. `validation.py`, `excel_payroll.py`,
+  `exceptions.py`, `services/proactive.py` and the approval refusal all use
+  that wording, so the user never sees two explanations for the same fact. The
+  approval confirmation page lists every employee without a TIN, defaults to
+  "go back and add TINs", and requires an explicit checkbox plus a fingerprint
+  bound to the listed employee IDs. `approve_payroll` refuses an unconfirmed
+  bypass before claiming the approval. A confirmed bypass writes exactly one
+  `TIN_MISSING_CONFIRMED` AuditLog row in the same transaction as the payroll
+  effects, with company, run, reference, period (run date), employee IDs and
+  names, role, approver, IP and acceptance. ERCA export still works and shows
+  the same warning on the report page and download; approved reports resolve
+  the frozen TIN in `reports.py` (CSV approvals now store
+  `payment_snapshot.tin`; worksheet approvals already freeze it), so a later
+  employee TIN edit cannot change an approved run. en/am/om copy is present
+  for every new key. Blank father/grandfather names raise a non-blocking MEDIUM
+  review note; first name remains required. `tin_format_warning` is an explicit
+  no-op hook: the official TIN format is OPEN and no length/digit rule is
+  enforced.
+- Tests: new `tests/test_missing_tin_confirm.py` (12). Fail-first on clean
+  `origin/main` @ `dce045f`: **11 failed, 1 passed** (the pass is the all-TIN
+  regression guard). Focused after: **12 passed**. Affected slice
+  (`test_missing_tin_confirm`, `test_run_item_snapshot`,
+  `test_reports_frozen_values`, `test_erca_export_gaps`, `test_i18n`,
+  `test_amharic_labels`, `test_exceptions`, `test_proactive`,
+  `test_bank_file`, `test_disbursement`, `test_adjustment`): **179 passed**.
+  Full suite: **2385 passed, 0 failed, 0 errors, 275 skipped** in 1908.4s.
+  Ruff check/format and `git diff --check` clean. Alembic has one head
+  (`l20261119a02`); no migration was needed.
+- Limits: SQLite only; PostgreSQL files skip locally and no schema change was
+  made. TIN format remains a product/legal decision. Pages were checked through
+  the Flask test client, not a real browser. No merge or deploy.
+
 ### ERCA export review fixes (branch `fix/erca-export-gaps-cleanup`, 2026-12-02)
 
 - State: implemented, locally tested on SQLite. PR only — not merged, not
@@ -1443,6 +1482,11 @@ second review; Q1 is the PAYE-on-gross answer).
 
 ## 2. Now
 
+**Review queue (2026-12-05):** issue #132 (missing-TIN confirmation and audit)
+is implemented on `fix/issue-132-missing-tin-confirm` at `407bc94` and awaits
+Instinct review; see "1. Status". After that, the owner-directed design slice
+remains issue #93 step 2 below.
+
 **Current owner-directed slice (issue #93 step 2):** "The status chip
 component, and finished stages look finished" — looks only, the second of
 the 10 design steps, recorded as assigned, run pending, in "1. Status"
@@ -1698,6 +1742,18 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
+- 2026-12-05 — AI session (OpenCode) — Issue #132 on
+  `fix/issue-132-missing-tin-confirm` (from `origin/main` @ `dce045f`):
+  implementation `407bc94`. Missing TIN now names every affected employee at
+  validation/review/approval, requires an explicit fingerprint-bound
+  confirmation, refuses an unconfirmed bypass, and writes one
+  `TIN_MISSING_CONFIRMED` audit row in the approval transaction. ERCA export
+  still runs with an honest warning; approved reports use the frozen TIN; blank
+  father/grandfather names warn without blocking; TIN-format hook is a
+  deliberate no-op while the format is OPEN. Fail-first 11 failed / 1 passed;
+  focused 12 passed; affected slice 179 passed; full suite 2385 passed, 0
+  failed, 275 skipped. SQLite only; PR only, not merged, awaiting Instinct
+  review.
 - 2026-12-02 — AI session (OpenCode) — Applied the six ERCA export review
   fixes on `fix/erca-export-gaps-cleanup` (implementation `c02a9cf`, cut from
   `4f56a7f`): missing `InvalidOperation` import, ruff fixes/format, leading

@@ -212,4 +212,5 @@ STRINGS_OM = {
     'missing_tin_approve_anyway': 'TIN Malee Itti Fufi',
     'missing_tin_export_warning_title': 'Gabaasa Gibiraa Kana Keessatti TIN Hin Qabu',
     'missing_tin_export_warning_body': 'eTax fi Ministeera Galii Hojjettoota hundaaf TIN barbaada. Tarreen TIN hin qabne eTax hin darbe. Garuu baasuun ni dandaʼama.',
+    'missing_tin_export_continue': 'Gara buufataatti itti fufi',
 }

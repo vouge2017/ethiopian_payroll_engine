@@ -306,8 +306,13 @@ def test_erca_export_works_with_missing_tin_and_shows_warning(app):
     body = report_page.get_data(as_text=True)
     assert 'Person2 Test' in body
     assert 'will not pass eTax' in body
+    assert 'data-testid="missing-tin-notice"' in body
 
-    export = client.get(f'/reports/erca/{run_id}')
+    warning = client.get(f'/reports/erca/{run_id}')
+    assert warning.status_code == 200
+    assert 'Person2 Test' in warning.get_data(as_text=True)
+
+    export = client.get(f'/reports/erca/{run_id}?confirmed=1')
     assert export.status_code == 200
     assert export.mimetype.endswith('spreadsheetml.sheet')
     assert export.data

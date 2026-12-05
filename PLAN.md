@@ -7,6 +7,52 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Issue #136: missing-TIN warning on Reports and at ERCA download (branch `fix/issue-136-tin-export-warning`, 2026-12-05)
+
+- State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
+  `b491e2d9faff9ffebdc697880d5c23eefb8ffd2e`. PR only — not merged, not
+  deployed, awaiting Instinct review.
+- What changed: the Reports page now renders one persistent teal inline notice
+  next to the ERCA Tax Report button when the selected run has at least one
+  blank **frozen** payslip TIN (#56 rule). It names each affected employee and
+  says rows without a TIN will not pass eTax while the export is still
+  available. The old flash/toast path is gone. `/reports/erca/<run_id>` no
+  longer queues a flash: if a blank frozen TIN exists and `confirmed=1` is
+  absent, it renders the same notice as a warning page with a "Continue to
+  download" button (no tick). The Reports-page ERCA link carries
+  `confirmed=1` because that notice is already visible beside it, so the
+  normal one-click download is unchanged. The workbook is generated and
+  returned without a block, so a blank TIN never stops the export. A download
+  started from any other entry point, including the dashboard link, sees the
+  warning page first; no next-page flash is needed.
+- TIN source: `missing_tin_payslips()`/`frozen_tin()` from
+  `services/tin_compliance.py`, so editing the live `Employee.tin` after
+  approval cannot add or remove the warning or change the exported TIN.
+- i18n: English, Amharic and Afaan Oromoo copy for the existing title/body
+  plus new `missing_tin_export_continue`; am/om remain marked draft.
+- UI: teal `--brand-primary` / `--brand-primary-soft` notice, no new colours.
+  No payroll math, route names, models, migrations or settings/dashboard/
+  compliance files changed.
+- Tests: new `tests/test_issue_136_tin_export_warning.py` (5). Fail-first on
+  clean `origin/main` @ `b491e2d`: **4 failed, 1 passed** (the pass is the
+  all-TIN no-notice guard). Focused after: **17 passed**
+  (`test_issue_136...` + `test_missing_tin_confirm`); affected slice (`+`
+  `test_reports_frozen_values`, `test_month_close_workflow`, `test_i18n`,
+  `test_amharic_labels`, `test_erca_export_gaps`, `test_run_item_snapshot`):
+  **66 passed**. The #132 export test now exercises the warning page then the
+  confirmed download; `test_reports_frozen_values` confirms the warning for its
+  deliberately TIN-less fixture. Full suite (`python run_tests.py --continue`,
+  Python 3.12.10, SQLite): **2368 passed, 0 failed, 1 error, 275 skipped**
+  (225 files, 3973.5s). The error is the runner's 120s per-file cap on the
+  untouched `test_pay_item_settings.py`: the exact 120s command also times out
+  on clean `origin/main` @ `b491e2d`, and the file passes standalone on both
+  trees (branch **52 passed in 123.3s**; clean main **52 passed in 107.3s**),
+  so it is the known environmental timeout, not this change. Ruff check and
+  `ruff format --check` clean on changed files.
+- Limits: SQLite only; no schema or migration change, so no new PostgreSQL
+  proof was required. Pages were checked through the Flask test client, not a
+  real browser. No merge or deploy.
+
 ### Issue #133: PAYE and pension filing deadlines = Ethiopian salary month end + 30 days (branch `fix/issue-133-filing-deadlines`, 2026-12-04)
 
 - State: implemented, locally tested on SQLite. Pushed, not merged, not deployed, awaiting Instinct's review. Cut from `origin/main` @ `dce045f`.
@@ -1504,8 +1550,11 @@ second review; Q1 is the PAYE-on-gross answer).
 
 **Review queue (2026-12-05):** issue #132 (missing-TIN confirmation and audit)
 is implemented on `fix/issue-132-missing-tin-confirm` at `407bc94` and awaits
-Instinct review; see "1. Status". After that, the owner-directed design slice
-remains issue #93 step 2 below.
+Instinct review; see "1. Status". Issue #136 (missing-TIN warning on Reports
+and at the ERCA download) is implemented on
+`fix/issue-136-tin-export-warning` and also awaits Instinct review; see
+"1. Status". After those, the owner-directed design slice remains issue #93
+step 2 below.
 
 **Current owner-directed slice (issue #93 step 2):** "The status chip
 component, and finished stages look finished" — looks only, the second of
@@ -1762,7 +1811,27 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
+- 2026-12-05 — AI session (OpenCode) — Issue #136 on
+  `fix/issue-136-tin-export-warning` (from `origin/main` @ `b491e2d`): the
+  Reports page now shows one persistent teal inline notice beside the ERCA Tax
+  Report button when the selected run has a blank **frozen** payslip TIN,
+  naming every affected employee; the old flash/toast path is removed. Direct
+  `/reports/erca/<run_id>` downloads with a blank frozen TIN render the same
+  notice as a warning page with an explicit "Continue to download" link
+  (`?confirmed=1`); the Reports-page link already carries `confirmed=1` because
+  the notice is visible there, so the normal one-click download is unchanged.
+  The export is never blocked. Frozen TINs come from
+  `services/tin_compliance.py`, so a later employee-record TIN edit cannot
+  change the notice or the exported TIN. English/Amharic/Afaan Oromoo copy
+  added; am/om marked draft. Fail-first on clean `origin/main` @ `b491e2d`:
+  4 failed / 1 passed; focused 17 passed; affected slice 66 passed; full suite
+  2368 passed, 0 failed, 1 error, 275 skipped (the error is the runner's 120s
+  cap on untouched `test_pay_item_settings.py`, which also times out at 120s on
+  clean `origin/main` and passes standalone on both trees). SQLite only; no
+  schema change; PR only, not merged, awaiting Instinct review.
+
 - 2026-12-05 — Kilo — Issue #137: reworded `/settings/compliance` so it no longer looks statutory. Removed "Art. 10(6): first 10 working days" from `payroll_engine/templates/settings/compliance_deadlines.html`; relabelled ERCA/pension/PSSA day fields as an optional company date ("set by your company — binding for reminders, overdue and compliance score" when set; "Optional company date... informational only — confirm with your tax centre" when blank); prefill renders empty (not "None") for non-override companies; blank POST stores no override; 1-28 limit, disbursement and reminder window behaviour unchanged; `settings_bp.py` unchanged (override derived from `day`). Did not touch `compliance.py`, `dashboard.html`, reports, `tin_compliance.py` or `i18n.py`/`i18n_om.py`. New `tests/test_issue_137_compliance_settings.py` (6): fail-first on origin/main 4 failed / 1 passed, pass-after 6 passed. Full suite 2403 passed, 17 failed, 275 skipped — local full-suite shows failures in unrelated files on this machine; not seen on main CI. PR CI is the record. Ruff check/format clean. Branch `fix/issue-137-compliance-settings-wording` cut from `origin/main` @ `b491e2d`; committed and pushed; not merged, not deployed, awaiting Instinct's review.
+- 
 
 - 2026-12-05 — Kilo — Issue #133: completed the deadline-month fix on branch fix/issue-133-filing-deadlines. (a) Gated every consumer on the company-override flag: scheduled.check_deadlines_and_notify, inject_deadline_strip, services/trust.py, cockpits.py, cockpit.py and filing_workspace.py all show statutory dates but only mark overdue/red/push/strip for company overrides; added one test per consumer (no override + past statutory date → no push, no strip, no overdue, no red; override → binding behaviour). (b) Restored the old monthly ERCA reminder condition: override companies are pushed only when no payroll run exists this month. (c) Every caller of the deadline functions now passes the run’s real period start/end (period_end = last day of the run’s month); a test through a real caller proves runs dated 2026-12-01/15/31 give one deadline. (d) Real fail-first output shown against origin/main (all 5 new assertions fail there, pass on the branch, no import errors). (e) Fixed the 28 CI failures in test_deadline_strip.py, test_filing_workspace.py, test_issue_59_pilot_hardening.py and test_proactive.py (class A: tests encoded the old policy; updated to the new policy with override dates + separate no-override assertions; the dashboard Action Needed cards were also gated on override — class B). Those 4 files now 53 passed on the branch and 49 passed on a clean origin/main worktree; local full-suite failures in unrelated files appear on the Windows/dirty checkout and are not seen in CI — PR CI is the record. (f) Removed "Confirm with your tax centre" from the Disbursement card. (g) ruff format and ruff check clean on all changed files. Committed and pushed; not merged, not deployed, not practitioner accepted.
 - 2026-12-05 — AI session (OpenCode) — Issue #132 on

@@ -13,7 +13,7 @@ Tracks status of each filing component:
 from dataclasses import dataclass, field
 from datetime import date
 
-from payroll_engine.compliance import get_deadline_for_type
+from payroll_engine.compliance import _resolve_deadline, get_deadline_for_type, period_bounds
 
 # Filing statuses
 NOT_READY = 'not_ready'
@@ -116,8 +116,13 @@ def build_filing_workspace(run_id, company_id, db, models):
         payroll_step.action_label = 'Review Payroll'
     workspace.steps.append(payroll_step)
 
-    # Step 2: ERCA Tax Filing
-    erca_deadline = get_deadline_for_type(company, 'erca', run.run_date) if run.run_date else None
+    # Step 2: ERCA Tax Filing — statutory date shown, overdue only when binding (override).
+    erca_deadline = None
+    binding_erca = None
+    if run.run_date:
+        period_start, period_end = period_bounds(run.run_date)
+        erca_deadline = get_deadline_for_type(company, 'erca', period_start, period_end)
+        binding_erca = _resolve_deadline(company, 'erca', period_start, period_end)
     erca_record = FilingRecord.query.filter_by(company_id=company_id, filing_type='erca', period=period).first()
 
     if erca_record:
@@ -129,7 +134,7 @@ def build_filing_workspace(run_id, company_id, db, models):
             confirmation=erca_record.confirmation_number,
         )
     elif run.status in ('completed', 'locked'):
-        days_remaining = (erca_deadline - date.today()).days if erca_deadline else None
+        days_remaining = (binding_erca - date.today()).days if binding_erca else None
         erca_status = OVERDUE if days_remaining is not None and days_remaining < 0 else READY
         erca_step = FilingStep(
             name='ERCA Tax Filing',
@@ -149,8 +154,13 @@ def build_filing_workspace(run_id, company_id, db, models):
         )
     workspace.steps.append(erca_step)
 
-    # Step 3: Pension Remittance
-    pension_deadline = get_deadline_for_type(company, 'pension', run.run_date) if run.run_date else None
+    # Step 3: Pension Remittance — statutory date shown, overdue only when binding (override).
+    pension_deadline = None
+    binding_pension = None
+    if run.run_date:
+        period_start, period_end = period_bounds(run.run_date)
+        pension_deadline = get_deadline_for_type(company, 'pension', period_start, period_end)
+        binding_pension = _resolve_deadline(company, 'pension', period_start, period_end)
     pension_record = FilingRecord.query.filter_by(company_id=company_id, filing_type='pension', period=period).first()
 
     if pension_record:
@@ -162,7 +172,7 @@ def build_filing_workspace(run_id, company_id, db, models):
             confirmation=pension_record.confirmation_number,
         )
     elif run.status in ('completed', 'locked'):
-        days_remaining = (pension_deadline - date.today()).days if pension_deadline else None
+        days_remaining = (binding_pension - date.today()).days if binding_pension else None
         pension_status = OVERDUE if days_remaining is not None and days_remaining < 0 else READY
         pension_step = FilingStep(
             name='Pension Remittance',

@@ -10,7 +10,7 @@ from payroll_engine import db
 from payroll_engine.compliance import compute_compliance_score, get_status_message
 from payroll_engine.ethiopian_calendar import format_ethiopian_period
 from payroll_engine.models import Company, Employee, OvertimeEntry, PayrollRun, Payslip, User
-from payroll_engine.payroll_periods import payroll_date_for_run, select_completed_payroll_run
+from payroll_engine.payroll_periods import select_completed_payroll_run
 
 main = Blueprint('main', __name__)
 
@@ -125,9 +125,18 @@ def companies_dashboard():
             last_gross = sum(p.gross_salary for p in payslips)
             last_net = sum(p.net_pay for p in payslips)
 
-        # Upcoming deadlines
-        payroll_date = payroll_date_for_run(latest_run)
-        deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date)
+        # Upcoming deadlines — Issue #133: real period start/end from the run.
+        if latest_run:
+            from payroll_engine.compliance import period_bounds
+
+            period_start, period_end = period_bounds(latest_run.run_date)
+            payroll_date = period_end.isoformat()
+        else:
+            period_start = period_end = None
+            payroll_date = date.today().isoformat()
+        deadlines = get_upcoming_deadlines(
+            company=company, payroll_date=payroll_date, period_start=period_start, period_end=period_end
+        )
 
         # Role for this company
         role = current_user.get_role_for_company(company.id)
@@ -224,15 +233,26 @@ def index():
         PayrollRun.query.filter_by(company_id=company.id).order_by(PayrollRun.created_at.desc()).limit(5).all()
     )
 
-    # Use selected run for compliance scoring
-    payroll_date_str = payroll_date_for_run(selected_run)
-    score, status = compute_compliance_score(company=company, payroll_date=payroll_date_str)
+    # Use selected run for compliance scoring — Issue #133: real period start/end.
+    if selected_run:
+        from payroll_engine.compliance import period_bounds
+
+        period_start, period_end = period_bounds(selected_run.run_date)
+        payroll_date_str = period_end.isoformat()
+    else:
+        period_start = period_end = None
+        payroll_date_str = date.today().isoformat()
+    score, status = compute_compliance_score(
+        company=company, payroll_date=payroll_date_str, period_start=period_start, period_end=period_end
+    )
     status_msg = get_status_message(status)
 
     # Get upcoming deadlines based on selected period
     from payroll_engine.compliance import get_upcoming_deadlines
 
-    deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date_str)
+    deadlines = get_upcoming_deadlines(
+        company=company, payroll_date=payroll_date_str, period_start=period_start, period_end=period_end
+    )
 
     # Overtime summary for current month (eager-load employee to avoid N+1)
     from sqlalchemy.orm import joinedload

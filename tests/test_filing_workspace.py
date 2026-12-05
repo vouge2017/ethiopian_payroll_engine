@@ -55,10 +55,17 @@ def _make_run(run_id=1, period='2018-10', company_id=1, status='completed', run_
     return run
 
 
-def _make_company(company_id=1):
+def _make_company(company_id=1, deadlines=None):
     company = MagicMock()
     company.id = company_id
-    company.compliance_deadlines = {}
+    # Default: company override dates (binding) so the old override behaviour
+    # is still exercised. Pass deadlines={} for the statutory (no-override) case.
+    if deadlines is None:
+        deadlines = {
+            'erca': {'day': 25, 'enabled': True},
+            'pension': {'day': 25, 'enabled': True},
+        }
+    company.compliance_deadlines = deadlines
     return company
 
 
@@ -67,15 +74,8 @@ def _setup(run, company, filing_records=None, deadline_days=None):
     mock_db = MagicMock()
     mock_models = MagicMock()
 
-    # Run lookup
-    def session_get(model, id):
-        if id == run.id:
-            return run
-        if id == company.id:
-            return company
-        return None
-
-    mock_db.session.get.side_effect = session_get
+    # build_filing_workspace only uses session.get for the Company lookup.
+    mock_db.session.get.return_value = company
 
     # PayrollRun query (for build_filing_workspace)
     def payrollrun_filter_by(**kwargs):
@@ -368,3 +368,18 @@ def test_filing_deadline_boundary(mock_deadline, filing_clock, today, expected, 
         assert step.status == expected
         assert step.days_remaining == days
     assert workspace.has_overdue is (expected == OVERDUE)
+
+
+@patch('payroll_engine.filing_workspace.get_deadline_for_type')
+def test_no_override_statutory_not_overdue(mock_deadline, filing_clock):
+    """Issue #133: a statutory default (no company override) is never overdue."""
+    filing_clock.current = date(2026, 9, 26)
+    mock_deadline.return_value = date(2026, 9, 25)
+    run = _make_run(status='completed')
+    company = _make_company(deadlines={})
+    mock_db, mock_models = _setup(run, company)
+    workspace = build_filing_workspace(1, 1, mock_db, mock_models)
+    for name in ('ERCA Tax Filing', 'Pension Remittance'):
+        step = next(s for s in workspace.steps if s.name == name)
+        assert step.status != OVERDUE
+    assert workspace.has_overdue is False

@@ -12,6 +12,14 @@ Uses APScheduler or can be triggered via cron/heartbeat.
 import logging
 from datetime import date, datetime
 
+from payroll_engine.compliance import (
+    get_company_deadlines,
+    get_deadline_for_type,
+    get_upcoming_deadlines,
+    period_bounds,
+)
+from payroll_engine.push import notify_deadline_approaching, send_push_notification
+
 logger = logging.getLogger('payroll_engine.scheduled')
 
 
@@ -21,9 +29,7 @@ def check_deadlines_and_notify():
     Run this daily via heartbeat or cron.
     """
     from payroll_engine import db
-    from payroll_engine.compliance import get_upcoming_deadlines
     from payroll_engine.models import Company, PayrollRun, User
-    from payroll_engine.push import notify_deadline_approaching
 
     date.today()
     companies = Company.query.all()
@@ -39,8 +45,12 @@ def check_deadlines_and_notify():
         if not latest_run:
             continue
 
-        payroll_date = latest_run.run_date.isoformat()
-        deadlines = get_upcoming_deadlines(company=company, payroll_date=payroll_date)
+        # Issue #133: real period start/end from the run.
+        period_start, period_end = period_bounds(latest_run.run_date)
+        payroll_date = period_end.isoformat()
+        deadlines = get_upcoming_deadlines(
+            company=company, payroll_date=payroll_date, period_start=period_start, period_end=period_end
+        )
 
         # Get company owners
         owners = (
@@ -56,13 +66,17 @@ def check_deadlines_and_notify():
         company_deadlines = get_company_deadlines(company)
         reminder_days = company_deadlines.get('_reminder_days_before', 3)
 
-        # Check each deadline
+        # Check each deadline — skip non-override (statutory defaults are informational only).
         deadline_checks = []
         for key, value in deadlines.items():
-            if key.endswith('_days_left'):
-                ftype = key.replace('_days_left', '')
-                label = company_deadlines.get(ftype, {}).get('label', ftype.upper())
-                deadline_checks.append((label, value))
+            if not key.endswith('_days_left'):
+                continue
+            ftype = key.replace('_days_left', '')
+            # Statutory defaults are informational only — no binding reminders.
+            if not deadlines.get(f'{ftype}_override'):
+                continue
+            label = company_deadlines.get(ftype, {}).get('label', ftype.upper())
+            deadline_checks.append((label, value))
 
         for deadline_name, days_left in deadline_checks:
             if 0 < days_left <= reminder_days:  # Due within reminder window
@@ -75,11 +89,13 @@ def generate_monthly_erca_reminder():
     """Generate ERCA filing reminder on 20th of each month.
 
     Called by cron or heartbeat on the 20th.
+
+    Company override dates keep current behaviour: for override companies,
+    push only when no payroll run exists this month (old monthly ERCA
+    reminder condition). Statutory defaults are informational only.
     """
     from payroll_engine import db
-    from payroll_engine.ethiopian_calendar import format_ethiopian_period
     from payroll_engine.models import Company, PayrollRun, User
-    from payroll_engine.push import send_push_notification
 
     today = date.today()
     if today.day != 20:
@@ -88,7 +104,13 @@ def generate_monthly_erca_reminder():
     companies = Company.query.all()
 
     for company in companies:
-        # Check if current month payroll is completed
+        company_deadlines = get_company_deadlines(company)
+        erca_cfg = company_deadlines.get('erca', {})
+        # Statutory defaults are informational only — no binding reminder for them.
+        if not erca_cfg.get('override'):
+            continue
+
+        # Old monthly ERCA reminder condition: push only if no payroll run this month.
         current_month_run = PayrollRun.query.filter(
             PayrollRun.company_id == company.id,
             PayrollRun.status == 'completed',
@@ -96,23 +118,29 @@ def generate_monthly_erca_reminder():
             db.extract('month', PayrollRun.run_date) == today.month,
         ).first()
 
-        if not current_month_run:
-            # No payroll run this month — remind owner
-            owners = (
-                db.session.query(User)
-                .join(User.companies)
-                .filter(User.companies.any(company_id=company.id), User.role == 'owner')
-                .all()
-            )
+        if current_month_run:
+            continue  # Payroll run this month — no reminder needed.
 
-            for owner in owners:
-                send_push_notification(
-                    user_id=owner.id,
-                    title='ERCA Filing Due',
-                    body=f'Run payroll for {format_ethiopian_period(today)} — ERCA filing due on the 25th.',
-                    url='/payroll/spreadsheet',
-                    notif_type='deadline',
-                )
+        # No payroll run this month — remind owner of the ERCA deadline.
+        period_start, period_end = period_bounds(today)
+        erca_deadline = get_deadline_for_type(company, 'erca', period_start, period_end)
+
+        owners = (
+            db.session.query(User)
+            .join(User.companies)
+            .filter(User.companies.any(company_id=company.id), User.role == 'owner')
+            .all()
+        )
+
+        for owner in owners:
+            body = f'ERCA filing due {erca_deadline.isoformat() if erca_deadline else "soon"}. Confirm with your tax centre.'
+            send_push_notification(
+                user_id=owner.id,
+                title='ERCA Filing Due',
+                body=body,
+                url='/payroll/spreadsheet',
+                notif_type='deadline',
+            )
 
 
 def generate_payroll_summary_email(company_id, run_id):

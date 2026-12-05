@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 
-from payroll_engine.compliance import get_deadline_for_type
+from payroll_engine.compliance import _resolve_deadline, get_deadline_for_type, period_bounds
 
 logger = logging.getLogger(__name__)
 from payroll_engine import trust_cache
@@ -195,11 +195,13 @@ def build_cockpit(company_id, db, models):
             )
         )
 
-    # Check filing deadlines
+    # Check filing deadlines — statutory date shown, overdue only when binding (override).
     if latest_run.run_date:
-        erca_deadline = get_deadline_for_type(company, 'erca', latest_run.run_date)
-        if erca_deadline:
-            days_left = (erca_deadline - date.today()).days
+        period_start, period_end = period_bounds(latest_run.run_date)
+        erca_deadline = get_deadline_for_type(company, 'erca', period_start, period_end)
+        binding_erca = _resolve_deadline(company, 'erca', period_start, period_end)
+        if binding_erca:
+            days_left = (binding_erca - date.today()).days
             if days_left < 0:
                 cockpit.attention_items.append(
                     AttentionItem(

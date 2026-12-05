@@ -62,14 +62,20 @@ def client(app, company):
     return c
 
 
-def _patch_deadlines(monkeypatch, days_by_type):
-    """Supply deadline data directly; the strip must pick from these groups."""
+def _patch_deadlines(monkeypatch, days_by_type, override=True):
+    """Supply deadline data directly; the strip must pick from these groups.
+
+    ``override=True`` simulates a company override (binding deadline, strip
+    shows). ``override=False`` simulates a statutory default (informational
+    only, no strip) per the Issue #133 policy.
+    """
     payload = {}
     for ftype, days in days_by_type.items():
         due = date.today() + timedelta(days=days)
         payload[f'{ftype}_deadline'] = due.isoformat()
         payload[f'{ftype}_days_left'] = days
         payload[f'{ftype}_status'] = 'danger' if days < 0 else ('warning' if days <= 3 else 'success')
+        payload[f'{ftype}_override'] = override
 
     monkeypatch.setattr(compliance, 'get_upcoming_deadlines', lambda **kwargs: dict(payload))
 
@@ -148,6 +154,16 @@ def test_nothing_due_shows_no_strip(monkeypatch, client):
 
     assert STRIP not in body
     assert 'deadline-strip__headline' not in body
+
+
+def test_no_override_statutory_shows_no_strip(monkeypatch, client):
+    """Issue #133: a statutory default (no company override) must NOT show a strip."""
+    _patch_deadlines(monkeypatch, {'erca': -22, 'pension': 1}, override=False)
+    body = _body(client)
+
+    assert STRIP not in body
+    assert 'deadline-strip__headline' not in body
+    assert 'ERCA Tax Filing is 22 days overdue' not in body
 
 
 def test_old_stacked_deadline_alert_markup_is_gone(monkeypatch, client):

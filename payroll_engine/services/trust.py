@@ -10,6 +10,8 @@ Every function in this module answers one of the five trust questions:
 
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from payroll_engine.compliance import _resolve_deadline, get_deadline_for_type, period_bounds
+
 
 def _D(value) -> Decimal:
     """Safely convert to Decimal."""
@@ -332,7 +334,6 @@ def get_filing_progress(company_id: int, period: str | None = None) -> dict:
     """
     from datetime import date as _date
 
-    from payroll_engine.compliance import get_deadline_for_type
     from payroll_engine.models import Company, FilingRecord, PayrollRun
 
     # Get the most recent completed run
@@ -352,6 +353,9 @@ def get_filing_progress(company_id: int, period: str | None = None) -> dict:
 
     company = Company.query.get(company_id)
     today = _date.today()
+
+    # Period start/end for the Issue #133 salary-month rule.
+    period_start, period_end = period_bounds(run.run_date)
 
     # Build filing steps
     steps = []
@@ -377,15 +381,16 @@ def get_filing_progress(company_id: int, period: str | None = None) -> dict:
         }
     )
 
-    # Step 3: ERCA filing
-    erca_deadline = get_deadline_for_type(company, 'erca', run.run_date)
+    # Step 3: ERCA filing — statutory date shown, but overdue only when binding (override).
+    erca_deadline = get_deadline_for_type(company, 'erca', period_start, period_end)
+    binding_erca = _resolve_deadline(company, 'erca', period_start, period_end)
     try:
         erca_record = FilingRecord.query.filter_by(company_id=company_id, filing_type='erca', period=run.period).first()
     except Exception:
         erca_record = None
 
-    erca_status = 'done' if erca_record else ('overdue' if erca_deadline and today > erca_deadline else 'pending')
-    erca_days = (erca_deadline - today).days if erca_deadline else None
+    erca_status = 'done' if erca_record else ('overdue' if binding_erca and today > binding_erca else 'pending')
+    erca_days = (binding_erca - today).days if binding_erca else None
 
     steps.append(
         {
@@ -401,8 +406,9 @@ def get_filing_progress(company_id: int, period: str | None = None) -> dict:
         }
     )
 
-    # Step 4: Pension remittance
-    pension_deadline = get_deadline_for_type(company, 'pension', run.run_date)
+    # Step 4: Pension remittance — statutory date shown, overdue only when binding (override).
+    pension_deadline = get_deadline_for_type(company, 'pension', period_start, period_end)
+    binding_pension = _resolve_deadline(company, 'pension', period_start, period_end)
     try:
         pension_record = FilingRecord.query.filter_by(
             company_id=company_id, filing_type='pension', period=run.period
@@ -411,9 +417,9 @@ def get_filing_progress(company_id: int, period: str | None = None) -> dict:
         pension_record = None
 
     pension_status = (
-        'done' if pension_record else ('overdue' if pension_deadline and today > pension_deadline else 'pending')
+        'done' if pension_record else ('overdue' if binding_pension and today > binding_pension else 'pending')
     )
-    pension_days = (pension_deadline - today).days if pension_deadline else None
+    pension_days = (binding_pension - today).days if binding_pension else None
 
     steps.append(
         {

@@ -88,6 +88,10 @@
               {% set next = dashboard.owner.filing_deadlines|sort(attribute='days_remaining')|first %}
               <div class="fs-5 fw-semibold">{{ next.type|upper }}</div>
               <small class="text-muted">{{ next.deadline }} ({{ next.days_remaining }} days)</small>
+              <br><small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+              {% if company and (company.compliance_deadlines or {}).get(next.type, {}).get('day') is not none %}
+              <small class="text-info d-block">{{ _('deadline_set_by_company') }}</small>
+              {% endif %}
             {% else %}
               <div class="fs-5 text-muted">No deadlines</div>
             {% endif %}

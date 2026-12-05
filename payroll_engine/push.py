@@ -170,7 +170,7 @@ def notify_deadline_approaching(user_id, deadline_name, days_left):
     send_push_notification(
         user_id=user_id,
         title='Deadline Approaching',
-        body=f'{deadline_name} is due in {days_left} days.',
+        body=f'{deadline_name} is due in {days_left} days. Confirm with your tax centre.',
         url='/reports',
         notif_type='deadline',
     )

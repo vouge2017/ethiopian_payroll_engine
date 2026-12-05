@@ -39,6 +39,7 @@
         Next deadline: <strong>{{ workspace.next_deadline }}</strong>
         ({{ workspace.next_deadline_days }} days remaining)
       </small>
+      <br><small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
       {% endif %}
     </div>
   </div>
@@ -85,7 +86,12 @@
             {% elif step.status == 'overdue' %}
               <span class="text-danger fw-semibold small">Overdue</span>
               {% if step.deadline %}
+                {% set ftype = 'erca' if step.name == 'ERCA Tax Filing' else 'pension' if step.name == 'Pension Remittance' else None %}
                 <br><small class="text-danger">Deadline was {{ step.deadline }}</small>
+                <br><small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+                {% if company and ftype and (company.compliance_deadlines or {}).get(ftype, {}).get('day') is not none %}
+                <small class="text-info d-block">{{ _('deadline_set_by_company') }}</small>
+                {% endif %}
               {% endif %}
             {% elif step.status == 'ready' %}
               {% if step.action_url %}
@@ -94,12 +100,17 @@
                 </a>
               {% endif %}
               {% if step.deadline %}
+                {% set ftype = 'erca' if step.name == 'ERCA Tax Filing' else 'pension' if step.name == 'Pension Remittance' else None %}
                 <br><small class="text-muted">
                   Deadline: {{ step.deadline }}
                   {% if step.days_remaining is not none %}
                     ({{ step.days_remaining }} days)
                   {% endif %}
                 </small>
+                <br><small class="text-muted d-block">{{ _('confirm_with_tax_centre') }}</small>
+                {% if company and ftype and (company.compliance_deadlines or {}).get(ftype, {}).get('day') is not none %}
+                <small class="text-info d-block">{{ _('deadline_set_by_company') }}</small>
+                {% endif %}
               {% endif %}
             {% else %}
               <small class="text-muted">{{ step.detail or 'Waiting' }}</small>

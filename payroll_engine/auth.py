@@ -491,6 +491,9 @@ def setup_profile():
         current_user.last_name = last_name
         current_user.company_id = company.id
         current_user.must_complete_profile = False
+        from payroll_engine.shared import get_or_create_company_membership
+
+        get_or_create_company_membership(current_user, company.id)
 
         try:
             db.session.commit()
@@ -673,6 +676,10 @@ def google_register():
         )
         user.set_password(User._generate_temp_password())
         db.session.add(user)
+        db.session.flush()
+        from payroll_engine.shared import get_or_create_company_membership
+
+        get_or_create_company_membership(user, company.id)
         db.session.commit()
 
         # Clear session

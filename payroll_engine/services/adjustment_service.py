@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from payroll_engine.services.correction_context import frozen_tax, money
+from payroll_engine.shared import get_or_create_company_membership
 
 
 @dataclass
@@ -94,7 +95,7 @@ def _fingerprint(original):
 
 def _actor(db, models, company_id, user_id, roles):
     actor = db.session.get(models.User, user_id)
-    membership = models.UserCompany.query.filter_by(user_id=user_id, company_id=company_id).with_for_update().first()
+    membership = get_or_create_company_membership(actor, company_id, for_update=True)
     if actor is None or membership is None or membership.role not in roles:
         raise ValueError('You do not have permission for this company or action.')
 

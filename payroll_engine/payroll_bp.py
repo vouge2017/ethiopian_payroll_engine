@@ -71,7 +71,12 @@ payroll_bp = Blueprint('payroll', __name__)
 # Import shared helpers (single source of truth — no duplicates)
 import contextlib
 
-from payroll_engine.shared import _company_id, create_audit_log, role_required
+from payroll_engine.shared import (
+    _company_id,
+    create_audit_log,
+    get_or_create_company_membership,
+    role_required,
+)
 
 # ──────────────────────────────────────────────────────────────────────
 # Payroll Wizard API Endpoints
@@ -1267,11 +1272,13 @@ def undo_approval(run_id):
 
 
 def _correction_membership():
-    from payroll_engine.models import UserCompany
-
-    membership = UserCompany.query.filter_by(user_id=current_user.id, company_id=_company_id()).first()
+    membership = get_or_create_company_membership(current_user, _company_id())
     if membership is None or membership.role not in ('owner', 'accountant'):
         abort(403)
+    if request.method == 'GET':
+        # Persist the implicit legacy membership for read-only visits; write
+        # routes keep it in the service transaction that follows.
+        db.session.commit()
     return membership
 
 

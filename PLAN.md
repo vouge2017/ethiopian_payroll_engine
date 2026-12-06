@@ -7,6 +7,43 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+ ### Issue #138: self-registered owners can open Adjustments (branch `fix/issue-138-owner-adjustments-membership`, 2026-12-05)
+
+- State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
+  `b491e2d9faff9ffebdc697880d5c23eefb8ffd2e` and merged with `origin/main` @
+  `943775d`; implementation commit
+  `899159a9e72b26ddaaa1b98cbc2f2f0b564c3d0e`; not merged to main, not deployed,
+  awaiting Instinct's review.
+- What changed: `shared.get_or_create_company_membership()` is the one helper
+  for the effective membership of the current company. It returns the existing
+  `UserCompany` row, or materialises the legacy default-company row once when
+  `user.company_id == company_id` (the same rule as
+  `User.get_role_for_company`). It uses a savepoint, so write callers keep the
+  row in their transaction while read-only correction visits commit it.
+  `payroll_bp._correction_membership()` and
+  `services/adjustment_service._actor()` both use it. The normal
+  registration/profile-completion paths (`auth.setup_profile()` and
+  `auth.google_register()`) now create the owner row too. Only the user's own
+  default company is ever created: an employee, another company's user, a
+  removed member (whose default company is cleared) and a stale active-company
+  session still get 403, and no foreign row is created.
+- Tests: new `tests/test_issue_138_owner_adjustments.py` (7). Fail-first on a
+  clean `origin/main` worktree @ `b491e2d`: **4 failed, 3 passed**; the 3
+  passes are the employee, accountant-approval and removed-member guards.
+  Focused after: **7 passed**; correction slice
+  (`test_issue_138_owner_adjustments`, `test_adjustment`,
+  `test_correction_math`): **26 passed**; auth/onboarding/tenancy slice:
+  **101 passed**. Full suite (`python -X utf8 run_tests.py --continue`):
+  **2355 passed, 15 failed, 1 errors, 275 skipped**. Local full-suite shows
+  failures in unrelated files on this machine, not seen on main CI. PR CI is
+  the record.
+- No migration or schema change; Alembic head unchanged. Money rules,
+  correction arithmetic, approval rule and audit rows are unchanged.
+- Limits: SQLite only; `tests/test_pg_corrections.py` skips locally without
+  `TEST_DATABASE_URL`. The existing PG removed-membership test now models the
+  real removal route (delete row and clear the default company) and asserts no
+  row is recreated.
+  
 ### Issue #136: missing-TIN warning on Reports and at ERCA download (branch `fix/issue-136-tin-export-warning`, 2026-12-05)
 
 - State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
@@ -52,7 +89,7 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 - Limits: SQLite only; no schema or migration change, so no new PostgreSQL
   proof was required. Pages were checked through the Flask test client, not a
   real browser. No merge or deploy.
-
+ 
 ### Issue #133: PAYE and pension filing deadlines = Ethiopian salary month end + 30 days (branch `fix/issue-133-filing-deadlines`, 2026-12-04)
 
 - State: implemented, locally tested on SQLite. Pushed, not merged, not deployed, awaiting Instinct's review. Cut from `origin/main` @ `dce045f`.
@@ -1548,6 +1585,11 @@ second review; Q1 is the PAYE-on-gross answer).
 
 ## 2. Now
 
+**Owner-directed issue #138 (2026-12-05):** self-registered owners can open
+Adjustments and use corrections. Implemented on
+`fix/issue-138-owner-adjustments-membership`; see "1. Status". It is the
+current review item; the issue #93 step 2 design slice below resumes after it.
+
 **Review queue (2026-12-05):** issue #132 (missing-TIN confirmation and audit)
 is implemented on `fix/issue-132-missing-tin-confirm` at `407bc94` and awaits
 Instinct review; see "1. Status". Issue #136 (missing-TIN warning on Reports
@@ -1811,6 +1853,19 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
+ - 2026-12-05 — AI session (OpenCode) — Issue #138 on
+  `fix/issue-138-owner-adjustments-membership` (from `origin/main` @ `b491e2d`):
+  one shared effective-membership helper creates the legacy default-company
+  `UserCompany` row idempotently, used by `_correction_membership` and the
+  correction service `_actor`; registration/profile completion now creates the
+  owner row. Fail-first 4 failed / 3 passed on clean main; focused 7 passed;
+  correction slice 26 passed; auth/tenancy slice 101 passed; full suite
+  2355 passed / 15 failed / 1 error / 275 skipped. Local full-suite shows
+  failures in unrelated files on this machine, not seen on main CI. PR CI is
+  the record. Ruff clean; no migration. Not merged; awaiting Instinct review.
+  Merged `origin/main` @ `943775d`; only `PLAN.md` conflicted and both sides
+  were kept.
+ 
 - 2026-12-05 — AI session (OpenCode) — Issue #136 on
   `fix/issue-136-tin-export-warning` (from `origin/main` @ `b491e2d`): the
   Reports page now shows one persistent teal inline notice beside the ERCA Tax
@@ -1829,7 +1884,7 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   cap on untouched `test_pay_item_settings.py`, which also times out at 120s on
   clean `origin/main` and passes standalone on both trees). SQLite only; no
   schema change; PR only, not merged, awaiting Instinct review.
-
+ 
 - 2026-12-05 — Kilo — Issue #137: reworded `/settings/compliance` so it no longer looks statutory. Removed "Art. 10(6): first 10 working days" from `payroll_engine/templates/settings/compliance_deadlines.html`; relabelled ERCA/pension/PSSA day fields as an optional company date ("set by your company — binding for reminders, overdue and compliance score" when set; "Optional company date... informational only — confirm with your tax centre" when blank); prefill renders empty (not "None") for non-override companies; blank POST stores no override; 1-28 limit, disbursement and reminder window behaviour unchanged; `settings_bp.py` unchanged (override derived from `day`). Did not touch `compliance.py`, `dashboard.html`, reports, `tin_compliance.py` or `i18n.py`/`i18n_om.py`. New `tests/test_issue_137_compliance_settings.py` (6): fail-first on origin/main 4 failed / 1 passed, pass-after 6 passed. Full suite 2403 passed, 17 failed, 275 skipped — local full-suite shows failures in unrelated files on this machine; not seen on main CI. PR CI is the record. Ruff check/format clean. Branch `fix/issue-137-compliance-settings-wording` cut from `origin/main` @ `b491e2d`; committed and pushed; not merged, not deployed, awaiting Instinct's review.
 - 
 

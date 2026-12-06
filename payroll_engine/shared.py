@@ -7,6 +7,7 @@ from functools import wraps
 
 from flask import abort, flash, request, session
 from flask_login import current_user
+from sqlalchemy.exc import IntegrityError
 
 from payroll_engine import db
 from payroll_engine.models import AuditLog
@@ -15,6 +16,45 @@ from payroll_engine.models import AuditLog
 def _company_id():
     """Return the session-scoped active company ID, falling back to user default."""
     return session.get('active_company_id', current_user.company_id)
+
+
+def get_or_create_company_membership(user, company_id, *, for_update=False):
+    """Return the user's effective membership for a company.
+
+    Page-level role checks fall back to the legacy ``User.role`` for the
+    user's default company (``User.get_role_for_company``). Membership checks
+    that need a row use the same rule and materialise the implicit row once.
+    Only the user's own default company is ever created; another company, a
+    removed member or a stale active-company session gets None.
+
+    Callers inside a write transaction keep the new row in that transaction
+    (a flush/savepoint, no commit). Read-only callers commit explicitly.
+    """
+    from payroll_engine.models import UserCompany
+
+    if user is None or company_id is None:
+        return None
+    query = UserCompany.query.filter_by(user_id=user.id, company_id=company_id)
+    if for_update:
+        query = query.with_for_update()
+    membership = query.first()
+    if membership is not None:
+        return membership
+    if user.company_id != company_id:
+        return None
+    membership = UserCompany(user_id=user.id, company_id=company_id, role=user.role)
+    try:
+        with db.session.begin_nested():
+            db.session.add(membership)
+    except IntegrityError:
+        # A concurrent request created the row first; reuse it.
+        query = UserCompany.query.filter_by(user_id=user.id, company_id=company_id)
+        if for_update:
+            query = query.with_for_update()
+        membership = query.first()
+        if membership is None:
+            raise
+    return membership
 
 
 def get_tenant_or_404(model, record_id, company_id=None):

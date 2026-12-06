@@ -342,12 +342,16 @@ def test_second_correction_uses_cumulative_period_and_removed_membership_denied(
         assert models.Payslip.query.filter_by(company_id=ids['company'], payslip_type='adjustment').count() == 2
         membership = models.UserCompany.query.filter_by(company_id=ids['company'], user_id=ids['owner']).one()
         db.session.delete(membership)
+        # The real removal route also clears the user's default company; the
+        # legacy fallback must not recreate access from a deleted membership.
+        db.session.get(models.User, ids['owner']).company_id = None
         db.session.commit()
     assert client.get(f'/payroll/{ids["run"]}/adjustments').status_code == 403
     assert client.get(f'/payroll/{ids["run"]}/adjustment-bank-file').status_code == 403
     assert client.post(f'/payroll/{ids["run"]}/corrections/{second}/approve').status_code == 403
     with app.app_context():
         assert not decide_adjustment(db, models, ids['run'], ids['company'], second, ids['owner']).success
+        assert models.UserCompany.query.filter_by(company_id=ids['company'], user_id=ids['owner']).count() == 0
 
 
 def test_paid_correction_and_invalid_frozen_account_are_excluded_safely(payroll):

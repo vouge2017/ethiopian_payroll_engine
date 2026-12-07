@@ -123,7 +123,7 @@
 async function removeTeamMember(userId, btn) {
     if (!confirm('Remove this team member?')) return;
     try {
-        const data = await EthioPayroll.ajax(`/settings/team/${userId}/remove`, { method: 'POST' });
+        const data = await EthioPayroll.ajax(`/settings/team/remove/${userId}`, { method: 'POST' });
         EthioPayroll.toast(data.message, 'success');
         const row = btn.closest('tr');
         if (row) { row.style.transition = 'opacity 0.3s'; row.style.opacity = '0'; setTimeout(() => row.remove(), 300); }

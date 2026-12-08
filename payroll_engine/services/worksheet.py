@@ -13,9 +13,13 @@ OT_FIELDS = ('ot_day', 'ot_night', 'ot_holiday', 'ot_rest')
 
 
 def parse_changes(form, company_id):
-    period_start = date.today().replace(day=1)
-    if form.get('period_start') != period_start.isoformat():
-        raise ValueError('The payroll month changed. Reload the worksheet before saving.')
+    period_start_str = form.get('period_start')
+    if not period_start_str:
+        raise ValueError('Missing period_start in form.')
+    try:
+        period_start = date.fromisoformat(period_start_str)
+    except ValueError as err:
+        raise ValueError('Invalid period_start format.') from err
     try:
         ids = [int(value) for value in form.getlist('emp_id')]
     except ValueError:

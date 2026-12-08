@@ -19,7 +19,7 @@ this file, this file wins. Keep it short. Update it at the end of every session.
   `UserCompany` row, or materialises the legacy default-company row once when
   `user.company_id == company_id` (the same rule as
   `User.get_role_for_company`). It uses a savepoint, so write callers keep the
-  row in their transaction while read-only correction commits it.
+  row in their transaction while read-only correction visits commit it.
   `payroll_bp._correction_membership()` and
   `services/adjustment_service._actor()` both use it. The normal
   registration/profile-completion paths (`auth.setup_profile()` and
@@ -49,6 +49,7 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 - State: implemented, locally tested on SQLite. Branch cut from `origin/main`.
   All 9 focused tests pass on this branch; full test suite pending.
 - What changed: `payroll_engine/payroll_bp.py` routes overtime save to use `month_start` (first day of the edited month) instead of `date.today()`, with deterministic delete-by-exact-date at `OvertimeEntry.date == month_start`. `payroll_engine/services/worksheet.py` updated `parse_changes` to accept `period_start` from form. The GET route and `worksheet_review` route accept `period_start` query/form parameter (defaults to current month). Overtime entries are saved at deterministic `month_start` date; delete targets exact date match; only one spreadsheet row per employee/type/month persists at that date; employee-page entries at other dates remain untouched.
+- Same-date limitation (accepted): a spreadsheet save or autosave replaces any employee-page overtime entry for the same employee and overtime type dated exactly the 1st of the edited month, because OvertimeEntry has no source field. Employee-page entries at any other date are untouched. If perfect separation is ever wanted, that needs a source column (schema change) as a separate issue.
 - Tests: new `tests/test_issue_139_overtime_date_in_period.py` (9). All 9 focused tests pass on this branch. Summary: edit non-current month with hours saves entry inside that month; save twice gives exactly one spreadsheet entry; autosave equivalent; current month works unchanged; mixed source entries (employee-page explicit date + spreadsheet entry) coexist, total counted by review is sum of both; other type untouched; hours=0 removes only spreadsheet entry; explicit-date entries remain independent.
 - No migration or schema change; Alembic head unchanged.
 

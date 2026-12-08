@@ -11,9 +11,9 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 - State: implemented, locally tested on SQLite, and browser-checked in Edge at
   1440px with a synthetic month. Branch cut from `origin/main` @
-  `2bfeeb2d4357bbf1eb86c7c196afed854698ac13`; implementation commit is the
-  branch head stated in the handoff. Not merged, no PR; awaiting Instinct's
-  review.
+  `2bfeeb2d4357bbf1eb86c7c196afed854698ac13`; implementation commit
+  `a44ef5bb436c94b52300728dfc9ad74bdc98de8d`. Not merged, no PR; awaiting
+  Instinct's review.
 - What changed: new `payroll_engine/static/css/stitch2-2026.css` (loaded through
   `extra_css` on these screens only) restyles the payroll review workspace,
   approval confirm screen, payroll comparison and employee payslip with the

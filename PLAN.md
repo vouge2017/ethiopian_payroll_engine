@@ -39,14 +39,10 @@ this file, this file wins. Keep it short. Update it at the end of every session.
   form fields survive, and the rendered review/confirm/comparison/payslip
   screens carry it. Focused run with `test_missing_tin_confirm` and
   `test_design_tokens_2026`: **28 passed**. Full suite
-  (`python run_tests.py --continue`, Python 3.12.10, SQLite):
-  **2399 passed, 0 failed, 2 errors, 275 skipped** in 3282.6s; both errors are
-  the runner's 120s per-file cap on `test_item_versions.py` and
-  `test_missing_payroll_rules.py`, which pass standalone
-  (**27 passed in 35.60s** and **27 passed in 10.93s**), so the effective
-  result is **2453 passed, 0 failed, 0 errors, 275 skipped**. `ruff check`,
-  `ruff format --check` and `git diff --check` clean. Stylelint (`qa` toolchain,
-  `npm run lint:css`) clean on the new stylesheet.
+  (`python run_tests.py --continue`, Python 3.12.10, SQLite, no concurrent
+  work): **2453 passed, 0 failed, 0 errors, 275 skipped** in 2081.3s.
+  `ruff check`, `ruff format --check` and `git diff --check` clean. Stylelint
+  (`qa` toolchain, `npm run lint:css`) clean on the new stylesheet.
 - Limits: SQLite only; there is no schema, migration or money change, so no
   PostgreSQL proof was required. Screenshots are a local synthetic month, not
   practitioner acceptance. No merge, deploy or PR.
@@ -1921,10 +1917,8 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
    resolves the same tokens at runtime. No ids, form names, routes, models,
    money math, JS behaviour or i18n strings changed. New
    `tests/test_stitch2_screen_layer.py` (11); focused 28 passed; full suite
-   2399 passed / 0 failed / 2 errors (120s runner cap on
-   `test_item_versions.py` and `test_missing_payroll_rules.py`, both pass
-   standalone 27 + 27) / 275 skipped; effective 2453 passed, 0 failed,
-   0 errors. Ruff, format, stylelint and `git diff --check` clean. No PAYE
+   2453 passed / 0 failed / 0 errors / 275 skipped. Ruff, format, stylelint
+   and `git diff --check` clean. No PAYE
    drawer exists in the tree or history, so none was invented. Visual-only;
    not merged, awaiting Instinct review.
 

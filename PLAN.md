@@ -7,6 +7,50 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Owner-directed four-screen Stitch-2 restyle (branch `feat/4-screen-design-rebuild`, 2026-12-08)
+
+- State: implemented, locally tested on SQLite, and browser-checked in Edge at
+  1440px with a synthetic month. Branch cut from `origin/main` @
+  `2bfeeb2d4357bbf1eb86c7c196afed854698ac13`; implementation commit is the
+  branch head stated in the handoff. Not merged, no PR; awaiting Instinct's
+  review.
+- What changed: new `payroll_engine/static/css/stitch2-2026.css` (loaded through
+  `extra_css` on these screens only) restyles the payroll review workspace,
+  approval confirm screen, payroll comparison and employee payslip with the
+  second Stitch pack's layout furniture: deadline bar, step chips, summary
+  cards, advisory/attention boxes, findings, decision surfaces and chart
+  palette. Every colour is a `tokens-2026.css` variable: the teal
+  `--brand-primary` family for attention, current step and actions;
+  `--color-success` for approved; `--color-danger` for blocked. There are no
+  literal hex/rgb/hsl colours in the layer, and `body:has(.stitch2)` recolours
+  the global deadline strip only on these four screens. Net pay on the payslip
+  uses the brand teal band and hero card, not green, because green is reserved
+  for approved states. Comparison charts now resolve their existing palette
+  from the same tokens through a template-local `stitch2Color()` helper; the
+  data, chart type and behaviour are unchanged.
+- Templates: wrappers, class hooks, chips and cards only. No route, model,
+  migration, payroll math, JS behaviour, form field name or existing element id
+  changed; `monthly-payroll.css` was not edited. No i18n string content changed.
+- PAYE drawer finding: no PAYE explanation drawer or offcanvas exists in the
+  current tree or its history. Nothing was invented; the screens keep their
+  existing `<details>` expanders.
+- Tests: new `tests/test_stitch2_screen_layer.py` (11): token-only layer, all
+  four screens load and wrap the layer, protected ids/data hooks and approval
+  form fields survive, and the rendered review/confirm/comparison/payslip
+  screens carry it. Focused run with `test_missing_tin_confirm` and
+  `test_design_tokens_2026`: **28 passed**. Full suite
+  (`python run_tests.py --continue`, Python 3.12.10, SQLite):
+  **2399 passed, 0 failed, 2 errors, 275 skipped** in 3282.6s; both errors are
+  the runner's 120s per-file cap on `test_item_versions.py` and
+  `test_missing_payroll_rules.py`, which pass standalone
+  (**27 passed in 35.60s** and **27 passed in 10.93s**), so the effective
+  result is **2453 passed, 0 failed, 0 errors, 275 skipped**. `ruff check`,
+  `ruff format --check` and `git diff --check` clean. Stylelint (`qa` toolchain,
+  `npm run lint:css`) clean on the new stylesheet.
+- Limits: SQLite only; there is no schema, migration or money change, so no
+  PostgreSQL proof was required. Screenshots are a local synthetic month, not
+  practitioner acceptance. No merge, deploy or PR.
+
  ### Issue #138: self-registered owners can open Adjustments (branch `fix/issue-138-owner-adjustments-membership`, 2026-12-05)
 
 - State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
@@ -1594,6 +1638,12 @@ second review; Q1 is the PAYE-on-gross answer).
 
 ## 2. Now
 
+**Owner-directed 2026-12-08: four-screen Stitch-2 restyle.** The payroll review
+workspace, approval confirm, payroll comparison and employee payslip now use a
+scoped visual layer on `feat/4-screen-design-rebuild`; see "1. Status". It is
+visual-only, locally tested and waiting for Instinct's review. The review queue
+and issue #93 step 2 below are unchanged.
+
 **Owner-directed issue #138 (2026-12-05):** self-registered owners can open
 Adjustments and use corrections. Implemented on
 `fix/issue-138-owner-adjustments-membership`; see "1. Status". It is the
@@ -1861,6 +1911,22 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 ---
 
 ## 5. Log
+
+ - 2026-12-08 — AI session (OpenCode) — Owner-directed four-screen Stitch-2
+   restyle on `feat/4-screen-design-rebuild` (from `origin/main` @
+   `2bfeeb2`): added scoped `stitch2-2026.css` and wired the payroll review
+   workspace, approval confirm, payroll comparison and employee payslip to it.
+   Teal tokens for attention/deadlines/actions, green for approved, red for
+   blocked; no literal colours in the layer; comparison chart palette now
+   resolves the same tokens at runtime. No ids, form names, routes, models,
+   money math, JS behaviour or i18n strings changed. New
+   `tests/test_stitch2_screen_layer.py` (11); focused 28 passed; full suite
+   2399 passed / 0 failed / 2 errors (120s runner cap on
+   `test_item_versions.py` and `test_missing_payroll_rules.py`, both pass
+   standalone 27 + 27) / 275 skipped; effective 2453 passed, 0 failed,
+   0 errors. Ruff, format, stylelint and `git diff --check` clean. No PAYE
+   drawer exists in the tree or history, so none was invented. Visual-only;
+   not merged, awaiting Instinct review.
 
  - 2026-12-08 — AI session (OpenCode) — Issue #139 on
    `fix/issue-139-overtime-date-in-period`: spreadsheet overtime now uses

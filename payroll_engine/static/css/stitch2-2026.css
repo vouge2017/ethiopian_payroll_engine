@@ -1,0 +1,955 @@
+/* =============================================
+   STITCH 2 SCREEN LAYER — "Institutional Ledger"
+   Reference: second Stitch pack, recoloured to the EthioPayroll teal.
+   Loaded after tokens-2026.css and monthly-payroll.css on four screens only:
+   payroll review, approval confirm, run comparison and employee payslip.
+
+   Colour contract:
+   - every colour is a tokens-2026.css variable (no literal hex values)
+   - green  = approved        (--color-success / --color-success-light)
+   - red    = blocked         (--color-danger / --color-danger-light)
+   - teal   = attention, deadline, current step, primary action
+
+   Visual only. No layout behaviour, no id or form-name changes.
+   ============================================= */
+
+.stitch2 {
+    --stitch2-surface: var(--bg-primary);
+    --stitch2-canvas: var(--bg-secondary);
+    --stitch2-line: var(--border-light);
+    --stitch2-line-strong: var(--border-medium);
+    --stitch2-ink: var(--text-primary);
+    --stitch2-muted: var(--text-secondary);
+    --stitch2-faint: var(--text-tertiary);
+    --stitch2-teal: var(--brand-primary);
+    --stitch2-teal-dark: var(--brand-primary-hover);
+    --stitch2-teal-soft: var(--brand-primary-soft);
+    --stitch2-teal-line: var(--brand-primary-light);
+    --stitch2-approved: var(--color-success);
+    --stitch2-approved-soft: var(--color-success-light);
+    --stitch2-blocked: var(--color-danger);
+    --stitch2-blocked-soft: var(--color-danger-light);
+
+    color: var(--stitch2-ink);
+}
+
+.stitch2.comparison-view,
+.stitch2.payslip-view {
+    max-width: 1200px;
+    margin-inline: auto;
+}
+
+/* ---------- Deadline strip: teal replaces pine/gold on these screens ---------- */
+body:has(.stitch2) .deadline-strip {
+    background-color: var(--brand-primary-soft);
+    border-left-color: var(--brand-primary);
+    border-bottom: 1px solid var(--brand-primary-light);
+    color: var(--text-primary);
+}
+
+body:has(.stitch2) .deadline-strip__subline,
+body:has(.stitch2) .deadline-strip .text-muted {
+    color: var(--text-secondary) !important;
+    opacity: 1;
+}
+
+body:has(.stitch2) .deadline-strip .text-info {
+    color: var(--brand-primary-hover) !important;
+}
+
+body:has(.stitch2) .deadline-strip__chip.is-due-soon {
+    background-color: var(--brand-primary);
+    color: var(--text-inverse);
+}
+
+body:has(.stitch2) .deadline-strip__chip.is-overdue {
+    background-color: var(--color-danger-light);
+    color: var(--color-danger);
+}
+
+body:has(.stitch2) .deadline-strip__link {
+    background-color: var(--brand-primary);
+    color: var(--text-inverse);
+}
+
+body:has(.stitch2) .deadline-strip__link:hover {
+    background-color: var(--brand-primary-hover);
+    color: var(--text-inverse);
+}
+
+body:has(.stitch2) .deadline-strip__dismiss {
+    color: var(--text-secondary);
+}
+
+body:has(.stitch2) .deadline-strip__dismiss:hover {
+    background-color: var(--brand-primary-light);
+    color: var(--text-primary);
+}
+
+/* ---------- Top period bar ---------- */
+.stitch2 .monthly-period {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0;
+    margin: 0 0 20px;
+    padding: 0;
+    border: 1px solid var(--stitch2-line);
+    border-left: 4px solid var(--brand-primary);
+    border-radius: var(--radius-lg);
+    background: var(--stitch2-surface);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+}
+
+.stitch2 .monthly-period > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding: 13px 18px;
+}
+
+.stitch2 .monthly-period > div + div {
+    border-left: 1px solid var(--stitch2-line);
+}
+
+.stitch2 .monthly-period dt {
+    color: var(--stitch2-faint);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.stitch2 .monthly-period dd {
+    margin: 0;
+    color: var(--stitch2-ink);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+/* ---------- Chips ---------- */
+.stitch2-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border: 1px solid transparent;
+    border-radius: 9999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+}
+
+.stitch2-chip-teal {
+    background: var(--brand-primary-soft);
+    border-color: var(--brand-primary-light);
+    color: var(--brand-primary-hover);
+}
+
+.stitch2-chip-approved {
+    background: var(--color-success-light);
+    border-color: var(--color-success);
+    color: var(--color-success);
+}
+
+.stitch2-chip-blocked {
+    background: var(--color-danger-light);
+    border-color: var(--color-danger);
+    color: var(--color-danger);
+}
+
+.stitch2-chip-neutral {
+    background: var(--bg-secondary);
+    border-color: var(--border-light);
+    color: var(--text-secondary);
+}
+
+/* ---------- Headings and section furniture ---------- */
+.stitch2 .monthly-heading h1,
+.stitch2 .payslip-title {
+    font-family: var(--font-heading);
+    letter-spacing: -0.02em;
+}
+
+.stitch2 .monthly-heading h1 {
+    font-size: clamp(1.55rem, 2.6vw, 2rem);
+    font-weight: 700;
+}
+
+.stitch2 .monthly-eyebrow {
+    color: var(--brand-primary);
+    font-size: 0.6875rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.stitch2 .card {
+    border: 1px solid var(--stitch2-line);
+    border-radius: var(--radius-lg);
+    background: var(--stitch2-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.stitch2 .card-header {
+    border-bottom: 1px solid var(--stitch2-line);
+    background: var(--stitch2-surface);
+}
+
+.stitch2 .card-header h5,
+.stitch2 .card-header h6 {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.stitch2 .card-body h2 {
+    color: var(--stitch2-ink);
+    font-size: 1.05rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.stitch2 .bg-light {
+    background-color: var(--bg-secondary) !important;
+}
+
+/* ---------- Advisory / attention / blocked surfaces ---------- */
+.stitch2 .stitch2-advisory {
+    padding: 16px 18px;
+    border: 1px solid var(--brand-primary-light);
+    border-left: 4px solid var(--brand-primary);
+    border-radius: var(--radius-lg);
+    background: var(--brand-primary-soft);
+    box-shadow: var(--shadow-sm);
+}
+
+.stitch2 .stitch2-advisory p {
+    margin: 6px 0 0;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
+.stitch2 .stitch2-advisory p:first-child {
+    margin-top: 0;
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.stitch2 .stitch2-attention-box {
+    border-color: var(--brand-primary-light) !important;
+    background: var(--brand-primary-soft);
+}
+
+.stitch2 .alert {
+    border-width: 1px;
+    border-radius: var(--radius-lg);
+}
+
+.stitch2 .alert-warning,
+.stitch2 .alert-info {
+    border-color: var(--brand-primary-light);
+    border-left: 4px solid var(--brand-primary);
+    background: var(--brand-primary-soft);
+    color: var(--text-primary);
+}
+
+.stitch2 .alert-warning strong,
+.stitch2 .alert-info strong {
+    color: var(--brand-primary-hover);
+}
+
+.stitch2 .alert-danger {
+    border-color: var(--color-danger);
+    border-left: 4px solid var(--color-danger);
+    background: var(--color-danger-light);
+    color: var(--text-primary);
+}
+
+.stitch2 .alert-danger strong {
+    color: var(--color-danger);
+}
+
+.stitch2 .alert-success {
+    border-color: var(--color-success);
+    border-left: 4px solid var(--color-success);
+    background: var(--color-success-light);
+    color: var(--text-primary);
+}
+
+.stitch2 .alert-success strong {
+    color: var(--color-success);
+}
+
+/* ---------- Change context ---------- */
+.stitch2 .monthly-change-context {
+    padding: 16px 20px;
+    border: 1px solid var(--brand-primary-light);
+    border-left: 4px solid var(--brand-primary);
+    border-radius: var(--radius-lg);
+    background: var(--stitch2-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.stitch2 .monthly-change-context h2 i {
+    color: var(--brand-primary) !important;
+}
+
+/* ---------- Step chips ---------- */
+.stitch2 .monthly-steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 20px;
+}
+
+.stitch2 .monthly-steps li {
+    padding: 9px 14px;
+    border: 1px solid var(--stitch2-line);
+    border-radius: 9999px;
+    background: var(--stitch2-surface);
+    color: var(--stitch2-muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    box-shadow: none;
+}
+
+.stitch2 .monthly-steps li[aria-current] {
+    border-color: var(--brand-primary-light);
+    background: var(--brand-primary-soft);
+    color: var(--brand-primary-hover);
+    font-weight: 600;
+    box-shadow: none;
+}
+
+.stitch2 .monthly-steps li[aria-current] .monthly-step-number {
+    background: var(--brand-primary);
+    color: var(--text-inverse);
+}
+
+.stitch2 .monthly-steps .monthly-step-complete {
+    border-color: var(--color-success);
+    background: var(--color-success-light);
+    color: var(--color-success);
+}
+
+.stitch2 .monthly-steps .monthly-step-complete .monthly-step-number {
+    background: var(--color-success);
+    color: var(--text-inverse);
+}
+
+.stitch2 .monthly-step-number {
+    flex-basis: 24px;
+    width: 24px;
+    height: 24px;
+    background: var(--bg-secondary);
+    color: var(--stitch2-muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+}
+
+/* ---------- Summary cards ---------- */
+.stitch2 .monthly-totals {
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 14px;
+    margin-bottom: 22px;
+}
+
+.stitch2 .monthly-totals > div {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 132px;
+    padding: 16px 18px;
+    border: 1px solid var(--stitch2-line);
+    border-radius: 16px;
+    background: var(--stitch2-surface);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+}
+
+.stitch2 .monthly-totals > div::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 3px;
+    background: var(--brand-primary-light);
+}
+
+.stitch2 .monthly-totals > div:first-child::before {
+    background: var(--brand-primary);
+}
+
+.stitch2 .monthly-totals span {
+    display: block;
+    color: var(--stitch2-faint);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.stitch2 .monthly-totals strong {
+    display: block;
+    margin-top: 10px;
+    color: var(--stitch2-ink);
+    font-size: clamp(1.3rem, 1.9vw, 1.7rem);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+    overflow-wrap: anywhere;
+}
+
+.stitch2 .monthly-totals small {
+    display: block;
+    align-self: flex-start;
+    margin-top: 10px;
+    padding: 3px 8px;
+    border-radius: 9999px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 0.6875rem;
+    font-weight: 500;
+}
+
+.stitch2 .monthly-totals .monthly-net {
+    border-color: var(--brand-primary);
+    background: var(--brand-primary);
+    color: var(--text-inverse);
+}
+
+.stitch2 .monthly-totals .monthly-net::before {
+    background: var(--brand-primary-hover);
+}
+
+.stitch2 .monthly-totals .monthly-net span {
+    color: var(--text-inverse);
+    opacity: 0.78;
+}
+
+.stitch2 .monthly-totals .monthly-net strong {
+    color: var(--text-inverse);
+}
+
+.stitch2 .monthly-totals .monthly-net small {
+    background: var(--brand-primary-hover);
+    color: var(--text-inverse);
+}
+
+/* ---------- Tables and ledgers ---------- */
+.stitch2 .table {
+    --bs-table-bg: transparent;
+    --bs-table-hover-bg: var(--brand-primary-soft);
+    margin-bottom: 0;
+}
+
+.stitch2 .table > :not(caption) > * > * {
+    border-bottom-color: var(--stitch2-line);
+}
+
+.stitch2 .table thead th {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--stitch2-line-strong);
+    background: var(--bg-secondary);
+    color: var(--stitch2-faint);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.stitch2 .table tbody td {
+    color: var(--stitch2-ink);
+    font-size: 0.875rem;
+}
+
+.stitch2 .table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.stitch2 .table tfoot td {
+    background: var(--brand-primary-soft);
+    color: var(--text-primary);
+    border-top: 1px solid var(--brand-primary-light);
+}
+
+.stitch2 .table > .table-light > * {
+    --bs-table-bg: var(--bg-secondary);
+    background-color: var(--bg-secondary);
+}
+
+.stitch2 .table .money,
+.stitch2 .table .text-end {
+    font-variant-numeric: tabular-nums lining-nums;
+    white-space: nowrap;
+}
+
+.stitch2 .table-primary-subtle > * {
+    --bs-table-bg: var(--brand-primary-soft);
+}
+
+.stitch2 .badge.bg-primary-subtle {
+    border-color: var(--brand-primary-light) !important;
+    background: var(--brand-primary-soft) !important;
+    color: var(--brand-primary-hover) !important;
+}
+
+.stitch2 .badge.bg-light {
+    background: var(--bg-secondary) !important;
+    color: var(--text-secondary) !important;
+}
+
+.stitch2 .monthly-ledger {
+    border: 1px solid var(--stitch2-line);
+    border-radius: 16px;
+    background: var(--stitch2-surface);
+    overflow: hidden;
+}
+
+.stitch2 .monthly-review-row + .monthly-review-row {
+    border-top: 1px solid var(--stitch2-line);
+}
+
+.stitch2 .monthly-review-row > summary {
+    min-height: 78px;
+    padding: 14px 18px;
+}
+
+.stitch2 .monthly-review-row > summary:hover {
+    background: var(--bg-secondary);
+}
+
+.stitch2 .monthly-review-row[open] > summary {
+    background: var(--brand-primary-soft);
+}
+
+.stitch2 .monthly-review-row[data-review-issues="true"] > summary {
+    box-shadow: inset 3px 0 0 var(--brand-primary);
+}
+
+.stitch2 .monthly-row-net strong {
+    color: var(--stitch2-ink);
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+
+.stitch2 .monthly-row-issue,
+.stitch2 .monthly-row-change,
+.stitch2 .monthly-finding-level {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    padding: 3px 8px;
+    border: 1px solid var(--brand-primary-light);
+    border-radius: 9999px;
+    background: var(--brand-primary-soft);
+    color: var(--brand-primary-hover);
+    font-size: 0.6875rem;
+    font-weight: 600;
+}
+
+.stitch2 .monthly-finding {
+    border: 1px solid var(--stitch2-line);
+    border-radius: 12px;
+    background: var(--stitch2-surface);
+}
+
+.stitch2 .monthly-finding + .monthly-finding {
+    margin-top: 10px;
+}
+
+.stitch2 .monthly-finding summary {
+    padding: 12px 14px;
+}
+
+.stitch2 .monthly-finding.is-blocked {
+    border-color: var(--color-danger);
+    background: var(--color-danger-light);
+}
+
+.stitch2 .monthly-finding.is-blocked .monthly-finding-level {
+    border-color: var(--color-danger);
+    background: var(--color-danger-light);
+    color: var(--color-danger);
+}
+
+.stitch2 .monthly-finding.is-review .monthly-finding-level {
+    border-color: var(--brand-primary-light);
+    background: var(--brand-primary-soft);
+    color: var(--brand-primary-hover);
+}
+
+.stitch2 .monthly-finding-body {
+    padding: 0 14px 14px;
+    color: var(--text-secondary);
+}
+
+.stitch2 .monthly-breakdown {
+    background: var(--bg-secondary);
+    border-top: 1px solid var(--stitch2-line);
+}
+
+.stitch2 .monthly-breakdown .monthly-amounts > div {
+    padding: 8px 10px;
+    border: 1px solid var(--stitch2-line);
+    border-radius: 8px;
+    background: var(--stitch2-surface);
+}
+
+.stitch2 .monthly-breakdown .monthly-amounts .monthly-net {
+    border-color: var(--brand-primary-light);
+    background: var(--brand-primary-soft);
+    color: var(--brand-primary-hover);
+}
+
+.stitch2 .monthly-breakdown .monthly-amounts .monthly-net dt,
+.stitch2 .monthly-breakdown .monthly-amounts .monthly-net dd {
+    color: var(--brand-primary-hover);
+}
+
+/* ---------- Notes / technical expanders ---------- */
+.stitch2 .monthly-notes {
+    margin-top: 14px;
+    padding-inline: 14px;
+    border: 1px solid var(--stitch2-line);
+    border-radius: 10px;
+    background: var(--stitch2-surface);
+}
+
+.stitch2 .monthly-notes summary {
+    padding: 10px 0;
+    color: var(--stitch2-muted);
+    font-weight: 500;
+}
+
+.stitch2 .monthly-notes[open] summary {
+    border-bottom: 1px solid var(--stitch2-line);
+}
+
+.stitch2 .monthly-notes p,
+.stitch2 .monthly-notes ul {
+    margin: 10px 0;
+    color: var(--stitch2-muted);
+}
+
+/* ---------- Decision / approval surfaces ---------- */
+.stitch2 .monthly-decision .card {
+    border-left: 4px solid var(--brand-primary);
+}
+
+.stitch2 .stitch2-decision-approved {
+    border-left: 4px solid var(--color-success) !important;
+}
+
+.stitch2 .stitch2-decision-blocked {
+    border-left: 4px solid var(--color-danger) !important;
+}
+
+.stitch2 .monthly-decision h2 {
+    font-size: 1.05rem;
+}
+
+.stitch2 .monthly-decision .btn-success,
+.stitch2 .stitch2-decision .btn-success {
+    border-color: var(--brand-primary);
+    background: var(--brand-primary);
+    color: var(--text-inverse);
+}
+
+.stitch2 .monthly-decision .btn-success:hover,
+.stitch2 .stitch2-decision .btn-success:hover {
+    border-color: var(--brand-primary-hover);
+    background: var(--brand-primary-hover);
+}
+
+.stitch2 .monthly-approval-note {
+    padding: 14px 16px;
+    border: 1px solid var(--brand-primary-light);
+    border-left: 4px solid var(--brand-primary);
+    border-radius: 10px;
+    background: var(--brand-primary-soft);
+}
+
+.stitch2 .monthly-consequence {
+    padding: 10px 12px;
+    border-left: 3px solid var(--color-danger);
+    border-radius: 0 8px 8px 0;
+    background: var(--color-danger-light);
+    color: var(--text-primary);
+}
+
+.stitch2 .monthly-pension {
+    padding: 8px 12px;
+    border: 1px solid var(--stitch2-line);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+    color: var(--stitch2-muted);
+}
+
+/* ---------- Confirm roster rows ---------- */
+.stitch2 .monthly-confirm .card-body > details + details {
+    border-top: 1px solid var(--stitch2-line);
+}
+
+.stitch2 .monthly-confirm .card-body > details > summary:hover {
+    background: var(--bg-secondary);
+}
+
+.stitch2 .monthly-confirm .card-body > details[open] > summary {
+    background: var(--brand-primary-soft);
+}
+
+/* ---------- Trust evidence ---------- */
+.stitch2 .monthly-evidence {
+    border: 1px solid var(--stitch2-line);
+    border-radius: var(--radius-lg);
+    background: var(--stitch2-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.stitch2 .monthly-evidence > summary {
+    padding: 14px 18px;
+}
+
+.stitch2 .monthly-evidence .card-body {
+    border-top: 1px solid var(--stitch2-line);
+}
+
+.stitch2 .monthly-evidence .text-primary {
+    color: var(--brand-primary) !important;
+}
+
+/* ---------- Comparison screen ---------- */
+.stitch2 .metric-card {
+    align-items: flex-start;
+    justify-content: flex-start;
+    min-height: 126px;
+    padding: 16px 18px;
+    text-align: left;
+    border-top: 3px solid var(--brand-primary-light);
+    border-radius: 16px;
+}
+
+.stitch2 .metric-card:first-child {
+    border-top-color: var(--brand-primary);
+}
+
+.stitch2 .metric-card .metric-label {
+    margin-bottom: 10px;
+    color: var(--stitch2-faint);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.stitch2 .metric-card .metric-value {
+    margin-bottom: 8px;
+    color: var(--stitch2-ink);
+    font-size: clamp(1.3rem, 1.9vw, 1.7rem);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums lining-nums;
+}
+
+.stitch2 .empty-state {
+    padding: 40px 20px;
+    text-align: center;
+}
+
+.stitch2 .empty-state .empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 52px;
+    height: 52px;
+    margin-bottom: 12px;
+    border-radius: 14px;
+    background: var(--brand-primary-soft);
+    color: var(--brand-primary);
+    font-size: 1.4rem;
+}
+
+.stitch2 .chart-container {
+    padding: 4px;
+}
+
+/* ---------- Payslip screen ---------- */
+.stitch2 .payslip-title {
+    font-size: 1.45rem;
+    font-weight: 700;
+}
+
+.stitch2 .stitch2-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 16px;
+    padding-top: 0;
+}
+
+.stitch2 .stitch2-summary-card {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-self: stretch;
+    width: auto;
+    max-width: none;
+    gap: 6px;
+    padding: 14px 16px;
+    border: 1px solid var(--stitch2-line);
+    border-radius: 12px;
+    background: var(--bg-secondary);
+    text-align: left;
+}
+
+.stitch2 .stitch2-summary-card > p {
+    margin: 0;
+    color: var(--stitch2-faint);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+.stitch2 .stitch2-summary-card > .money {
+    margin: 0;
+    color: var(--stitch2-ink);
+    font-size: clamp(1.1rem, 1.8vw, 1.45rem);
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums lining-nums;
+}
+
+.stitch2 .stitch2-summary-card.is-net {
+    border-color: var(--brand-primary);
+    background: var(--brand-primary-soft);
+}
+
+.stitch2 .stitch2-summary-card.is-net > p,
+.stitch2 .stitch2-summary-card.is-net > .money {
+    color: var(--brand-primary-hover);
+}
+
+.stitch2 .stitch2-net-band {
+    border: 1px solid var(--brand-primary);
+    border-left: 4px solid var(--brand-primary);
+    border-radius: var(--radius-lg);
+    background: var(--brand-primary-soft);
+}
+
+.stitch2 .stitch2-net-band h5 {
+    color: var(--brand-primary-hover);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.stitch2 .stitch2-net-band h2 {
+    color: var(--brand-primary-hover);
+    font-variant-numeric: tabular-nums lining-nums;
+}
+
+.stitch2 .stitch2-tax-panel {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--brand-primary-light);
+    border-left: 3px solid var(--brand-primary);
+    border-radius: 10px;
+    background: var(--brand-primary-soft);
+}
+
+.stitch2 .stitch2-tax-panel > summary {
+    color: var(--brand-primary-hover);
+    font-weight: 600;
+}
+
+.stitch2 .stitch2-tax-panel .table {
+    --bs-table-bg: transparent;
+}
+
+.stitch2 .stitch2-tax-panel .table td {
+    border-bottom-color: var(--brand-primary-light);
+}
+
+.stitch2 .stitch2-tax-panel .table,
+.stitch2 .stitch2-tax-panel #tax-breakdown {
+    font-size: 0.8125rem;
+}
+
+/* Nested calculation flow inside confirm/payslip cards */
+.stitch2 .card .card {
+    background: var(--bg-secondary);
+    box-shadow: none;
+}
+
+.stitch2 .card .card .card-header {
+    background: var(--bg-secondary);
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1100px) {
+    .stitch2 .monthly-totals {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 800px) {
+    .stitch2 .monthly-period {
+        display: grid;
+    }
+
+    .stitch2 .monthly-period > div + div {
+        border-top: 1px solid var(--stitch2-line);
+        border-left: 0;
+    }
+
+    .stitch2 .monthly-steps {
+        gap: 6px;
+    }
+
+    .stitch2 .monthly-steps li {
+        padding: 8px 10px;
+        border-radius: 10px;
+        font-size: 0.75rem;
+    }
+
+    .stitch2 .monthly-totals {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+
+    .stitch2 .monthly-totals > div {
+        min-height: 112px;
+        padding: 14px;
+    }
+
+    .stitch2 .monthly-review-row > summary {
+        padding: 14px;
+    }
+
+    .stitch2 .stitch2-summary-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 420px) {
+    .stitch2 .monthly-totals {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .stitch2 *,
+    .stitch2 *::before,
+    .stitch2 *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+    }
+}

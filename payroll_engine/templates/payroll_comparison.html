@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Payroll Comparison — EthioPayroll{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-2026.css') }}?v={{ static_version }}">{% endblock %}
 {% block content %}
-<div class="p-4 p-md-5">
+<div class="p-4 p-md-5 stitch2 comparison-view">
     <div class="mb-4">
         <h2 class="fw-bold mb-1">Payroll Comparison</h2>
         <p class="text-muted mb-0">Compare two payroll runs side by side</p>
@@ -184,6 +185,8 @@
 {% if not needs_two and totals %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script nonce="{{ csp_nonce }}">
+// Chart palette comes from the 2026 tokens, so light and dark mode stay in one palette.
+const stitch2Color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 // Comparison bar chart
 new Chart(document.getElementById('comparisonChart'), {
     type: 'bar',
@@ -193,13 +196,13 @@ new Chart(document.getElementById('comparisonChart'), {
             {
                 label: '{{ run_a.period or eth_period(run_a.run_date) }}',
                 data: [{{ totals.a_gross }}, {{ totals.a_tax }}, {{ totals.a_pension }}, {{ totals.a_net }}],
-                backgroundColor: '#94a3b8',
+                backgroundColor: stitch2Color('--gray-400'),
                 borderRadius: 6
             },
             {
                 label: '{{ run_b.period or eth_period(run_b.run_date) }}',
                 data: [{{ totals.b_gross }}, {{ totals.b_tax }}, {{ totals.b_pension }}, {{ totals.b_net }}],
-                backgroundColor: '#2563eb',
+                backgroundColor: stitch2Color('--brand-primary'),
                 borderRadius: 6
             }
         ]
@@ -209,7 +212,7 @@ new Chart(document.getElementById('comparisonChart'), {
         maintainAspectRatio: false,
         plugins: {
             tooltip: {
-                backgroundColor: '#0f172a',
+                backgroundColor: stitch2Color('--gray-800'),
                 padding: 12,
                 cornerRadius: 8,
                 callbacks: { label: (ctx) => `${ctx.dataset.label}: ETB ${ctx.parsed.y.toLocaleString()}` }
@@ -226,7 +229,7 @@ new Chart(document.getElementById('distributionChart'), {
         labels: ['Net Pay', 'Tax', 'Pension'],
         datasets: [{
             data: [{{ totals.b_net }}, {{ totals.b_tax }}, {{ totals.b_pension }}],
-            backgroundColor: ['#10b981', '#ef4444', '#f59e0b'],
+            backgroundColor: [stitch2Color('--color-success'), stitch2Color('--color-danger'), stitch2Color('--color-warning')],
             borderWidth: 0,
             hoverOffset: 8
         }]
@@ -238,7 +241,7 @@ new Chart(document.getElementById('distributionChart'), {
         plugins: {
             legend: { position: 'bottom', labels: { padding: 16 } },
             tooltip: {
-                backgroundColor: '#0f172a',
+                backgroundColor: stitch2Color('--gray-800'),
                 padding: 12,
                 cornerRadius: 8,
                 callbacks: { label: (ctx) => `${ctx.label}: ETB ${ctx.parsed.toLocaleString()}` }

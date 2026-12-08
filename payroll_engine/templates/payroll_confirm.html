@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ _('confirm_payroll_processing') }} - Ethiopian Payroll Engine{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/monthly-payroll.css') }}?v={{ static_version }}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/monthly-payroll.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-2026.css') }}?v={{ static_version }}">{% endblock %}
 {% block content %}
 {% import "components/monthly_payroll.html" as monthly with context %}
 {% set approval_role = current_user.get_role_for_company(run.company_id) %}
 
-<div class="monthly-payroll monthly-confirm">
+<div class="monthly-payroll monthly-confirm stitch2">
 <header class="monthly-heading"><div><p class="monthly-eyebrow">{{ workspace_company.name if workspace_company else 'Monthly payroll' }}</p><h1>{{ _('approve_payroll') }}</h1><p>Confirm the reviewed amounts. Approval does not send payment.</p></div><a href="{{ url_for('payroll.payroll_review_workspace' if run.source == 'spreadsheet' else 'payroll.payroll_run_detail', run_id=run.id) }}" class="btn btn-outline-secondary">Back to review</a></header>
 {{ monthly.steps(3) }}
 {% if run.source == 'spreadsheet' %}{{ monthly.period(run.run_date) }}{% else %}<p class="small text-muted">Run date · {{ eth_date(run.run_date) }}</p>{% endif %}
@@ -261,7 +261,7 @@
 
                         {% if missing_tin_employees %}
                         <input type="hidden" name="missing_tin_fingerprint" value="{{ missing_tin_fingerprint }}">
-                        <div class="mb-4 form-check border border-warning rounded p-3">
+                        <div class="mb-4 form-check border rounded p-3 stitch2-attention-box">
                             <input type="checkbox" class="form-check-input" id="missing_tin_confirmed"
                                    name="missing_tin_confirmed" value="yes" required>
                             <label class="form-check-label fw-semibold" for="missing_tin_confirmed">

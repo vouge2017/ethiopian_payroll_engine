@@ -4,13 +4,13 @@
 {% extends "base.html" %}
 {% block title %}Payroll Review — {{ eth_period(run.run_date) if worksheet_rows else (run.period or run.run_date) }}{% endblock %}
 
-{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/monthly-payroll.css') }}?v={{ static_version }}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/monthly-payroll.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-2026.css') }}?v={{ static_version }}">{% endblock %}
 {% block content %}
 {% import "components/monthly_payroll.html" as monthly with context %}
 {% set changed_ids = change_summary.changes|map(attribute='employee_id')|list if change_summary and change_summary.retained_comparison else [] %}
 {% set changed_count = changed_ids|unique(case_sensitive=true)|list|length %}
 {% set saved_blocks = validation_results|selectattr('severity', 'equalto', 'BLOCK')|rejectattr('overridden')|list %}
-<div class="monthly-payroll monthly-review">
+<div class="monthly-payroll monthly-review stitch2">
   {% if approval_failed %}
   <div class="alert alert-danger" role="alert">Approval did not complete. No payroll was approved. Review the details and try again, or contact support if the problem continues.</div>
   {% endif %}
@@ -23,18 +23,18 @@
     </div>
     <div class="d-flex align-items-center gap-3">
       {% if run.status in ('completed', 'locked') %}
-        <span class="badge bg-success-subtle text-success border border-success-subtle px-3 py-2">
-          <i class="bi bi-check-circle me-1"></i> {{ 'Approved and locked' if run.status == 'locked' else 'Approved' }}
+        <span class="stitch2-chip stitch2-chip-approved">
+          <i class="bi bi-check-circle"></i> {{ 'Approved and locked' if run.status == 'locked' else 'Approved' }}
         </span>
       {% elif run.status == 'pending_approval' and can_approve %}
-        <span class="badge bg-warning-subtle text-dark px-3 py-2">Waiting for owner approval</span>
+        <span class="stitch2-chip stitch2-chip-teal">Waiting for owner approval</span>
       {% elif can_approve %}
-        <span class="badge bg-success-subtle text-success border border-success-subtle px-3 py-2">
-          <i class="bi bi-check-circle me-1"></i> Ready for owner review
+        <span class="stitch2-chip stitch2-chip-teal">
+          <i class="bi bi-check-circle"></i> Ready for owner review
         </span>
       {% else %}
-        <span class="badge bg-danger-subtle text-danger border border-danger-subtle px-3 py-2">
-          <i class="bi bi-x-circle me-1"></i> Resolve blocking issues
+        <span class="stitch2-chip stitch2-chip-blocked">
+          <i class="bi bi-x-circle"></i> Resolve blocking issues
         </span>
       {% endif %}
       <a href="/payroll/runs/{{ run.id }}" class="btn btn-sm btn-ghost">View Details <i class="bi bi-arrow-right"></i></a>
@@ -76,8 +76,8 @@
 
 
 <div class="monthly-review-grid"><div>  {% if saved_blocks or component_errors or (run.status not in ('completed', 'locked') and not can_approve) %}
-  <div class="card mb-4 border-warning">
-    <div class="card-body">
+  <div class="card mb-4">
+    <div class="card-body stitch2-advisory">
       <p class="fw-semibold mb-1">Review checks need attention</p>
       <p class="small mb-0">Review the findings and any unavailable information before continuing.</p>
     </div>
@@ -92,7 +92,7 @@
     <h2>Review notes · {{ sorted_issues|length }}</h2>
     <p class="small text-muted mt-2">Blocking findings must be resolved. Other notes explain what deserves a check.</p>
     {% for issue in sorted_issues %}
-    <details class="monthly-finding"{% if issue.blocking or issue.severity in ('critical', 'high') %} open{% endif %}>
+    <details class="monthly-finding {{ 'is-blocked' if issue.blocking else 'is-review' }}"{% if issue.blocking or issue.severity in ('critical', 'high') %} open{% endif %}>
       <summary><span><strong>{{ issue.title }}</strong>{% if issue.employee_name %}<span class="monthly-finding-person">{{ issue.employee_name }}</span>{% endif %}</span><span class="monthly-finding-level">{{ 'Blocking' if issue.blocking else 'Review' }}</span></summary>
       <div class="monthly-finding-body">
         <p>{{ issue.impact or issue.description }}</p>
@@ -111,7 +111,7 @@
   <div class="card mb-4"><div class="card-body">
     <h2>Saved validation checks</h2>
     <ul class="list-unstyled">{% for finding in validation_results if finding.severity != 'HINT' %}
-      <li class="border-bottom py-2"><strong>{{ finding.severity }} · {{ finding.rule_code }}</strong>: {{ finding.message }}{% if finding.overridden %}<span class="badge bg-secondary">Override recorded</span>{% endif %}</li>
+      <li class="border-bottom py-2"><span class="stitch2-chip {{ 'stitch2-chip-blocked' if finding.severity == 'BLOCK' else 'stitch2-chip-neutral' }}">{{ finding.severity }}</span> <strong>{{ finding.rule_code }}</strong>: {{ finding.message }}{% if finding.overridden %}<span class="stitch2-chip stitch2-chip-neutral">Override recorded</span>{% endif %}</li>
     {% endfor %}</ul>
     {% set hints = validation_results|selectattr('severity', 'equalto', 'HINT')|list %}
     {% if hints %}<details class="monthly-notes"><summary>Additional check notes · {{ hints|length }}</summary><ul class="list-unstyled">{% for finding in hints %}<li class="border-bottom py-2"><strong>{{ finding.rule_code }}</strong>: {{ finding.message }}</li>{% endfor %}</ul></details>{% endif %}
@@ -155,13 +155,13 @@
 </div></div>
 <section class="monthly-decision" aria-label="Next payroll action">
   {% if run.status in ('completed', 'locked') %}
-  <div class="card mb-4"><div class="card-body">
+  <div class="card mb-4 stitch2-decision-approved"><div class="card-body">
     <h2>Approved payroll</h2>
     <p>Approval is recorded. Downloading outputs does not mean salaries have been paid.</p>
     <a href="{{ url_for('payroll.payroll_run_detail', run_id=run.id) }}" class="btn btn-success">View approved payroll</a>
   </div></div>
   {% elif component_errors and component_errors.exceptions %}
-  <div class="card mb-4">
+  <div class="card mb-4 stitch2-decision-blocked">
     <div class="card-body">
       <h2 class="fw-semibold mb-3"><i class="bi bi-arrow-right text-purple me-2"></i>Next step</h2>
       <div class="d-flex align-items-center justify-content-between">

@@ -1795,7 +1795,7 @@ def payroll_spreadsheet():
 
     from payroll_engine.overtime import DEFAULT_MAX_HOURS_MONTH as MAX_OVERTIME_HOURS_MONTH
     from payroll_engine.services.worksheet import parse_changes, save_inputs
-    from payroll_engine.services.worksheet_review import lock_active_worksheet_run, month_end, refresh_open_review
+    from payroll_engine.services.worksheet_review import lock_active_worksheet_run, refresh_open_review
 
     if request.method == 'POST':
         action = request.form.get('action', 'save')
@@ -1819,7 +1819,9 @@ def payroll_spreadsheet():
 
             save_inputs(_company_id(), current_user.id, month_start, change)
 
-            # Save overtime entries for this month (delete existing first to avoid duplicates)
+            # Save overtime entries for this month.
+            # Deterministic rule: spreadsheet owns exactly one row per employee/type/month at month_start.
+            # Only replace the row at that date; employee-page entries at other dates are untouched.
             for ot_type, ot_key in [
                 ('day', 'ot_day'),
                 ('night', 'ot_night'),
@@ -1835,15 +1837,14 @@ def payroll_spreadsheet():
                     OvertimeEntry.employee_id == emp.id,
                     OvertimeEntry.company_id == _company_id(),
                     OvertimeEntry.overtime_type == ot_type,
-                    OvertimeEntry.date >= month_start,
-                    OvertimeEntry.date <= month_end(month_start),
+                    OvertimeEntry.date == month_start,
                 ).delete()
 
                 if hours > 0:
                     ot = OvertimeEntry(
                         employee_id=emp.id,
                         company_id=_company_id(),
-                        date=today,
+                        date=month_start,
                         hours=hours,
                         overtime_type=ot_type,
                     )
@@ -1891,7 +1892,15 @@ def payroll_spreadsheet():
     # GET uses the same pure calculation that is frozen into a review.
     from payroll_engine.services.worksheet_review import calculate_rows
 
-    month_start = date.today().replace(day=1)
+    # Allow selecting a month via query parameter; default to current month.
+    period_start_param = request.args.get('period_start')
+    if period_start_param:
+        try:
+            month_start = date.fromisoformat(period_start_param)
+        except ValueError:
+            month_start = date.today().replace(day=1)
+    else:
+        month_start = date.today().replace(day=1)
     employees = Employee.query.filter_by(company_id=_company_id(), is_deleted=False).order_by(Employee.id).all()
     rows, review_error = [], None
     if employees:
@@ -1939,9 +1948,14 @@ def payroll_spreadsheet():
 def worksheet_review():
     from payroll_engine.services.worksheet_review import create_review
 
-    start = date.today().replace(day=1)
-    if request.form.get('period_start') != start.isoformat():
-        flash('The payroll month changed. Reload and save the worksheet before review.', 'danger')
+    period_start_str = request.form.get('period_start')
+    if not period_start_str:
+        flash('Missing period_start.', 'danger')
+        return render_template('worksheet_error.html'), 400
+    try:
+        start = date.fromisoformat(period_start_str)
+    except ValueError:
+        flash('Invalid period_start format.', 'danger')
         return render_template('worksheet_error.html'), 400
     refresh_id = request.form.get('refresh_run_id')
     try:
@@ -1990,7 +2004,7 @@ def payroll_spreadsheet_autosave():
     from decimal import Decimal, InvalidOperation
 
     from payroll_engine.services.worksheet import parse_changes
-    from payroll_engine.services.worksheet_review import lock_active_worksheet_run, month_end, refresh_open_review
+    from payroll_engine.services.worksheet_review import lock_active_worksheet_run, refresh_open_review
 
     try:
         month_start, changes = parse_changes(request.form, _company_id())
@@ -2008,7 +2022,7 @@ def payroll_spreadsheet_autosave():
     for change in changes:
         emp = change['employee']
 
-        # --- Overtime: delete existing, re-create if hours > 0 ---
+        # --- Overtime: delete existing at deterministic date, re-create if hours > 0 ---
         for ot_type, ot_key in [
             ('day', 'ot_day'),
             ('night', 'ot_night'),
@@ -2025,15 +2039,14 @@ def payroll_spreadsheet_autosave():
                 OvertimeEntry.employee_id == emp.id,
                 OvertimeEntry.company_id == _company_id(),
                 OvertimeEntry.overtime_type == ot_type,
-                OvertimeEntry.date >= month_start,
-                OvertimeEntry.date <= month_end(month_start),
+                OvertimeEntry.date == month_start,
             ).delete()
 
             if hours > 0:
                 ot = OvertimeEntry(
                     employee_id=emp.id,
                     company_id=_company_id(),
-                    date=today,
+                    date=month_start,
                     hours=hours,
                     overtime_type=ot_type,
                 )

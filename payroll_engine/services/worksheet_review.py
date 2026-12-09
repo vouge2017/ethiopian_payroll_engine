@@ -238,7 +238,7 @@ def calculate_rows(company_id, start, *, lock=False):
             .order_by(OvertimeEntry.id)
             .all()
         )
-        ot = [{'hours': entry.hours, 'type': entry.overtime_type} for entry in overtime]
+        ot = [{'hours': entry.hours, 'type': entry.overtime_type, 'date': entry.date.isoformat()} for entry in overtime]
         backfilled = {item.legacy_source for bucket in items.values() for item in bucket if item.legacy_source}
         deductions = (
             EmployeeDeduction.query.filter(

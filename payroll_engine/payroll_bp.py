@@ -1912,6 +1912,8 @@ def payroll_spreadsheet():
             emp = next(emp for emp in employees if emp.id == snapshot['employee_pk'])
             ot = {'day': Decimal('0'), 'night': Decimal('0'), 'holiday': Decimal('0'), 'rest_day_holiday': Decimal('0')}
             for entry in snapshot['worksheet_inputs']['overtime']:
+                if entry.get('date') != month_start.isoformat():
+                    continue
                 ot[entry['type']] += Decimal(entry['hours'])
             rows.append(
                 {

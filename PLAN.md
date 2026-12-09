@@ -7,6 +7,39 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Issue #150: unedited spreadsheet saves no longer duplicate employee-page overtime (branch `fix/issue-150-overtime-prefill-scope`, 2026-12-09)
+
+- State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
+  `6ec090f8a2e08ea99e32f2586fa098e8e8f00931`; implementation commit
+  `9ed7b9ef209b3b2af54581b18e0deacd897f0c09`; draft PR #151 is open. Not
+  merged; awaiting Instinct's review.
+- What changed: `worksheet_review.calculate_rows()` keeps the whole-month
+  overtime list used by the review, but each entry now carries its own `date`
+  (ISO string). `payroll_bp.payroll_spreadsheet()` GET prefill sums only entries
+  dated `month_start`, the same scope the #139 save/delete block owns. Review
+  counting, save/delete behaviour, money maths, schema and i18n are unchanged;
+  employee-page rows at other dates are still counted by the review and are no
+  longer copied into a new month-start row by an unedited save.
+- Tests: new `tests/test_issue_150_overtime_prefill_scope.py` (4) covering the
+  employee-page 15th row surviving one unedited save, 2+4 hours staying 6
+  through repeated unedited saves, repeated autosaves keeping hours and gross
+  stable in an open review, and the spreadsheet-only guard. Fail-first on a
+  clean `origin/main` worktree @ `6ec090f`: **3 failed, 1 passed** (the guard).
+  Focused after: **4 passed**; all 9 `test_issue_139_overtime_date_in_period.py`
+  tests unchanged: **9 passed**; golden catalog tests: **5 passed**. Full suite
+  (`python run_tests.py --continue`): **2457 passed, 0 failed, 0 errors, 275
+  skipped** (1705.2s). `ruff check` and
+  `ruff format --check` clean on the changed Python files; repository-wide Ruff
+  reports only pre-existing migration/script/verification debt outside this
+  slice. No migration; Alembic head unchanged.
+- Golden file: `tests/golden/catalog_assignment_golden.json` changes only the
+  payload `sha256` of the two G06 worksheet rows in `world` and
+  `world_tax_rule`; every money and line value is byte-identical. The hash
+  changed because `worksheet_inputs.overtime` now carries `date`.
+- Limits: SQLite only; no schema or money-rule change, so no new PostgreSQL
+  proof was required. The approved synthetic run 20 on QA Test Co is excluded
+  from pilot evidence and is not repaired or backfilled. No merge or deploy.
+
 ### Owner-directed four-screen Stitch-2 restyle (branch `feat/4-screen-design-rebuild`, 2026-12-08)
 
 - State: implemented, locally tested on SQLite, and browser-checked in Edge at
@@ -1634,6 +1667,12 @@ second review; Q1 is the PAYE-on-gross answer).
 
 ## 2. Now
 
+**Owner-directed issue #150 (2026-12-09):** unedited spreadsheet saves were
+double-counting employee-page overtime. Implemented on
+`fix/issue-150-overtime-prefill-scope`; the spreadsheet prefill now matches the
+month-start save scope. See "1. Status". Draft PR #151 is open; this is the
+current review item; the rest of the queue below is unchanged.
+
 **Owner-directed 2026-12-08: four-screen Stitch-2 restyle.** The payroll review
 workspace, approval confirm, payroll comparison and employee payslip now use a
 scoped visual layer on `feat/4-screen-design-rebuild`; see "1. Status". It is
@@ -1907,6 +1946,18 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 ---
 
 ## 5. Log
+
+ - 2026-12-09 — AI session (OpenCode) — Issue #150 on
+   `fix/issue-150-overtime-prefill-scope` (from `origin/main` @ `6ec090f`):
+   `calculate_rows` overtime entries now carry their date, and the spreadsheet
+   GET prefill sums only `month_start` entries, matching the #139 save/delete
+   scope; review still counts employee-page rows. New
+   `tests/test_issue_150_overtime_prefill_scope.py` (4); fail-first 3 failed /
+   1 passed on clean main; focused 4 passed, #139 9 passed, golden 5 passed;
+   full suite 2457 passed / 0 failed / 0 errors / 275 skipped (1705.2s).
+   Golden payload hashes for the two G06
+   worksheet rows updated (money unchanged). No schema/migration change.
+   Draft PR #151 opened; not merged.
 
  - 2026-12-08 — AI session (OpenCode) — Owner-directed four-screen Stitch-2
    restyle on `feat/4-screen-design-rebuild` (from `origin/main` @

@@ -7,13 +7,15 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
-### Owner-directed four-screen Stitch-2 restyle (branch `feat/4-screen-design-rebuild`, 2026-12-08)
+### Owner-directed four-screen Stitch-2 restyle (merged as PR #149, 2026-12-08)
 
-- State: implemented, locally tested on SQLite, and browser-checked in Edge at
-  1440px with a synthetic month. Branch cut from `origin/main` @
+- State: implemented, locally tested on SQLite, browser-checked in Edge at
+  1440px with a synthetic month, merged to `main` as PR #149 at
+  `6ec090f8a2e08ea99e32f2586fa098e8e8f00931`, and deployed to Render
+  production (`ethiopian_payroll_engine`, `srv-d91t12u7r5hc738taug0`) on
+  2026-12-09 03:36 GMT+3. Branch cut from `origin/main` @
   `2bfeeb2d4357bbf1eb86c7c196afed854698ac13`; implementation commit
-  `a44ef5bb436c94b52300728dfc9ad74bdc98de8d`. Not merged, no PR; awaiting
-  Instinct's review.
+  `a44ef5bb436c94b52300728dfc9ad74bdc98de8d`.
 - What changed: new `payroll_engine/static/css/stitch2-2026.css` (loaded through
   `extra_css` on these screens only) restyles the payroll review workspace,
   approval confirm screen, payroll comparison and employee payslip with the
@@ -45,7 +47,12 @@ this file, this file wins. Keep it short. Update it at the end of every session.
   (`qa` toolchain, `npm run lint:css`) clean on the new stylesheet.
 - Limits: SQLite only; there is no schema, migration or money change, so no
   PostgreSQL proof was required. Screenshots are a local synthetic month, not
-  practitioner acceptance. No merge, deploy or PR.
+  practitioner acceptance. Auto-deploy did not fire (recent deploys on the
+  service are manual), so the owner signed in and the deploy was triggered from
+  the dashboard. Hosted GitHub checks remain billing-blocked; the local suite
+  is the evidence. Live verification: `/auth/login` reports static version
+  `6ec090f8a2e0`, `stitch2-2026.css` returns 200 (23,503 bytes) and `/healthz`
+  reports healthy.
 
  ### Issue #138: self-registered owners can open Adjustments (branch `fix/issue-138-owner-adjustments-membership`, 2026-12-05)
 
@@ -1634,11 +1641,10 @@ second review; Q1 is the PAYE-on-gross answer).
 
 ## 2. Now
 
-**Owner-directed 2026-12-08: four-screen Stitch-2 restyle.** The payroll review
-workspace, approval confirm, payroll comparison and employee payslip now use a
-scoped visual layer on `feat/4-screen-design-rebuild`; see "1. Status". It is
-visual-only, locally tested and waiting for Instinct's review. The review queue
-and issue #93 step 2 below are unchanged.
+**Owner-directed 2026-12-08: four-screen Stitch-2 restyle — done.** Merged as
+PR #149 (`6ec090f`) and deployed to Render production on 2026-12-09 03:36 GMT+3;
+the live build reports `6ec090f8a2e0`. See "1. Status". The review queue and
+issue #93 step 2 below are unchanged.
 
 **Owner-directed issue #138 (2026-12-05):** self-registered owners can open
 Adjustments and use corrections. Implemented on
@@ -1907,6 +1913,15 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 ---
 
 ## 5. Log
+
+ - 2026-12-09 — AI session (OpenCode) — Merged PR #149 (`6ec090f`) and deployed
+   the four-screen Stitch-2 restyle plus the #139 overtime fix to Render
+   production (`ethiopian_payroll_engine`). Auto-deploy did not fire, so the
+   owner signed in and the deploy was triggered manually at 03:36 GMT+3; it was
+   live in 1m38s. Verified: `/auth/login` reports static version
+   `6ec090f8a2e0`, `stitch2-2026.css` returns 200 (23,503 bytes), `/healthz`
+   healthy. Hosted GitHub checks remain billing-blocked. No code change in this
+   follow-up.
 
  - 2026-12-08 — AI session (OpenCode) — Owner-directed four-screen Stitch-2
    restyle on `feat/4-screen-design-rebuild` (from `origin/main` @

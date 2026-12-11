@@ -7,7 +7,7 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
-### Wave 2: sign-in, dashboard, directory and payslip Stitch restyle (branch `feat/design-wave-2`, 2026-12-10)
+### Wave 2: sign-in, dashboard, directory and payslip Stitch restyle (branch `feat/design-wave-2`, 2026-12-10; fidelity pass 2026-12-11)
 
 - State: implemented, locally tested on SQLite, screenshots taken in headless
   Chrome at 1440×900. Branch cut from `origin/main` @
@@ -20,19 +20,32 @@ this file, this file wins. Keep it short. Update it at the end of every session.
   (`employee_portal/payslip_detail.html`) — as one `.stitch2 stitch2-wave2`
   wrapper per screen with screen classes `signin-screen`, `dashboard-screen`,
   `directory-screen`, `payslip-view`. Wave-1 `stitch2-2026.css` rules apply on
-  top and are not duplicated. The payslip becomes two columns: content left and
-  a 400px sticky PDF paper panel right (`w2-pdf-panel` inside
-  `payslip-aside`),
-  markup and CSS only — no route, model or JS change, and no explanation drawer
-  (issue #148 stays out of scope). Wave-1 nit: `payroll_confirm.html` net-pay
-  figures moved from `text-success` to the teal `.stitch2-net-amount` treatment
-  in `stitch2-2026.css`, because green is reserved for approved states.
+  top and are not duplicated. The payslip is two columns in the reference
+  order: the 400px paper slip on the left (`w2-pdf-panel` inside
+  `payslip-aside`), the readable summary/detail cards on the right; markup and
+  CSS only — no route, model or JS change, and no explanation drawer (issue
+  #148 stays out of scope). Wave-1 nit: `payroll_confirm.html` net-pay figures
+  moved from `text-success` to the teal `.stitch2-net-amount` treatment in
+  `stitch2-2026.css`, because green is reserved for approved states.
 - Colours: only `tokens-2026.css` variables, no literal hex/rgb/hsl in any
   stylesheet (enforced by stylelint and the new contract test). Green =
   approved, red = blocked, teal = attention / deadlines / net-pay / primary
   action. Dashboard badge remap is scoped to `.dashboard-screen` only
   (`badge-warning` → teal soft, `badge-info` → neutral draft, `text-info` and
   the Action-Needed heading → teal); success/danger unchanged.
+- 2026-12-11 fidelity pass against the four `code.html` mockups and their
+  shared CSS at 1440px: sign-in card 420px / 24px pad / 24px title / 44px
+  inputs / 48px primary button; dashboard KPI 112px min-height with 12px
+  uppercase label, 25px value and 13px hint; directory 12px uppercase heads,
+  14.5px cells, right-aligned money and mono ID chip; payslip 400px slip on the
+  left, 12px uppercase section labels, 30px net, dashed row rules and a 2px
+  total rule. Also removed the duplicated payslip identity card, made the
+  directory Filter action secondary, and scoped the pre-existing
+  calculation-flow include's green final net/highlight row to teal (green means
+  approved). Remaining differences are content the app does not have
+  (directory stat cards/inspector, dashboard run stepper and money panel,
+  employer-cost/YTD sections, sign-in secure note) and the pre-existing
+  calculation-flow card, which is not the issue #148 drawer.
 - Templates and CSS only: no Python route, model, migration, money maths, JS
   behaviour or i18n string content changed; `monthly-payroll.css` untouched;
   sidebar/top-bar shell untouched. Every element id and form field name

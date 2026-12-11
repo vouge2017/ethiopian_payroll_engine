@@ -1,35 +1,35 @@
 {% extends "base.html" %}
 {% block title %}Payslip - Ethiopian Payroll Engine{% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-2026.css') }}?v={{ static_version }}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-2026.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-wave2.css') }}?v={{ static_version }}">{% endblock %}
 {% block content %}
-<div class="p-4 p-md-5 stitch2 payslip-view">
+<div class="p-4 p-md-5 stitch2 stitch2-wave2 payslip-view">
     {% if pending_paye_notice() %}
     <div class="alert alert-warning py-2 small">{{ pending_paye_notice_text }}</div>
     {% endif %}
-    <div class="row justify-content-center">
-        <div class="col-md-8">
-            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
-                <h3 class="payslip-title mb-0">
-                    <a href="{{ url_for('portal.my_payslips') }}" class="text-decoration-none text-muted me-2"><i class="bi bi-arrow-left"></i></a>
-                    Payslip — {{ eth_date(payslip.generated_at) }}
-                </h3>
-                {% if payslip.pdf_file_path %}
-                <a href="{{ url_for('portal.download_my_payslip', payslip_id=payslip.id) }}" class="btn btn-primary">
-                    <i class="bi bi-download me-1"></i>{{ _('download') }} {{ _('pdf') }}
-                </a>
-                {% endif %}
-                {% if not payslip_acknowledged %}
-                <form method="POST" action="{{ url_for('portal.acknowledge_payslip', payslip_id=payslip.id) }}" class="d-inline">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit" class="btn btn-outline-primary">
-                        <i class="bi bi-check-circle me-1"></i>I received this payslip
-                    </button>
-                </form>
-                {% else %}
-                <span class="badge bg-success ms-2"><i class="bi bi-check-circle me-1"></i>Acknowledged {{ eth_date(payslip_acknowledged.acknowledged_at) }}</span>
-                {% endif %}
-            </div>
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+        <h3 class="payslip-title mb-0">
+            <a href="{{ url_for('portal.my_payslips') }}" class="text-decoration-none text-muted me-2"><i class="bi bi-arrow-left"></i></a>
+            Payslip — {{ eth_date(payslip.generated_at) }}
+        </h3>
+        {% if payslip.pdf_file_path %}
+        <a href="{{ url_for('portal.download_my_payslip', payslip_id=payslip.id) }}" class="btn btn-primary">
+            <i class="bi bi-download me-1"></i>{{ _('download') }} {{ _('pdf') }}
+        </a>
+        {% endif %}
+        {% if not payslip_acknowledged %}
+        <form method="POST" action="{{ url_for('portal.acknowledge_payslip', payslip_id=payslip.id) }}" class="d-inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-outline-primary">
+                <i class="bi bi-check-circle me-1"></i>I received this payslip
+            </button>
+        </form>
+        {% else %}
+        <span class="badge bg-success ms-2"><i class="bi bi-check-circle me-1"></i>Acknowledged {{ eth_date(payslip_acknowledged.acknowledged_at) }}</span>
+        {% endif %}
+    </div>
 
+    <div class="row g-4 align-items-start">
+        <div class="col-lg-8 payslip-main">
             <!-- Summary-first card -->
             <div class="card mb-4">
                 <div class="card-body py-3">
@@ -210,6 +210,41 @@
                     <strong>{{ _('payment_method') }}:</strong> {{ employee.bank_account or employee.bank_or_telebirr or 'Cash' }}
                 </div>
             </div>
+        </div>
+
+        <!-- A4 PDF preview panel: a paper-style frame only. The figures are
+             read-only copies of the ones on the left, and the download stays
+             on the header button above. No route, JS or explanation panel. -->
+        <div class="col-lg-4 payslip-aside">
+            <aside class="w2-pdf-panel" aria-label="{{ _('pdf') }}">
+                <div class="w2-pdf-head">
+                    <span class="w2-pdf-eyebrow">{{ _('pdf') }}</span>
+                </div>
+                <div class="w2-pdf-paper">
+                    <div class="w2-pdf-company">{{ workspace_company.name if workspace_company else 'Ethiopian Payroll Engine' }}</div>
+                    <div class="w2-pdf-meta">{{ employee.name }} · ID {{ employee.employee_id }}</div>
+                    <div class="w2-pdf-rule"></div>
+                    <dl class="w2-pdf-rows">
+                        <div>
+                            <dt>{{ _('period') }}</dt>
+                            <dd>{{ eth_date(payslip.generated_at) }}</dd>
+                        </div>
+                        <div>
+                            <dt>{{ _('gross_salary') }}</dt>
+                            <dd class="money">ETB {{ '%.2f'|format(payslip.gross_salary) }}</dd>
+                        </div>
+                        <div>
+                            <dt>{{ _('total_deductions') }}</dt>
+                            <dd class="money">- ETB {{ '%.2f'|format(payslip.tax + payslip.employee_pension) }}</dd>
+                        </div>
+                        <div class="is-net">
+                            <dt>{{ _('net_pay') }}</dt>
+                            <dd class="money stitch2-net-amount">ETB {{ '%.2f'|format(payslip.net_pay) }}</dd>
+                        </div>
+                    </dl>
+                    <div class="w2-pdf-foot">{{ _('generated') }}: {{ eth_date(payslip.generated_at) }}</div>
+                </div>
+            </aside>
         </div>
     </div>
 </div>

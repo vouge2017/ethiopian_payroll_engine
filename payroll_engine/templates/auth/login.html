@@ -1,7 +1,9 @@
 ﻿{% extends "auth/onboarding-base.html" %}
 {% block title %}Sign In — EthioPayroll{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-2026.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-wave2.css') }}?v={{ static_version }}">{% endblock %}
 
 {% block content %}
+<div class="stitch2 stitch2-wave2 signin-screen">
 <!-- Workspace overview is shared by all sign-in roles. -->
 <aside class="onboarding-stepper" aria-label="Your payroll workspace">
     <div class="onboarding-stepper-card">
@@ -126,4 +128,5 @@
     </div>
 
 </aside>
+</div>
 {% endblock %}

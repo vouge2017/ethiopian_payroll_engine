@@ -11,8 +11,8 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 - State: implemented, locally tested on SQLite, screenshots taken in headless
   Chrome at 1440×900. Branch cut from `origin/main` @
-  `67a10cf85f15f5c5901ae6bc14877fd28155f117`. DRAFT PR opened; not merged;
-  awaiting Instinct's review.
+  `67a10cf85f15f5c5901ae6bc14877fd28155f117`. Draft PR #152 is open; not
+  merged; awaiting Instinct's review.
 - What changed: new `payroll_engine/static/css/stitch2-wave2.css`, scoped under
   `.stitch2-wave2` and loaded through `extra_css`, restyles the four owner-named
   screens — sign-in (`auth/login.html`), owner dashboard (`dashboard.html`),
@@ -1728,7 +1728,7 @@ second review; Q1 is the PAYE-on-gross answer).
 employee directory and employee payslip are restyled onto the approved
 Stitch pack through the new scoped `stitch2-wave2.css`, continuing the wave-1
 layer; the `payroll_confirm` net-pay green → teal nit is included. See
-"1. Status". DRAFT PR on `feat/design-wave-2`; not merged, awaiting
+"1. Status". Draft PR #152 is open on `feat/design-wave-2`; not merged, awaiting
 Instinct's review. Visual-only, so the review queue and issue #93 step 2 below
 are unchanged.
 
@@ -2024,7 +2024,7 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
    failure being the known pre-existing `generated_at` flake in
    `test_employee_portal.py` (reproduced 3/5 on clean main). Stylelint, Ruff
    check and format clean; repo-wide Ruff identical to baseline. Screenshots
-   at 1440×900 in headless Chrome. DRAFT PR opened; not merged.
+   at 1440×900 in headless Chrome. Draft PR #152 opened; not merged.
 
  - 2026-12-09 — AI session (OpenCode) — Issue #150 on
    `fix/issue-150-overtime-prefill-scope` (from `origin/main` @ `6ec090f`):

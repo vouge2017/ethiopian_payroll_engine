@@ -115,6 +115,9 @@ def test_directory_keeps_its_search_filter_and_row_hooks():
         'data-deactivate-id',
         'employee-list-name',
         'responsive-card',
+        # Money columns sit right, like the reference table's td.num.
+        'data-label="Basic Salary" class="text-end"',
+        'data-label="Gross" class="text-end"',
     ):
         assert hook in src, f'directory lost {hook!r}'
 
@@ -126,6 +129,10 @@ def test_payslip_keeps_wave1_summary_and_gains_only_a_pdf_frame():
     # The paper-style A4 preview is markup only: no route, no JS, no iframe.
     assert 'w2-pdf-panel' in src
     assert 'payslip-aside' in src
+    # Reference arrangement: the 400px slip column comes before the cards.
+    assert src.index('payslip-aside') < src.index('payslip-main')
+    # The page names the employee, as the reference page head does.
+    assert 'Payslip — {{ employee.name }}' in src
     # Issue #148 (the PAYE explanation panel and its drawer) stays out of
     # scope: wave 2 must not add one of its own to this template.
     assert 'How was this calculated' not in src

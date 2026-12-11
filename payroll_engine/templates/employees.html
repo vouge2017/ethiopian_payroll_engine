@@ -77,7 +77,7 @@
                     </select>
                 </div>
                 <div class="col-md-2">
-                    <button type="submit" class="btn btn-primary w-100">
+                    <button type="submit" class="btn btn-ghost w-100">
                         <i class="bi bi-funnel me-1"></i>Filter
                     </button>
                 </div>
@@ -117,8 +117,8 @@
                             </td>
                             <td data-label="Department">{{ emp.department or '—' }}</td>
                             <td data-label="Position">{{ emp.position or '—' }}</td>
-                            <td data-label="Basic Salary" class="fw-semibold text-end">ETB {{ '{:,.2f}'.format(emp.basic_salary) }}</td>
-                            <td data-label="Gross" class="fw-semibold text-end">ETB {{ '{:,.2f}'.format(emp.gross_salary) }}</td>
+                            <td data-label="Basic Salary" class="text-end">ETB {{ '{:,.2f}'.format(emp.basic_salary) }}</td>
+                            <td data-label="Gross" class="text-end">ETB {{ '{:,.2f}'.format(emp.gross_salary) }}</td>
                             <td data-label="Actions">
                                 <div class="d-flex gap-1 employee-list-actions">
                                     {% if show_archived %}<span class="text-muted">Archived</span>{% else %}

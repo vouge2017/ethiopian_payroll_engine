@@ -7,6 +7,63 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Wave 2: sign-in, dashboard, directory and payslip Stitch restyle (branch `feat/design-wave-2`, 2026-12-10)
+
+- State: implemented, locally tested on SQLite, screenshots taken in headless
+  Chrome at 1440×900. Branch cut from `origin/main` @
+  `67a10cf85f15f5c5901ae6bc14877fd28155f117`. DRAFT PR opened; not merged;
+  awaiting Instinct's review.
+- What changed: new `payroll_engine/static/css/stitch2-wave2.css`, scoped under
+  `.stitch2-wave2` and loaded through `extra_css`, restyles the four owner-named
+  screens — sign-in (`auth/login.html`), owner dashboard (`dashboard.html`),
+  employee directory (`employees.html`) and employee payslip
+  (`employee_portal/payslip_detail.html`) — as one `.stitch2 stitch2-wave2`
+  wrapper per screen with screen classes `signin-screen`, `dashboard-screen`,
+  `directory-screen`, `payslip-view`. Wave-1 `stitch2-2026.css` rules apply on
+  top and are not duplicated. The payslip becomes two columns: content left and
+  a 400px sticky PDF paper panel right (`w2-pdf-panel` inside
+  `payslip-aside`),
+  markup and CSS only — no route, model or JS change, and no explanation drawer
+  (issue #148 stays out of scope). Wave-1 nit: `payroll_confirm.html` net-pay
+  figures moved from `text-success` to the teal `.stitch2-net-amount` treatment
+  in `stitch2-2026.css`, because green is reserved for approved states.
+- Colours: only `tokens-2026.css` variables, no literal hex/rgb/hsl in any
+  stylesheet (enforced by stylelint and the new contract test). Green =
+  approved, red = blocked, teal = attention / deadlines / net-pay / primary
+  action. Dashboard badge remap is scoped to `.dashboard-screen` only
+  (`badge-warning` → teal soft, `badge-info` → neutral draft, `text-info` and
+  the Action-Needed heading → teal); success/danger unchanged.
+- Templates and CSS only: no Python route, model, migration, money maths, JS
+  behaviour or i18n string content changed; `monthly-payroll.css` untouched;
+  sidebar/top-bar shell untouched. Every element id and form field name
+  referenced by tests or JS is preserved — including `loginForm`, `login_id`,
+  `password`, `remember`, `reviewBtn`, the chart canvas ids and the
+  `employee-search` / `employee-department` / `first-employee-next` /
+  `data-deactivate-id` hooks. **No existing test id or assertion was changed.**
+- Tests: new `tests/test_stitch2_wave2_screen_layer.py` (14): wiring on all
+  four screens, token-only colours, protected hooks, chart canvas ids, payslip
+  two-column markup and rendered-screen checks. Wave-1
+  `tests/test_stitch2_screen_layer.py` unchanged: **11 passed**. Full suite
+  (`$env:PYTHONUTF8='1'; python run_tests.py --continue`, Python 3.12,
+  SQLite): **2470 passed, 1 failed, 0 errors, 275 skipped** (1696.5s). The one
+  failure is the pre-existing timing flake
+  `test_employee_portal.py::test_multiple_payslips_ordered` (two payslips in
+  one commit get an identical `generated_at` and the test asserts strict `>`),
+  reproduced on a clean `origin/main` worktree @ `67a10cf` in 3 of 5 runs —
+  documented earlier under Issue #81 as the same flake. Stylelint
+  (`npx stylelint --config stylelint.config.json "payroll_engine/static/css/*.css"`)
+  exit 0; `ruff check` and `ruff format --check` clean; repository-wide Ruff
+  (39 findings / 95 files) is identical to the clean `origin/main` baseline,
+  all pre-existing in `migrations/`, `scripts/` and `verify_*.py`.
+- Screenshots (headless Chrome, 1440×900, full page, saved outside the repo in
+  `%TEMP%\opencode\wave2-screenshots\`): `01-signin.png`, `02-dashboard.png`,
+  `03-directory.png`, `04-payroll-confirm.png`,
+  `04b-payroll-confirm-netpay.png`, `05-payslip.png`.
+- Limits: GitHub Actions is billing-blocked until 2027-01-01, so local runs are
+  the only CI evidence. SQLite only; no schema, migration or money change, so no
+  PostgreSQL proof was required. Visual-only; not practitioner acceptance. No
+  merge or deploy.
+
 ### Issue #150: unedited spreadsheet saves no longer duplicate employee-page overtime (branch `fix/issue-150-overtime-prefill-scope`, 2026-12-09)
 
 - State: implemented, locally tested on SQLite. Branch cut from `origin/main` @
@@ -1667,6 +1724,14 @@ second review; Q1 is the PAYE-on-gross answer).
 
 ## 2. Now
 
+**Owner-directed 2026-12-10: design wave 2.** Sign-in, owner dashboard,
+employee directory and employee payslip are restyled onto the approved
+Stitch pack through the new scoped `stitch2-wave2.css`, continuing the wave-1
+layer; the `payroll_confirm` net-pay green → teal nit is included. See
+"1. Status". DRAFT PR on `feat/design-wave-2`; not merged, awaiting
+Instinct's review. Visual-only, so the review queue and issue #93 step 2 below
+are unchanged.
+
 **Owner-directed issue #150 (2026-12-09):** unedited spreadsheet saves were
 double-counting employee-page overtime. Implemented on
 `fix/issue-150-overtime-prefill-scope`; the spreadsheet prefill now matches the
@@ -1946,6 +2011,20 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 ---
 
 ## 5. Log
+
+ - 2026-12-10 — AI session (OpenCode) — Design wave 2 on `feat/design-wave-2`
+   (from `origin/main` @ `67a10cf`): new scoped `stitch2-wave2.css` restyles
+   sign-in, owner dashboard, employee directory and employee payslip on top of
+   the wave-1 layer; payslip gets a two-column layout with a sticky PDF paper
+   panel and no explanation drawer; `payroll_confirm` net-pay figures moved to
+   the teal `.stitch2-net-amount` treatment. Templates and CSS only — no ids,
+   form names, routes, models, money math, JS behaviour or i18n strings
+   changed. New `tests/test_stitch2_wave2_screen_layer.py` (14); wave-1 test
+   11 passed; full suite 2470 passed / 1 failed / 0 errors / 275 skipped, the
+   failure being the known pre-existing `generated_at` flake in
+   `test_employee_portal.py` (reproduced 3/5 on clean main). Stylelint, Ruff
+   check and format clean; repo-wide Ruff identical to baseline. Screenshots
+   at 1440×900 in headless Chrome. DRAFT PR opened; not merged.
 
  - 2026-12-09 — AI session (OpenCode) — Issue #150 on
    `fix/issue-150-overtime-prefill-scope` (from `origin/main` @ `6ec090f`):

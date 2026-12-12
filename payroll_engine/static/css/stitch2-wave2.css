@@ -1,0 +1,747 @@
+/* =============================================
+   STITCH 2 WAVE 2 — four-screen restyle
+   Reference: the second Stitch pack (sign-in, owner dashboard,
+   employee directory, employee payslip), recoloured to the
+   EthioPayroll teal and scoped to .stitch2-wave2.
+
+   Loaded after tokens-2026.css, the entry/workspace stylesheets
+   and stitch2-2026.css on those four screens only.
+
+   Colour contract (identical to stitch2-2026.css):
+   - every colour is a tokens-2026.css variable (no literal hex)
+   - green  = approved        (--color-success / --color-success-light)
+   - red    = blocked         (--color-danger / --color-danger-light)
+   - teal   = attention, deadlines, current step, net pay and
+              primary action  (--brand-primary family)
+
+   Visual only: no id, form-name, route or JS behaviour changes.
+   ============================================= */
+
+/* ---------- Scope ---------- */
+.stitch2-wave2 {
+    --w2-surface: var(--bg-primary);
+    --w2-canvas: var(--bg-secondary);
+    --w2-line: var(--border-light);
+    --w2-line-strong: var(--border-medium);
+    --w2-ink: var(--text-primary);
+    --w2-muted: var(--text-secondary);
+    --w2-faint: var(--text-tertiary);
+    --w2-teal: var(--brand-primary);
+    --w2-teal-dark: var(--brand-primary-hover);
+    --w2-teal-soft: var(--brand-primary-soft);
+    --w2-teal-line: var(--brand-primary-light);
+    --w2-approved: var(--color-success);
+    --w2-approved-soft: var(--color-success-light);
+    --w2-blocked: var(--color-danger);
+    --w2-blocked-soft: var(--color-danger-light);
+
+    color: var(--w2-ink);
+}
+
+/* ---------- Shared furniture ----------
+   Reference control scale: 44px desktop buttons, 40px small buttons,
+   12.5px status pills, 12px uppercase table heads, 12px-radius cards. */
+.stitch2-wave2 .btn {
+    min-height: 44px;
+    font-size: 0.90625rem;
+    font-weight: 600;
+}
+
+.stitch2-wave2 .btn-sm {
+    min-height: 40px;
+    font-size: 0.875rem;
+}
+
+.stitch2-wave2 .badge {
+    padding: 3px 11px;
+    border-radius: 999px;
+    font-size: 0.78125rem;
+    font-weight: 600;
+    letter-spacing: 0;
+}
+
+@media (min-width: 761px) {
+    .stitch2-wave2 .table thead th {
+        padding: 12px 16px;
+        font-size: 0.75rem;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
+    }
+
+    .stitch2-wave2 .table tbody td {
+        font-size: 0.90625rem;
+    }
+}
+
+/* The mockup's header grey sits at 4.48:1 on the tinted header band, just
+   under WCAG AA for 12px text. --text-secondary is the next step up the
+   same slate ramp (7.4:1) and reads the same at this size. */
+.stitch2-wave2 .table thead th {
+    color: var(--w2-muted);
+}
+
+.stitch2-wave2 .btn-ghost {
+    background: var(--w2-surface);
+    color: var(--w2-ink);
+}
+
+.stitch2-wave2 .btn-ghost:hover {
+    background: var(--w2-canvas);
+    border-color: var(--w2-line-strong);
+    color: var(--w2-ink);
+}
+
+.stitch2-wave2 .workspace-next {
+    border-left: 4px solid var(--w2-teal);
+    border-radius: var(--radius-lg);
+}
+
+/* ---------- Sign-in screen ----------
+   The wrapper sits inside .onboarding-layout, so it has to carry the
+   two-column grid the layout used before it existed, and span every
+   column of that layout. The reference page is one 420px card beside a
+   rail; here the rail holds the workspace steps and the help card, and
+   the form spans both rail rows so the two columns bottom out together. */
+.signin-screen {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 280px) minmax(0, 420px);
+    grid-template-rows: auto auto;
+    gap: 24px 36px;
+    justify-content: center;
+    align-items: start;
+}
+
+.signin-screen > .onboarding-stepper {
+    grid-column: 1;
+    grid-row: 1;
+}
+
+.signin-screen > .onboarding-form-area {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    max-width: none;
+}
+
+.signin-screen > .onboarding-sidebar {
+    grid-column: 1;
+    grid-row: 2;
+    max-width: none;
+}
+
+.signin-screen .onboarding-form-area {
+    max-width: none;
+    padding: 24px;
+    border: 1px solid var(--w2-line);
+    border-radius: var(--radius-lg);
+    background: var(--w2-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.signin-screen form .onboarding-field {
+    margin-bottom: 16px;
+}
+
+.signin-screen .entry-step-label {
+    color: var(--w2-teal);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.signin-screen .onboarding-form-title {
+    color: var(--w2-ink);
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+}
+
+.signin-screen .onboarding-form-subtitle {
+    color: var(--w2-muted);
+    font-size: 0.9375rem;
+}
+
+.signin-screen .onboarding-field label {
+    color: var(--w2-ink);
+    font-size: 0.84375rem;
+    font-weight: 600;
+}
+
+.signin-screen .onboarding-field input {
+    min-height: 44px;
+    border: 1px solid var(--w2-line-strong);
+    border-radius: var(--radius-md);
+    background: var(--w2-surface);
+    color: var(--w2-ink);
+    font-size: 0.9375rem;
+}
+
+.signin-screen .onboarding-field input:focus {
+    border-color: var(--border-focus);
+    box-shadow: var(--shadow-glow);
+}
+
+.signin-screen .field-hint {
+    color: var(--w2-faint);
+    font-size: 0.78125rem;
+}
+
+.signin-screen .password-toggle {
+    border-radius: var(--radius-md);
+    color: var(--w2-muted);
+}
+
+.signin-screen .onboarding-actions {
+    gap: 12px;
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 1px solid var(--w2-line);
+}
+
+.signin-screen .onboarding-btn-create {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 48px;
+    border: 1px solid var(--w2-line);
+    border-radius: var(--radius-md);
+    background: var(--w2-surface);
+    color: var(--w2-ink);
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+.signin-screen .onboarding-btn-create:hover {
+    background: var(--w2-canvas);
+    border-color: var(--w2-line-strong);
+    color: var(--w2-ink);
+}
+
+.signin-screen .onboarding-btn-next {
+    flex: 2 1 auto;
+    justify-content: center;
+    min-height: 48px;
+    border-radius: var(--radius-md);
+    background: var(--w2-teal);
+    color: var(--text-inverse);
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+.signin-screen .onboarding-btn-next:hover {
+    background: var(--w2-teal-dark);
+    color: var(--text-inverse);
+}
+
+.signin-screen .onboarding-social-label {
+    color: var(--w2-faint);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.signin-screen .onboarding-google-btn {
+    min-height: 48px;
+    border: 1px solid var(--w2-line);
+    border-radius: var(--radius-md);
+    background: var(--w2-surface);
+    color: var(--w2-ink);
+    font-size: 0.9375rem;
+    font-weight: 600;
+}
+
+.signin-screen .onboarding-stepper-card {
+    padding: 28px 24px;
+    border: 1px solid var(--w2-line);
+    border-radius: var(--radius-lg);
+    background: var(--w2-canvas);
+}
+
+.signin-screen .onboarding-stepper-title {
+    color: var(--w2-ink);
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    margin-bottom: 24px;
+}
+
+.signin-screen .onboarding-step-label {
+    color: var(--w2-ink);
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.signin-screen .onboarding-step-desc {
+    color: var(--w2-muted);
+    font-size: 0.78125rem;
+}
+
+.signin-screen .onboarding-help-card {
+    padding: 24px;
+    border: 1px solid var(--w2-line);
+    border-radius: var(--radius-lg);
+    background: var(--w2-canvas);
+}
+
+.signin-screen .onboarding-help-header h2 {
+    color: var(--w2-ink);
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.signin-screen .onboarding-help-text {
+    color: var(--w2-muted);
+    font-size: 0.8125rem;
+}
+
+.signin-screen .onboarding-help-link {
+    color: var(--w2-teal);
+    font-weight: 600;
+}
+
+/* ---------- Owner dashboard ---------- */
+.dashboard-screen h1 {
+    color: var(--w2-ink);
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+}
+
+.dashboard-screen h1 + p {
+    color: var(--w2-muted) !important;
+    font-size: 0.875rem;
+}
+
+/* KPI card: plain 12px-radius card, 12px uppercase label, 25px value,
+   13px hint — the reference card, not the comparison-screen accent card. */
+.dashboard-screen .metric-card {
+    min-height: 112px;
+    justify-content: center;
+    padding: 16px 24px;
+    border-top: 1px solid var(--w2-line);
+    border-radius: var(--radius-lg);
+}
+
+.dashboard-screen .metric-card:first-child {
+    border-top-color: var(--w2-line);
+}
+
+.dashboard-screen .metric-card .metric-label {
+    margin-bottom: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+}
+
+.dashboard-screen .metric-card .metric-value {
+    margin-bottom: 4px;
+    font-size: 1.5625rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+}
+
+.dashboard-screen .metric-card .small {
+    font-size: 0.8125rem;
+}
+
+.dashboard-screen .metric-card .small.mt-2 {
+    margin-top: 4px !important;
+}
+
+.dashboard-screen .card-body h2 {
+    font-size: 1.03125rem;
+    letter-spacing: -0.01em;
+}
+
+.dashboard-screen .card h5 {
+    color: var(--w2-ink);
+    font-size: 1.03125rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+}
+
+/* Attention is teal, never amber: one colour, one meaning. */
+.dashboard-screen h5 .text-warning {
+    color: var(--w2-teal) !important;
+}
+
+.dashboard-screen .action-card {
+    border-left: 4px solid var(--w2-teal);
+    background: var(--w2-teal-soft);
+}
+
+.dashboard-screen .action-card.danger {
+    border-left-color: var(--w2-blocked);
+    background: var(--w2-blocked-soft);
+}
+
+.dashboard-screen .text-info {
+    color: var(--w2-teal) !important;
+}
+
+.dashboard-screen .badge-warning,
+.dashboard-screen .badge.bg-warning {
+    border: 1px solid var(--w2-teal-line);
+    background: var(--w2-teal-soft) !important;
+    color: var(--w2-teal-dark) !important;
+}
+
+.dashboard-screen .badge.fs-6 {
+    font-size: 0.78125rem;
+}
+
+.dashboard-screen .badge-info {
+    background: var(--color-draft-light);
+    color: var(--color-draft-text);
+}
+
+/* ---------- Employee directory ---------- */
+.directory-screen .workspace-heading {
+    align-items: flex-start;
+    margin-bottom: 24px;
+}
+
+.directory-screen .workspace-heading h1 {
+    color: var(--w2-ink);
+    font-family: var(--font-heading);
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+}
+
+.directory-screen .workspace-eyebrow {
+    color: var(--w2-teal);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.directory-screen .card .form-label {
+    color: var(--w2-ink);
+    font-size: 0.84375rem;
+    font-weight: 600;
+}
+
+.directory-screen .form-control,
+.directory-screen .form-select {
+    min-height: 44px;
+    border-radius: var(--radius-md);
+    background: var(--w2-surface);
+    color: var(--w2-ink);
+}
+
+.directory-screen .input-group-text {
+    background: var(--w2-canvas);
+    border-color: var(--w2-line-strong);
+    color: var(--w2-faint);
+}
+
+.directory-screen .pagination .page-link {
+    border-radius: var(--radius-md);
+}
+
+/* The reference table shows the employee number as a quiet mono chip. */
+.directory-screen .table td code {
+    display: inline-block;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: var(--w2-canvas);
+    color: var(--w2-muted);
+    font-family: var(--font-mono);
+    font-size: 0.78125rem;
+    font-weight: 500;
+}
+
+/* ---------- Employee payslip ---------- */
+.payslip-view .payslip-title {
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.25;
+}
+
+.payslip-view .payslip-sub {
+    margin-top: 2px;
+    color: var(--w2-muted);
+    font-size: 0.875rem;
+}
+
+/* Section headings become the reference slip's small uppercase labels. */
+.payslip-view .card-header h5,
+.payslip-view .card-header h6 {
+    color: var(--w2-muted);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.payslip-view .card-header h5 .bi,
+.payslip-view .card-header h6 .bi {
+    font-size: 0.875rem;
+    vertical-align: -1px;
+}
+
+/* The template's bg-light header bar would put a grey band inside the
+   white card; the reference keeps the section label on the card surface. */
+.payslip-view .card-header.bg-light {
+    border-bottom: 1px solid var(--w2-line);
+    background: var(--w2-surface) !important;
+}
+
+.payslip-view .stitch2-net-band h5 {
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+
+.payslip-view .stitch2-net-band h2 {
+    font-size: 1.875rem;
+    font-weight: 700;
+    line-height: 1.15;
+}
+
+/* The calculation-flow include (present before wave 2) paints its final
+   net figure and highlight row green. Green means approved in this system,
+   so the payslip scopes them to the teal net-pay treatment. The deduction
+   red stays: it marks money leaving the employee, not an approval. */
+.payslip-view .text-success.fs-5 {
+    color: var(--w2-teal) !important;
+}
+
+.payslip-view tr.table-success,
+.payslip-view tr.table-primary-subtle {
+    background: var(--w2-teal-soft) !important;
+}
+
+/* Bootstrap paints the row tint on the cells, not the <tr>, so the row
+   override above is invisible until the cells are repainted too. */
+.payslip-view tr.table-success > td,
+.payslip-view tr.table-primary-subtle > td {
+    background-color: var(--w2-teal-soft) !important;
+}
+
+.payslip-view .badge.bg-success-subtle,
+.payslip-view .badge.bg-primary-subtle {
+    border-color: var(--w2-teal-line) !important;
+    background: var(--w2-teal-soft) !important;
+    color: var(--w2-teal-dark) !important;
+}
+
+.payslip-view .badge.bg-danger-subtle {
+    border-color: var(--w2-blocked-soft) !important;
+    background: var(--w2-blocked-soft) !important;
+    color: var(--w2-blocked) !important;
+}
+
+/* Summary: 12px uppercase labels, 20px figures, a 24px net figure that
+   stays on one line beside the 30px net on the slip. */
+.payslip-view .stitch2-summary-card > p {
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+
+.payslip-view .stitch2-summary-card > .money {
+    font-size: 1.25rem;
+    line-height: 1.2;
+}
+
+.payslip-view .stitch2-summary-card.is-net > .money {
+    font-size: 1.5rem;
+    line-height: 1.1;
+    white-space: nowrap;
+}
+
+/* Rows read like the reference slip: dashed hairlines, a solid 2px rule
+   above each total, no border under the last row. */
+@media (min-width: 761px) {
+    .payslip-view .table tbody td {
+        border-bottom-style: dashed;
+    }
+
+    .payslip-view .table tbody tr:last-child td {
+        border-bottom: 0;
+    }
+
+    .payslip-view .table tbody tr.table-light td {
+        border-top: 2px solid var(--w2-ink);
+        border-bottom: 0;
+        font-weight: 700;
+    }
+}
+
+.payslip-aside {
+    align-self: start;
+}
+
+/* Reference arrangement: a 400px slip on the left, the readable cards on
+   the right. The column carries the 12px gutter on its right only, so the
+   panel itself is exactly 400px wide. Below this width the 4/8 columns keep
+   both sides side by side; pinning the slip at 400 any earlier would squeeze
+   the 24px summary figures into each other. */
+@media (min-width: 1366px) {
+    .payslip-view .payslip-aside {
+        flex: 0 0 412px;
+        width: 412px;
+        max-width: 412px;
+        padding-left: 0;
+    }
+
+    .payslip-view .payslip-main {
+        flex: 1 1 0;
+        width: auto;
+        max-width: none;
+        min-width: 0;
+    }
+}
+
+.w2-pdf-panel {
+    padding: 16px;
+    border: 1px solid var(--w2-line);
+    border-radius: var(--radius-lg);
+    background: var(--w2-canvas);
+    box-shadow: var(--shadow-sm);
+}
+
+.w2-pdf-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.w2-pdf-eyebrow {
+    color: var(--w2-faint);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.w2-pdf-paper {
+    padding: 24px;
+    border: 1px solid var(--w2-line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--w2-surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.w2-pdf-company {
+    color: var(--w2-ink);
+    font-size: 1rem;
+    font-weight: 700;
+    text-align: center;
+}
+
+.w2-pdf-meta {
+    margin-top: 4px;
+    color: var(--w2-muted);
+    font-size: 0.78125rem;
+    text-align: center;
+}
+
+.w2-pdf-rule {
+    height: 1px;
+    margin: 16px 0;
+    background: var(--w2-line);
+}
+
+.w2-pdf-rows {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+}
+
+.w2-pdf-rows > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px dashed var(--w2-line);
+    font-size: 0.875rem;
+}
+
+.w2-pdf-rows dt {
+    margin: 0;
+    color: var(--w2-muted);
+    font-weight: 500;
+}
+
+.w2-pdf-rows dd {
+    margin: 0;
+    color: var(--w2-ink);
+    font-weight: 600;
+    text-align: right;
+    font-variant-numeric: tabular-nums lining-nums;
+}
+
+.w2-pdf-rows .is-net {
+    padding-top: 10px;
+    border-top: 2px solid var(--w2-ink);
+    border-bottom: 0;
+}
+
+.w2-pdf-rows .is-net dd {
+    color: var(--w2-teal);
+    font-size: 1.875rem;
+    font-weight: 700;
+    line-height: 1.15;
+}
+
+.w2-pdf-foot {
+    margin-top: 14px;
+    color: var(--w2-faint);
+    font-size: 0.6875rem;
+    text-align: center;
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1000px) {
+    .signin-screen {
+        grid-template-columns: minmax(0, 240px) minmax(0, 420px);
+        gap: 23px;
+    }
+
+    .signin-screen .onboarding-form-area {
+        padding: 24px;
+    }
+}
+
+@media (max-width: 991.98px) {
+    .w2-pdf-panel {
+        max-width: 480px;
+        margin-inline: auto;
+    }
+}
+
+@media (max-width: 760px) {
+    .signin-screen {
+        display: flex;
+        flex-direction: column;
+        gap: 19px;
+    }
+
+    .signin-screen .onboarding-form-area,
+    .signin-screen .onboarding-sidebar {
+        max-width: none;
+    }
+
+    .signin-screen .onboarding-form-area {
+        padding: 24px 20px;
+        box-shadow: none;
+    }
+}
+
+@media (max-width: 575.98px) {
+    .w2-pdf-panel {
+        max-width: none;
+    }
+}

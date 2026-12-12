@@ -10,10 +10,10 @@
     </ol>
 </nav>
 {% endblock %}
-{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}?v={{ static_version }}">{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-2026.css') }}?v={{ static_version }}"><link rel="stylesheet" href="{{ url_for('static', filename='css/stitch2-wave2.css') }}?v={{ static_version }}">{% endblock %}
 {% block content %}
 {% set first_employee_next = pagination.total == 1 and employees and not show_archived and not search and not selected_dept %}
-<div class="workspace-page">
+<div class="workspace-page stitch2 stitch2-wave2 directory-screen">
     <!-- Page Header -->
     <div class="workspace-heading">
         <div>
@@ -77,7 +77,7 @@
                     </select>
                 </div>
                 <div class="col-md-2">
-                    <button type="submit" class="btn btn-primary w-100">
+                    <button type="submit" class="btn btn-ghost w-100">
                         <i class="bi bi-funnel me-1"></i>Filter
                     </button>
                 </div>
@@ -98,8 +98,8 @@
                             <th>Name</th>
                             <th>Department</th>
                             <th>Position</th>
-                            <th>Basic Salary</th>
-                            <th>Gross</th>
+                            <th class="text-end">Basic Salary</th>
+                            <th class="text-end">Gross</th>
                             <th>Actions</th>
                         </tr>
                     </thead>
@@ -117,8 +117,8 @@
                             </td>
                             <td data-label="Department">{{ emp.department or '—' }}</td>
                             <td data-label="Position">{{ emp.position or '—' }}</td>
-                            <td data-label="Basic Salary" class="fw-semibold">ETB {{ '{:,.2f}'.format(emp.basic_salary) }}</td>
-                            <td data-label="Gross" class="fw-semibold">ETB {{ '{:,.2f}'.format(emp.gross_salary) }}</td>
+                            <td data-label="Basic Salary" class="text-end">ETB {{ '{:,.2f}'.format(emp.basic_salary) }}</td>
+                            <td data-label="Gross" class="text-end">ETB {{ '{:,.2f}'.format(emp.gross_salary) }}</td>
                             <td data-label="Actions">
                                 <div class="d-flex gap-1 employee-list-actions">
                                     {% if show_archived %}<span class="text-muted">Archived</span>{% else %}

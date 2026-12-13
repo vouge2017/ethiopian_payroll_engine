@@ -47,9 +47,6 @@
                     <span class="brand-company">{{ workspace_company.name if workspace_company else 'Select a company' }}</span>
                 </div>
             </div>
-            <button class="sidebar-toggle" onclick="toggleSidebar()" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebarNav">
-                <i class="bi bi-list"></i>
-            </button>
             <button class="sidebar-collapse-toggle" onclick="toggleDesktopSidebar()" aria-label="Collapse sidebar" aria-expanded="true" aria-controls="sidebarNav" hidden><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
         </div>
 
@@ -221,25 +218,26 @@
                     <i class="bi bi-bell"></i>
                     {% if unread_count > 0 %}<span class="notification-badge">{{ unread_count }}</span>{% endif %}
                 </button>
-                <ul class="dropdown-menu dropdown-menu-end notification-menu" id="sidebarNotificationMenu">
-                    <li class="dropdown-header d-flex justify-content-between">
-                        <span>Notifications</span>
-                        {% if unread_count > 0 %}<small class="text-muted">{{ unread_count }} new</small>{% endif %}
-                    </li>
-                    {% for notif in current_user.notifications|sort(attribute='created_at', reverse=true) %}
-                    {% if loop.index <= 8 %}
-                    <li>
-                        <a class="dropdown-item {% if not notif.is_read %}fw-bold{% endif %}" href="{{ notif.link or '#' }}">
-                            <small class="text-muted">{{ notif.created_at.strftime('%b %d %H:%M') }}</small><br>
-                            {{ notif.message }}
-                        </a>
-                    </li>
-                    {% endif %}
-                    {% else %}
-                    <li><span class="dropdown-item text-muted">No notifications</span></li>
-                    {% endfor %}
-                </ul>
             </div>
+            <!-- Notification dropdown menu (direct child of sidebar for topbar bell access) -->
+            <ul class="dropdown-menu dropdown-menu-end notification-menu" id="sidebarNotificationMenu">
+                <li class="dropdown-header d-flex justify-content-between">
+                    <span>Notifications</span>
+                    {% if unread_count > 0 %}<small class="text-muted">{{ unread_count }} new</small>{% endif %}
+                </li>
+                {% for notif in current_user.notifications|sort(attribute='created_at', reverse=true) %}
+                {% if loop.index <= 8 %}
+                <li>
+                    <a class="dropdown-item {% if not notif.is_read %}fw-bold{% endif %}" href="{{ notif.link or '#' }}">
+                        <small class="text-muted">{{ notif.created_at.strftime('%b %d %H:%M') }}</small><br>
+                        {{ notif.message }}
+                    </a>
+                </li>
+                {% endif %}
+                {% else %}
+                <li><span class="dropdown-item text-muted">No notifications</span></li>
+                {% endfor %}
+            </ul>
 
             <!-- Logout -->
             <a href="{{ url_for('auth.logout') }}" class="logout-link" title="Logout">
@@ -407,11 +405,9 @@ function toggleSidebar() {
     const sidebar = document.getElementById('sidebar');
     const nav = sidebar.querySelector('.sidebar-nav');
     const footer = sidebar.querySelector('.sidebar-footer');
-    const btn = document.querySelector('.sidebar-toggle');
     const topbarMenuBtn = document.querySelector('.topbar-menu-btn');
     const isOpen = nav.classList.toggle('show');
     if (footer) footer.classList.toggle('show', isOpen);
-    if (btn) btn.setAttribute('aria-expanded', isOpen);
     if (topbarMenuBtn) {
         topbarMenuBtn.setAttribute('aria-expanded', isOpen);
         topbarMenuBtn.setAttribute('aria-label', isOpen ? 'Close menu' : 'Open menu');

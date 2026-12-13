@@ -736,6 +736,18 @@ button.nav-section-label {
     }
 }
 
+/* Notification dropdown menu - always accessible for topbar bell */
+#sidebarNotificationMenu {
+    position: fixed !important;
+    /* Popper.js will set the actual position inline */
+    z-index: var(--z-toast);
+}
+
+/* Ensure dropdown menu is visible when shown by Bootstrap */
+#sidebarNotificationMenu.show {
+    display: block !important;
+}
+
 /* Sidebar drawer at compact breakpoint (≤1024px) */
 @media (max-width: 1024px) {
     .sidebar {
@@ -758,11 +770,18 @@ button.nav-section-label {
         transform: translateX(0);
     }
 
-    .sidebar-nav,
-    .sidebar-footer {
+    /* Drawer content ONLY visible when open */
+    .sidebar.drawer-open .sidebar-nav,
+    .sidebar.drawer-open .sidebar-footer {
         display: flex !important;
         flex-direction: column;
         width: 100%;
+    }
+
+    /* Closed drawer: no space, no focus */
+    .sidebar-nav,
+    .sidebar-footer {
+        display: none;
     }
 
     .sidebar-toggle {
@@ -794,8 +813,13 @@ button.nav-section-label {
         padding: var(--space-3) 0;
     }
 
-    .sidebar .notification-dropdown {
+    /* Hide the button but keep dropdown menu accessible for topbar bell */
+    .sidebar .notification-btn {
         display: none;
+    }
+
+    .sidebar .notification-dropdown {
+        /* Keep dropdown menu in DOM for topbar bell to target */
     }
 
     .sidebar .logout-link {

@@ -408,10 +408,27 @@ function toggleSidebar() {
     const nav = sidebar.querySelector('.sidebar-nav');
     const footer = sidebar.querySelector('.sidebar-footer');
     const btn = document.querySelector('.sidebar-toggle');
+    const topbarMenuBtn = document.querySelector('.topbar-menu-btn');
     const isOpen = nav.classList.toggle('show');
     if (footer) footer.classList.toggle('show', isOpen);
     if (btn) btn.setAttribute('aria-expanded', isOpen);
+    if (topbarMenuBtn) {
+        topbarMenuBtn.setAttribute('aria-expanded', isOpen);
+        topbarMenuBtn.setAttribute('aria-label', isOpen ? 'Close menu' : 'Open menu');
+        topbarMenuBtn.querySelector('i').className = isOpen ? 'bi bi-x-lg' : 'bi bi-list';
+    }
+    sidebar.classList.toggle('drawer-open', isOpen);
 }
+(function () {
+    const button = document.querySelector('.sidebar-collapse-toggle');
+    if (!button) return;
+    document.querySelectorAll('#sidebarNav .nav-link').forEach(link => {
+        const name = link.textContent.trim().replace(/\s+/g, ' ');
+        if (!link.hasAttribute('aria-label')) link.setAttribute('aria-label', name);
+        link.title = name;
+    });
+    button.hidden = false;
+})();
 
 // Toggle collapsible sidebar sections (keeps aria-expanded in sync)
 function toggleNavSection(labelEl) {

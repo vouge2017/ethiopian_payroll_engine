@@ -541,6 +541,188 @@ button.nav-section-label {
     background: rgba(239, 68, 68, 0.1);
 }
 
+/* ===== TOP BAR (signed-in) ===== */
+.topbar {
+    height: 56px;
+    background: var(--bg-primary);
+    border-bottom: 1px solid var(--border-light);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: 0 var(--space-4);
+    flex-shrink: 0;
+    position: sticky;
+    top: 0;
+    z-index: var(--z-header);
+}
+
+.topbar-left {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex: 1;
+    min-width: 0;
+}
+
+.topbar-company {
+    font-weight: 600;
+    font-size: 0.9375rem;
+    color: var(--text-primary);
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
+.topbar-role {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-tertiary);
+    background: var(--bg-tertiary);
+    padding: 0.125rem 0.5rem;
+    border-radius: var(--radius-full);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.topbar-right {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+}
+
+.topbar-lang {
+    display: flex;
+    gap: 2px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    padding: 2px;
+}
+
+.topbar-lang a {
+    background: none;
+    border: none;
+    color: var(--text-tertiary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.1875rem 0.625rem;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all var(--transition-fast);
+    text-decoration: none;
+}
+
+.topbar-lang a:hover {
+    color: var(--text-primary);
+    background: var(--bg-primary);
+}
+
+.topbar-lang a.active {
+    background: var(--bg-primary);
+    color: var(--brand-primary);
+    box-shadow: var(--shadow-sm);
+}
+
+.topbar-bell {
+    position: relative;
+    background: none;
+    border: none;
+    color: var(--text-tertiary);
+    padding: var(--space-2);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.topbar-bell:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+}
+
+.topbar-bell i {
+    font-size: 1.125rem;
+}
+
+.topbar-bell .notification-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 8px;
+    height: 8px;
+    background: var(--color-danger);
+    border-radius: 50%;
+    border: 2px solid var(--bg-primary);
+}
+
+.topbar-avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--brand-primary);
+    color: white;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    font-size: 0.75rem;
+    flex-shrink: 0;
+}
+
+/* Mobile menu button — only visible on mobile */
+.topbar-menu-btn {
+    display: none;
+    background: none;
+    border: none;
+    color: var(--text-tertiary);
+    padding: var(--space-2);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+
+.topbar-menu-btn:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+}
+
+.topbar-menu-btn i {
+    font-size: 1.25rem;
+}
+
+/* Mobile: topbar full width, hide lang/role/avatar, show menu button */
+@media (max-width: 768px) {
+    .topbar {
+        margin-left: 0;
+        width: 100%;
+        position: fixed;
+        top: 0;
+        z-index: 100;
+    }
+    
+    .topbar-company {
+        max-width: 160px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    
+    .topbar-role,
+    .topbar-lang,
+    .topbar-avatar {
+        display: none;
+    }
+    
+    .topbar-menu-btn {
+        display: flex !important;
+    }
+}
+
 /* Main Content */
 .main-content {
     flex: 1;
@@ -548,6 +730,13 @@ button.nav-section-label {
     min-width: 0;
     min-height: 100vh;
     background: var(--bg-secondary);
+}
+
+@media (max-width: 768px) {
+    .main-content {
+        margin-left: 0;
+        padding-top: 56px;
+    }
 }
 
 /* --- Global Reset --- */

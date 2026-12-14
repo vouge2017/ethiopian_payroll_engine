@@ -10,7 +10,7 @@ from flask_login import current_user, login_required
 from payroll_engine import db
 from payroll_engine.compliance import compute_compliance_score, get_status_message
 from payroll_engine.models import AuditLog, Employee, PayrollRun
-from payroll_engine.shared import _company_id, role_required
+from payroll_engine.shared import _company_id, create_audit_log, role_required
 
 reports_bp = Blueprint('reports', __name__)
 
@@ -300,6 +300,19 @@ def download_bank_file(run_id):
         )
         mimetype = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         filename = f'BankTransfer_{company.name}_{period.replace(" ", "_")}.xlsx'
+
+    create_audit_log(
+        company_id=_company_id(),
+        user_id=current_user.id,
+        action='bank_file_downloaded',
+        details={
+            'run_id': run.id,
+            'bank': bank,
+            'format': fmt,
+            'employee_count': len(employees_data),
+        },
+    )
+    db.session.commit()
 
     return send_file(io.BytesIO(file_bytes), mimetype=mimetype, as_attachment=True, download_name=filename)
 

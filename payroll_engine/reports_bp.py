@@ -4,7 +4,7 @@ import io
 from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from flask import Blueprint, flash, redirect, render_template, request, send_file, url_for
+from flask import Blueprint, current_app, flash, g, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
 
 from payroll_engine import db
@@ -227,6 +227,59 @@ def _render_bank_file_error(run, message):
     )
 
 
+def _audit_after_delivery(response, *, company_id, user_id, details):
+    """Write the bank-file download audit only once the body has been sent.
+
+    The route hands the file bytes to the WSGI server; the audit row is written
+    after the last chunk has been yielded, so a redirect, validation page or
+    failed generation never claims a download that did not happen. A failed
+    audit write is rolled back and logged with the ``AUDIT_FAILURE`` marker:
+    the already-generated file must still reach the user.
+
+    The callback runs with its own application context rather than
+    ``stream_with_context`` so that a response closed late (client disconnect or
+    garbage collection) can never pop another request's context.
+    """
+    body = response.response
+    app = current_app._get_current_object()
+    audit_details = dict(details)
+    request_id = getattr(g, 'request_id', None)
+    if request_id:
+        audit_details['request_id'] = request_id
+
+    def _audit_when_delivered():
+        yield from body
+        with app.app_context():
+            try:
+                create_audit_log(
+                    company_id=company_id,
+                    user_id=user_id,
+                    action='bank_file_downloaded',
+                    details=audit_details,
+                )
+                db.session.commit()
+            except Exception:
+                app.logger.exception(
+                    'AUDIT_FAILURE bank_file_downloaded was not recorded '
+                    '(run_id=%s, company_id=%s, user_id=%s, bank=%s, format=%s, request_id=%s); '
+                    'the download was still delivered',
+                    audit_details.get('run_id'),
+                    company_id,
+                    user_id,
+                    audit_details.get('bank'),
+                    audit_details.get('format'),
+                    request_id,
+                )
+                try:
+                    db.session.rollback()
+                except Exception:
+                    app.logger.exception('AUDIT_FAILURE bank_file_downloaded rollback also failed')
+
+    response.response = _audit_when_delivered()
+    response.direct_passthrough = False
+    return response
+
+
 @reports_bp.route('/reports/bank/<int:run_id>')
 @role_required('owner', 'accountant')
 def download_bank_file(run_id):
@@ -242,7 +295,9 @@ def download_bank_file(run_id):
     period = run.run_date.strftime('%B %Y')
 
     fmt = request.args.get('format', 'xlsx')
-    bank = request.args.get('bank', 'cbe')
+    # Match bank_file_rows(): the channel the file is actually built for is the
+    # stripped, lower-cased request value, not the raw query string.
+    bank = (request.args.get('bank', 'cbe') or '').strip().lower()
     narrative = request.args.get('narrative', 'id_name')
     custom_narrative = request.args.get('custom_narrative', None)
     decimals = int(request.args.get('decimals', '2'))
@@ -288,6 +343,7 @@ def download_bank_file(run_id):
         )
         mimetype = 'text/csv'
         filename = f'BankTransfer_{company.name}_{period.replace(" ", "_")}.csv'
+        delivered_format = 'csv'
     else:
         file_bytes = generate_xlsx(
             employees_data,
@@ -300,21 +356,20 @@ def download_bank_file(run_id):
         )
         mimetype = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         filename = f'BankTransfer_{company.name}_{period.replace(" ", "_")}.xlsx'
+        delivered_format = 'xlsx'
 
-    create_audit_log(
+    response = send_file(io.BytesIO(file_bytes), mimetype=mimetype, as_attachment=True, download_name=filename)
+    return _audit_after_delivery(
+        response,
         company_id=_company_id(),
         user_id=current_user.id,
-        action='bank_file_downloaded',
         details={
             'run_id': run.id,
             'bank': bank,
-            'format': fmt,
+            'format': delivered_format,
             'employee_count': len(employees_data),
         },
     )
-    db.session.commit()
-
-    return send_file(io.BytesIO(file_bytes), mimetype=mimetype, as_attachment=True, download_name=filename)
 
 
 @reports_bp.route('/reports/export/leave-balances')

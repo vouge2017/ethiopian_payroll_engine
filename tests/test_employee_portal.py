@@ -185,9 +185,12 @@ def test_employee_role_view_only(company_with_data):
 
 def test_multiple_payslips_ordered(company_with_data):
     """Multiple payslips should be ordered newest first."""
-    company, _, _, emp, _ = company_with_data
+    company, _, _, emp, first_payslip = company_with_data
 
-    # Add another payslip
+    # Keep the fixture payslip, pinned to a fixed older generated_at
+    first_payslip.generated_at = datetime(2026, 7, 31, 12, 0, 0)
+
+    # Add another payslip with an explicitly later fixed generated_at
     run2 = PayrollRun(company_id=company.id, run_date=date(2026, 8, 1), status='completed')
     db.session.add(run2)
     db.session.commit()
@@ -201,6 +204,7 @@ def test_multiple_payslips_ordered(company_with_data):
         employee_pension=700,
         employer_pension=1100,
         net_pay=9300,
+        generated_at=datetime(2026, 8, 31, 12, 0, 0),
     )
     db.session.add(payslip2)
     db.session.commit()
@@ -212,6 +216,7 @@ def test_multiple_payslips_ordered(company_with_data):
     )
     assert len(payslips) == 2
     assert payslips[0].generated_at > payslips[1].generated_at
+    assert [p.id for p in payslips] == [payslip2.id, first_payslip.id]
 
 
 def test_employee_not_linked(company_with_data):

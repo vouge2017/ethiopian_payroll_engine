@@ -4,9 +4,10 @@ Bank file download audit log tests.
 Tests that downloading a bank transfer file writes an AuditLog entry
 recording who downloaded, which run, which bank, and which format.
 
-The audit row belongs to a completed delivery: it is written after the file
-body has been handed to the WSGI server, records the bank/format that was
-actually produced, and never blocks the download when the audit store fails.
+The audit row belongs to a completed full response: it is written after the
+WSGI server consumes the whole body, records the bank channel and format that
+were actually produced, and never blocks the file when the audit store fails.
+Completion is a server-side signal, not proof that the client received the file.
 """
 
 import logging
@@ -130,8 +131,8 @@ def _download_logs(company_id):
     )
 
 
-def test_bank_file_download_writes_audit_log_only_after_body_is_delivered(app, client, completed_run):
-    """No audit row exists until the response body has been handed to the client."""
+def test_bank_file_download_writes_audit_log_only_after_full_body_is_consumed(app, client, completed_run):
+    """No audit row exists until the response body has been fully consumed."""
     cid = completed_run['company_id']
     uid = completed_run['owner_id']
     run_id = completed_run['run_id']
@@ -142,7 +143,7 @@ def test_bank_file_download_writes_audit_log_only_after_body_is_delivered(app, c
     assert resp.status_code == 200
 
     with app.app_context():
-        assert _download_logs(cid) == [], 'audit row written before the file body was delivered'
+        assert _download_logs(cid) == [], 'audit row written before the full response body was consumed'
 
     body = resp.get_data()
     assert body.startswith(b'account_number')
@@ -181,8 +182,8 @@ def test_bank_file_download_xlsx_writes_audit_log(app, client, completed_run):
         assert log.details['employee_count'] == 1
 
 
-def test_audit_records_the_delivered_bank_not_the_raw_request(app, client, completed_run):
-    """A raw query value is recorded as the channel the file was built for."""
+def test_audit_records_the_recognized_bank_not_the_raw_request(app, client, completed_run):
+    """A raw query value is recorded as the recognised channel it selected."""
     cid = completed_run['company_id']
     uid = completed_run['owner_id']
     run_id = completed_run['run_id']
@@ -192,7 +193,7 @@ def test_audit_records_the_delivered_bank_not_the_raw_request(app, client, compl
     resp = client.get(f'/reports/bank/{run_id}?format=csv&bank=%20CBE%20')
     assert resp.status_code == 200
     body = resp.get_data()
-    assert b'1000123456789' in body, 'the delivered file is not the CBE file'
+    assert b'1000123456789' in body, 'the generated file is not the CBE file'
 
     with app.app_context():
         logs = _download_logs(cid)
@@ -200,8 +201,61 @@ def test_audit_records_the_delivered_bank_not_the_raw_request(app, client, compl
         assert logs[0].details['bank'] == 'cbe'
 
 
-def test_audit_records_the_delivered_format_when_the_request_falls_back(app, client, completed_run):
-    """Only an exact 'csv' request produces CSV; anything else delivers XLSX."""
+@pytest.mark.parametrize('requested_bank', ['not-a-bank', '1000123456789', ''])
+def test_audit_never_records_an_unrecognized_bank_request(app, client, completed_run, requested_bank):
+    """An unrecognised request value becomes the fixed unknown channel."""
+    cid = completed_run['company_id']
+    uid = completed_run['owner_id']
+    run_id = completed_run['run_id']
+
+    _login(client, uid)
+
+    resp = client.get(f'/reports/bank/{run_id}?format=csv&bank={requested_bank}')
+    assert resp.status_code == 200
+    body = resp.get_data()
+    assert body.startswith(b'account_number')
+
+    with app.app_context():
+        logs = _download_logs(cid)
+        assert len(logs) == 1
+        assert logs[0].details['bank'] == 'unknown'
+        if requested_bank:
+            assert requested_bank not in str(logs[0].details)
+
+
+def test_partial_response_does_not_write_audit_log(app, client, completed_run):
+    """A 206 range response is not a completed download, even when fully read."""
+    cid = completed_run['company_id']
+    uid = completed_run['owner_id']
+    run_id = completed_run['run_id']
+
+    _login(client, uid)
+
+    partial = client.get(
+        f'/reports/bank/{run_id}?format=csv&bank=cbe',
+        headers={'Range': 'bytes=0-9'},
+    )
+    assert partial.status_code == 206
+    assert partial.headers['Content-Range'].startswith('bytes 0-9/')
+    assert len(partial.get_data()) == 10
+
+    with app.app_context():
+        assert _download_logs(cid) == [], 'partial response wrote a download audit row'
+
+    full = client.get(f'/reports/bank/{run_id}?format=csv&bank=cbe')
+    assert full.status_code == 200
+    full_body = full.get_data()
+    assert full_body.startswith(b'account_number')
+    assert len(full_body) > 10
+
+    with app.app_context():
+        logs = _download_logs(cid)
+        assert len(logs) == 1
+        assert logs[0].details['bank'] == 'cbe'
+
+
+def test_audit_records_the_produced_format_when_the_request_falls_back(app, client, completed_run):
+    """Only an exact 'csv' request produces CSV; anything else produces XLSX."""
     cid = completed_run['company_id']
     uid = completed_run['owner_id']
     run_id = completed_run['run_id']
@@ -241,7 +295,7 @@ def test_no_audit_row_when_the_run_cannot_produce_a_file(app, client, completed_
 
 
 def test_audit_write_failure_does_not_block_the_download(app, client, completed_run, monkeypatch, caplog):
-    """The file is still delivered; the failed audit write is logged distinctly."""
+    """The file is still returned; the failed audit write is logged distinctly."""
     cid = completed_run['company_id']
     uid = completed_run['owner_id']
     run_id = completed_run['run_id']
@@ -272,8 +326,8 @@ def test_audit_write_failure_does_not_block_the_download(app, client, completed_
         assert _download_logs(cid) == []
 
 
-def test_audit_and_rollback_failure_still_deliver_the_file(app, client, completed_run, monkeypatch, caplog):
-    """Even a failing cleanup cannot turn the delivered file into an error."""
+def test_audit_and_rollback_failure_still_return_the_file(app, client, completed_run, monkeypatch, caplog):
+    """Even a failing cleanup cannot turn the returned file into an error."""
     cid = completed_run['company_id']
     uid = completed_run['owner_id']
     run_id = completed_run['run_id']

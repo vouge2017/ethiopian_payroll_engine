@@ -227,19 +227,47 @@ def _render_bank_file_error(run, message):
     )
 
 
-def _audit_after_delivery(response, *, company_id, user_id, details):
-    """Write the bank-file download audit only once the body has been sent.
+_UNKNOWN_BANK_CHANNEL = 'unknown'
 
-    The route hands the file bytes to the WSGI server; the audit row is written
-    after the last chunk has been yielded, so a redirect, validation page or
-    failed generation never claims a download that did not happen. A failed
-    audit write is rolled back and logged with the ``AUDIT_FAILURE`` marker:
-    the already-generated file must still reach the user.
 
-    The callback runs with its own application context rather than
-    ``stream_with_context`` so that a response closed late (client disconnect or
-    garbage collection) can never pop another request's context.
+def _audit_bank_channel(bank, employees_data):
+    """Return the recognised channel the file was built for, or ``unknown``.
+
+    The request value is never recorded as-is: an unrecognised bank name, a bare
+    account number or an empty value must not make the audit claim a channel
+    that was not used.
     """
+    from payroll_engine.bank_file import ACCOUNT_PATTERNS, payment_channel
+
+    # bank_file_rows() filters every generated row to the requested channel, so
+    # a non-empty file has exactly one recognised channel.
+    channels = {payment_channel(row['bank']) for row in employees_data}
+    if len(channels) == 1:
+        channel = channels.pop()
+        return channel if channel in ACCOUNT_PATTERNS else _UNKNOWN_BANK_CHANNEL
+    if not channels and bank in ACCOUNT_PATTERNS:
+        return bank
+    return _UNKNOWN_BANK_CHANNEL
+
+
+def _audit_bank_file_completion(response, *, company_id, user_id, details):
+    """Record the bank-file audit once the server consumes the full body.
+
+    A partial (206) response is returned unchanged: a range request did not
+    deliver the whole file, so it is not a download completion. For a full 200
+    response the row is written after the last chunk has been yielded. That
+    means the WSGI server exhausted the response body; it is not proof that the
+    client received the file.
+
+    A failed audit write is logged with the ``AUDIT_FAILURE`` marker and never
+    withholds the already-generated file. The callback runs with its own
+    application context rather than ``stream_with_context`` so that a response
+    closed late (client disconnect or garbage collection) can never pop another
+    request's context.
+    """
+    if response.status_code != 200:
+        return response
+
     body = response.response
     app = current_app._get_current_object()
     audit_details = dict(details)
@@ -247,7 +275,7 @@ def _audit_after_delivery(response, *, company_id, user_id, details):
     if request_id:
         audit_details['request_id'] = request_id
 
-    def _audit_when_delivered():
+    def _audit_when_consumed():
         yield from body
         with app.app_context():
             try:
@@ -262,7 +290,7 @@ def _audit_after_delivery(response, *, company_id, user_id, details):
                 app.logger.exception(
                     'AUDIT_FAILURE bank_file_downloaded was not recorded '
                     '(run_id=%s, company_id=%s, user_id=%s, bank=%s, format=%s, request_id=%s); '
-                    'the download was still delivered',
+                    'the full response body was already consumed',
                     audit_details.get('run_id'),
                     company_id,
                     user_id,
@@ -275,7 +303,7 @@ def _audit_after_delivery(response, *, company_id, user_id, details):
                 except Exception:
                     app.logger.exception('AUDIT_FAILURE bank_file_downloaded rollback also failed')
 
-    response.response = _audit_when_delivered()
+    response.response = _audit_when_consumed()
     response.direct_passthrough = False
     return response
 
@@ -343,7 +371,7 @@ def download_bank_file(run_id):
         )
         mimetype = 'text/csv'
         filename = f'BankTransfer_{company.name}_{period.replace(" ", "_")}.csv'
-        delivered_format = 'csv'
+        produced_format = 'csv'
     else:
         file_bytes = generate_xlsx(
             employees_data,
@@ -356,17 +384,17 @@ def download_bank_file(run_id):
         )
         mimetype = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         filename = f'BankTransfer_{company.name}_{period.replace(" ", "_")}.xlsx'
-        delivered_format = 'xlsx'
+        produced_format = 'xlsx'
 
     response = send_file(io.BytesIO(file_bytes), mimetype=mimetype, as_attachment=True, download_name=filename)
-    return _audit_after_delivery(
+    return _audit_bank_file_completion(
         response,
         company_id=_company_id(),
         user_id=current_user.id,
         details={
             'run_id': run.id,
-            'bank': bank,
-            'format': delivered_format,
+            'bank': _audit_bank_channel(bank, employees_data),
+            'format': produced_format,
             'employee_count': len(employees_data),
         },
     )

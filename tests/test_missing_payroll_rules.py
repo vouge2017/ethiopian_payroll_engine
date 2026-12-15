@@ -438,7 +438,7 @@ def test_locked_payslip_remains_viewable_without_rule(app, monkeypatch):
         session['active_company_id'] = company.id
     response = client.get(f'/my/payslips/{slip.id}')
     assert response.status_code == 200
-    assert b'1650.00' in response.data and b'7650.00' in response.data
+    assert b'1650.00' in response.data and b'ETB 7,650.00' in response.data
     assert b'tax breakdown is unavailable' in response.data.lower()
     path = _ensure_pdf(slip, employee)
     assert Path(path).is_file()

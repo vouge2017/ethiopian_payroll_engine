@@ -204,8 +204,11 @@
                 </div>
             </div>
 
-            <!-- Calculation Flow -->
-            {% include '_calculation_flow.html' ignore missing %}
+            <!-- Calculation Flow: scoped wrapper keeps the phone reflow on
+                 this payslip only; payroll_confirm keeps the shared table. -->
+            <div class="w2-payslip-calc">
+                {% include '_calculation_flow.html' ignore missing %}
+            </div>
 
             <!-- Net Pay -->
             <div class="card mb-4 stitch2-net-band">

@@ -745,3 +745,77 @@
         max-width: none;
     }
 }
+
+/* ---------- Employee payslip: "How this was calculated" ----------
+   responsive.css gives every .table a 500px minimum and nowrap cells below
+   1024px. In this explanation that turns the table into a 1186px strip, so
+   the amount sits off-screen and the section has to be swiped sideways.
+   Keep the override inside the payslip's own wrapper: the shared approval
+   screen and desktop (>1024px) keep the unchanged table. */
+@media (max-width: 1024px) {
+    .payslip-view .w2-payslip-calc .table-responsive {
+        overflow-x: visible;
+        border: 0;
+        border-radius: 0;
+    }
+
+    .payslip-view .w2-payslip-calc .table {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .payslip-view .w2-payslip-calc .table td {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .payslip-view .w2-payslip-calc .table td.text-end {
+        white-space: nowrap;
+    }
+}
+
+@media (max-width: 600px) {
+    .payslip-view .w2-payslip-calc .table,
+    .payslip-view .w2-payslip-calc .table tbody {
+        display: block;
+        width: 100%;
+    }
+
+    .payslip-view .w2-payslip-calc .table tr {
+        display: grid;
+        grid-template-columns: 1.5rem minmax(0, 1fr);
+        column-gap: 8px;
+        row-gap: 2px;
+        align-items: start;
+        padding: 10px 0;
+        border-bottom: 1px dashed var(--w2-line);
+    }
+
+    .payslip-view .w2-payslip-calc .table tr:last-child {
+        border-bottom: 0;
+    }
+
+    .payslip-view .w2-payslip-calc .table td {
+        display: block;
+        width: auto;
+        padding: 0;
+        border: 0;
+    }
+
+    .payslip-view .w2-payslip-calc .table td:first-child {
+        grid-column: 1;
+        grid-row: 1 / span 2;
+        padding-top: 2px;
+    }
+
+    .payslip-view .w2-payslip-calc .table td:nth-child(2) {
+        grid-column: 2;
+        grid-row: 1;
+    }
+
+    .payslip-view .w2-payslip-calc .table td:last-child {
+        grid-column: 2;
+        grid-row: 2;
+        text-align: right;
+    }
+}

@@ -149,6 +149,23 @@ def test_confirm_net_pay_figures_are_teal_not_green():
     assert 'text-success fw-bold fs-5 ms-2' not in src, 'the summary net figure is still green'
 
 
+def test_payslip_calculation_flow_is_scoped_to_the_payslip():
+    """The phone reflow must not reach the shared approval screen."""
+    src = _read('employee_portal/payslip_detail.html')
+    assert '<div class="w2-payslip-calc">' in src
+    assert "{% include '_calculation_flow.html' ignore missing %}" in src
+    assert 'w2-payslip-calc' not in _read('payroll_confirm.html')
+
+    css = CSS.read_text(encoding='utf-8')
+    assert '@media (max-width: 1024px)' in css
+    assert '.payslip-view .w2-payslip-calc .table-responsive' in css
+    assert '.payslip-view .w2-payslip-calc .table td' in css
+    # responsive.css's 500px table minimum and nowrap cells are overridden
+    # only for this block; desktop never enters either media query.
+    assert 'min-width: 0;' in css
+    assert 'white-space: normal;' in css
+
+
 # ---------------------------------------------------------------------------
 # Rendered proof
 # ---------------------------------------------------------------------------
@@ -269,3 +286,18 @@ def test_payslip_renders_the_wave2_layer_and_pdf_panel(app, seeded):
     assert 'stitch2 stitch2-wave2 payslip-view' in html
     assert 'w2-pdf-panel' in html
     assert 'stitch2-net-band' in html
+
+
+def test_payslip_renders_the_calculation_flow_inside_its_mobile_wrapper(app, seeded):
+    client = app.test_client()
+    _login_as(client, seeded['employee_user'])
+    response = client.get(f'/my/payslips/{seeded["payslip"]}')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert '<div class="w2-payslip-calc">' in html
+    start = html.index('<div class="w2-payslip-calc">')
+    section = html[start : html.index('stitch2-net-band', start)]
+    assert 'How this was calculated' in section
+    assert 'Gross Salary' in section
+    assert 'Taxable Income' in section
+    assert 'ETB 10,000.00' in section

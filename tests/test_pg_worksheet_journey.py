@@ -37,7 +37,7 @@ def run_id(response):
 
 def saved_review(worksheet, monkeypatch, **inputs):
     app, client, ids, engine, _ = worksheet
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', lambda *args: None)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     monkeypatch.setattr('payroll_engine.webhooks.fire_webhook', lambda *args, **kwargs: None)
     assert client.post('/payroll/spreadsheet', data=form(ids, **inputs)).status_code == 302
     rid = run_id(review(client))
@@ -250,7 +250,7 @@ def test_concurrent_review_and_approval_have_one_effect(worksheet, monkeypatch):
         session['_user_id'] = str(ids['user'])
         session['_fresh'] = True
         session['active_company_id'] = ids['company']
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', lambda *args: None)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     monkeypatch.setattr('payroll_engine.webhooks.fire_webhook', lambda *args, **kwargs: None)
     assert client.post('/payroll/spreadsheet', data=form(ids, advance='500')).status_code == 302
 
@@ -364,7 +364,8 @@ def test_new_key_and_confirmation_reload_show_existing_approval(worksheet, monke
     assert b'This payroll was already approved' in result.data
     assert b'Payment pending' in result.data
     reopened = client.get(f'/payroll/{rid}/confirm', follow_redirects=True)
-    assert b'This payroll was already approved' in reopened.data
+    assert b'This run is already approved.' in reopened.data
+    assert b'id="approve-form"' not in reopened.data
     with engine.connect() as conn:
         assert (
             conn.execute(text('SELECT count(*) FROM payslip WHERE payroll_run_id=:id'), {'id': rid}).scalar_one() == 1
@@ -446,7 +447,7 @@ config.TestingConfig.SQLALCHEMY_DATABASE_URI = os.environ['TEST_DATABASE_URL']
 from payroll_engine import create_app, db
 import payroll_engine.tasks, payroll_engine.webhooks, payroll_engine.notifications
 from sqlalchemy import text
-payroll_engine.tasks.enqueue_batch = lambda *args: None
+payroll_engine.tasks._get_queue = lambda: None
 payroll_engine.webhooks.fire_webhook = lambda *args, **kwargs: None
 payroll_engine.notifications.notify_payroll_approved = lambda *args, **kwargs: None
 app = create_app()
@@ -747,14 +748,14 @@ def test_approval_key_can_retry_after_transaction_failure(worksheet, monkeypatch
 
 def test_queue_failure_preserves_approved_money_and_retry(worksheet, monkeypatch):
     _app, client, ids, engine, rid = saved_review(worksheet, monkeypatch)
-
-    def unavailable(*args):
-        raise ConnectionError('synthetic queue unavailable')
-
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', unavailable)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     assert client.post('/payroll/approve', data={'run_id': rid, 'password': 'Synthetic1!'}).status_code == 302
     assert client.post('/payroll/approve', data={'run_id': rid, 'password': 'Synthetic1!'}).status_code == 302
     with engine.connect() as conn:
+        pending = conn.execute(
+            text('SELECT pdf_pending, pdf_batch_id FROM payroll_run WHERE id=:id'), {'id': rid}
+        ).one()
+        assert pending.pdf_pending is True and pending.pdf_batch_id
         assert (
             conn.execute(text('SELECT status FROM payroll_run WHERE id=:id'), {'id': rid}).scalar_one() == 'completed'
         )

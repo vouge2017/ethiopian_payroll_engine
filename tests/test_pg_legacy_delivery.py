@@ -8,7 +8,14 @@ from helpers import salary_change_credentials
 from test_pg_spreadsheet_inputs import PG_URL
 
 from payroll_engine import db
-from payroll_engine.models import AuditLog, EmployeeDeduction, PayrollDraft, PayrollRun, Payslip
+from payroll_engine.models import (
+    AuditLog,
+    EmployeeDeduction,
+    PayrollDraft,
+    PayrollRun,
+    Payslip,
+    PayslipGenerationJob,
+)
 from payroll_engine.payroll import calculate_payroll
 from payroll_engine.services.payroll_service import process_payroll
 
@@ -19,11 +26,7 @@ pytestmark = pytest.mark.skipif(not PG_URL.startswith('postgresql'), reason='Req
 def test_committed_legacy_payroll_survives_pdf_queue_failure_and_retry(worksheet, monkeypatch):
     app, client, ids, engine, _cfg = worksheet
     monkeypatch.setattr('payroll_engine.webhooks.fire_webhook', lambda *args, **kwargs: None)
-
-    def offline_queue(*args):
-        raise RuntimeError('Synthetic PDF queue outage')
-
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', offline_queue)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     with app.app_context():
         calculation = calculate_payroll(Decimal('10000'), Decimal('2000'))
         run = PayrollRun(
@@ -88,6 +91,32 @@ def test_committed_legacy_payroll_survives_pdf_queue_failure_and_retry(worksheet
     with app.app_context():
         assert Payslip.query.filter_by(company_id=ids['company'], payroll_run_id=rid).count() == 1
         assert db.session.get(EmployeeDeduction, deduction_id).remaining_balance == Decimal('400')
+        run = db.session.get(PayrollRun, rid)
+        assert run.status == 'completed'
+        # Direct process_payroll records the delivery intent only; the
+        # approval route (or a retry) creates the recoverable batch.
+        assert run.pdf_pending is True
+        assert run.pdf_batch_id is None
+    # The approval replay is idempotent; retrying PDFs while Redis is still
+    # unavailable binds one recoverable batch and keeps it pending.
+    retry = client.post(f'/payroll/{rid}/retry-pdfs')
+    assert retry.status_code == 302
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_pending is True
+        batch_id = run.pdf_batch_id
+        assert batch_id
+        jobs = PayslipGenerationJob.query.filter_by(company_id=ids['company'], batch_id=batch_id).all()
+        assert len(jobs) == 1
+        assert jobs[0].status == 'queued'
+    # Another retry reuses the same batch and job row.
+    retry = client.post(f'/payroll/{rid}/retry-pdfs')
+    assert retry.status_code == 302
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_pending is True
+        assert run.pdf_batch_id == batch_id
+        assert PayslipGenerationJob.query.filter_by(company_id=ids['company'], batch_id=batch_id).count() == 1
     # Independent connection verifies durable commit rather than identity-map state.
     from sqlalchemy import text
 
@@ -103,13 +132,12 @@ def test_legacy_failure_rolls_back_key_and_retry_notifies_only_after_commit(work
 
     from sqlalchemy import text
 
-    from payroll_engine.models import Employee
+    from payroll_engine.models import Company, Employee
     from payroll_engine.services import payroll_service
 
     app, client, ids, engine, _cfg = worksheet
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', lambda *args: None)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     monkeypatch.setattr('payroll_engine.webhooks.fire_webhook', lambda *args, **kwargs: None)
-    monkeypatch.setattr('payroll_engine.notifications.notify_payroll_approved', lambda *args: None)
     messages = []
 
     def send(phone, message):
@@ -119,6 +147,8 @@ def test_legacy_failure_rolls_back_key_and_retry_notifies_only_after_commit(work
 
     monkeypatch.setattr('payroll_engine.notifications.send_whatsapp', send)
     with app.app_context():
+        company = db.session.get(Company, ids['company'])
+        company.salary_notifications_enabled = True
         employee = db.session.get(Employee, ids['employee'])
         employee.user_id = ids['user']
         employee.phone = '0911000000'
@@ -171,9 +201,8 @@ def test_legacy_undo_preserves_approved_facts_and_consumed_balance(worksheet, mo
     from sqlalchemy import text
 
     app, client, ids, engine, _cfg = worksheet
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', lambda *args: None)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     monkeypatch.setattr('payroll_engine.webhooks.fire_webhook', lambda *args, **kwargs: None)
-    monkeypatch.setattr('payroll_engine.notifications.notify_payroll_approved', lambda *args: None)
     with app.app_context():
         calculation = calculate_payroll(Decimal('10000'), Decimal('2000'))
         run = PayrollRun(

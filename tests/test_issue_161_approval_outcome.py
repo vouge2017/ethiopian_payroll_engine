@@ -1,0 +1,762 @@
+"""Issue #161 rework: approval outcome recovery, PDF batch recovery, notifications.
+
+Covers:
+- approval succeeds even when Redis/notification delivery fails
+- one recoverable PDF batch per run, committed before enqueue, pending until generated
+- repeated retries never create duplicate job rows or RQ jobs
+- status endpoint shape, role and company guards; no-JS approved page
+- JSON approval outcomes distinguish known failure from unknown
+- employee salary WhatsApps are opt-in and have one post-commit path
+- notification logs contain IDs/counts only (no phone, name or provider payload)
+"""
+
+import logging
+import os
+import uuid
+from datetime import UTC, date, datetime
+from unittest.mock import MagicMock, patch
+
+import pytest
+from helpers_synthetic_month import (
+    CASES,
+    PASSWORD,
+    PERIOD,
+    Inputs,
+    MonthDate,
+    client_for,
+    make_app,
+    seed_month,
+)
+
+from payroll_engine import db
+from payroll_engine.models import (
+    Company,
+    Employee,
+    PayrollRun,
+    Payslip,
+    PayslipGenerationJob,
+    User,
+    UserCompany,
+)
+
+
+@pytest.fixture
+def approval_app(monkeypatch, tmp_path):
+    import config
+
+    monkeypatch.setenv('FLASK_ENV', 'testing')
+    monkeypatch.setattr(config.TestingConfig, 'SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
+    app = make_app('sqlite:///:memory:', tmp_path)
+    yield app
+    with app.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+
+def _review_month(app):
+    """Drive the synthetic month to the confirmation screen without approving."""
+    company_id, user_id, employees = seed_month(app)
+    client = client_for(app, company_id, user_id)
+    data = {'period_start': PERIOD.isoformat(), 'action': 'calculate', 'emp_id': [str(e) for e in employees]}
+    for index, employee_id in enumerate(employees, 1):
+        for key in ('ot_day', 'ot_night', 'ot_holiday', 'ot_rest', 'absences', 'advance', 'bonus'):
+            data[f'emp_{employee_id}_{key}'] = '0'
+        if index == 6:
+            data[f'emp_{employee_id}_absences'] = '2'
+        if index == 9:
+            data[f'emp_{employee_id}_ot_day'] = '4'
+
+    with (
+        patch('payroll_engine.services.worksheet.date', MonthDate),
+        patch('payroll_engine.payroll_bp.date', MonthDate),
+    ):
+        assert client.post('/payroll/spreadsheet', data=data).status_code == 302
+        assert client.post('/payroll/spreadsheet/review', data={'period_start': PERIOD.isoformat()}).status_code == 302
+        with app.app_context():
+            run = PayrollRun.query.filter_by(company_id=company_id, source='spreadsheet').one()
+            run_id = run.id
+            assert run.status == 'review'
+        assert client.post(f'/payroll/runs/{run_id}/submit').status_code == 302
+        confirmation = client.get(f'/payroll/{run_id}/confirm')
+        assert confirmation.status_code == 200
+        inputs = Inputs(confirmation.get_data(as_text=True)).values
+        approval = {key: inputs[key] for key in ('run_id', 'run_version', 'idempotency_key')}
+        approval['password'] = PASSWORD
+    return company_id, user_id, run_id, approval, employees
+
+
+def _approve(app, cid, uid, approval, headers=None):
+    client = client_for(app, cid, uid)
+    return client.post('/payroll/approve', data=approval, headers=headers or {})
+
+
+def _complete(app):
+    from helpers_synthetic_month import complete_month
+
+    return complete_month(app)
+
+
+def _second_company_user(app, role='owner', salary_notifications_enabled=False):
+    with app.app_context():
+        company = Company(
+            name=f'Other {role} Co',
+            country='ET',
+            currency='ETB',
+            salary_notifications_enabled=salary_notifications_enabled,
+        )
+        db.session.add(company)
+        db.session.flush()
+        user = User(
+            company_id=company.id,
+            email=f'{role}-{uuid.uuid4().hex}@example.invalid',
+            role=role,
+            password_hash='synthetic-unused-hash',
+        )
+        db.session.add(user)
+        db.session.flush()
+        db.session.add(UserCompany(user_id=user.id, company_id=company.id, role=role))
+        db.session.commit()
+        return company.id, user.id
+
+
+def _basic_company(app, role='owner', salary_notifications_enabled=False):
+    return _second_company_user(app, role=role, salary_notifications_enabled=salary_notifications_enabled)
+
+
+def _completed_run_without_payslips(app, company_id, user_id, status='locked'):
+    with app.app_context():
+        run = PayrollRun(
+            company_id=company_id,
+            run_date=date(2026, 11, 1),
+            period='2019-11',
+            reference='SYN-161',
+            source='spreadsheet',
+            status=status,
+            approved_by=user_id,
+            approved_at=datetime.now(UTC).replace(tzinfo=None),
+            disbursement_status='pending',
+        )
+        db.session.add(run)
+        db.session.commit()
+        return run.id
+
+
+def _fake_queue(active=False, enqueue_id='rq-synthetic-1'):
+    queue = MagicMock()
+    if active:
+        active_job = MagicMock()
+        active_job.get_status.return_value = 'queued'
+        queue.fetch_job.return_value = active_job
+    else:
+        queue.fetch_job.return_value = None
+    queue.enqueue.return_value = MagicMock(id=enqueue_id)
+    return queue
+
+
+# ─── PDF batch recovery ───
+
+
+def test_approval_with_redis_down_keeps_one_recoverable_batch_pending(approval_app):
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        app, cid, uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.status == 'locked'
+        assert run.pdf_batch_id
+        assert run.pdf_pending is True
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=run.pdf_batch_id).all()
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+        assert len(jobs) == len(payslips) == len(CASES)
+        assert {job.status for job in jobs} == {'queued'}
+        batch_id = run.pdf_batch_id
+
+    html = client_for(app, cid, uid).get(f'/payroll/runs/{rid}').get_data(as_text=True)
+    assert 'Payslips pending, retry' in html
+    assert f'/payroll/{rid}/retry-pdfs' in html
+    assert batch_id
+
+
+def test_approval_enqueues_one_job_for_the_whole_run_and_stays_pending(approval_app):
+    queue = _fake_queue(active=False, enqueue_id='rq-approval-1')
+    with patch('payroll_engine.tasks._get_queue', return_value=queue):
+        app, cid, _uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    assert queue.enqueue.call_count == 1
+    args, kwargs = queue.enqueue.call_args
+    assert args[0] == 'payroll_engine.tasks.generate_run_pdfs'
+    assert kwargs['job_timeout'] == '15m'
+    assert kwargs['result_ttl'] == 3600
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_pending is True  # pending until generation actually succeeds
+        assert run.pdf_batch_id
+        assert kwargs['job_id'] == f'run-pdfs-{run.pdf_batch_id}'
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=run.pdf_batch_id).all()
+        assert len(jobs) == Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).count() == len(CASES)
+        assert {job.status for job in jobs} == {'queued'}
+        assert {job.rq_job_id for job in jobs} == {'rq-approval-1'}
+
+
+def test_retry_reuses_same_batch_and_never_creates_duplicate_jobs(approval_app):
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        app, cid, uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        original_job_ids = sorted(
+            j.id for j in PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        )
+        assert original_job_ids
+
+    client = client_for(app, cid, uid)
+
+    # 1) Redis still down: same batch, same rows, still pending.
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        response = client.post(f'/payroll/{rid}/retry-pdfs')
+        assert response.status_code == 302
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        assert (
+            sorted(j.id for j in PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all())
+            == original_job_ids
+        )
+
+    # 2) Redis up, worker already has the batch active: no enqueue, no resets.
+    active_queue = _fake_queue(active=True)
+    with patch('payroll_engine.tasks._get_queue', return_value=active_queue):
+        response = client.post(f'/payroll/{rid}/retry-pdfs')
+        assert response.status_code == 302
+        assert '/payroll/batch-pdf/' in response.headers['Location']
+    active_queue.enqueue.assert_not_called()
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert (
+            sorted(j.id for j in PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all())
+            == original_job_ids
+        )
+
+    # 3) Redis up, no active RQ job (previous dispatch was lost): reuse the
+    # same deterministic RQ id and the same job rows.
+    queue = _fake_queue(active=False, enqueue_id='rq-retry-1')
+    with patch('payroll_engine.tasks._get_queue', return_value=queue):
+        response = client.post(f'/payroll/{rid}/retry-pdfs')
+        assert response.status_code == 302
+    assert queue.enqueue.call_count == 1
+    args, kwargs = queue.enqueue.call_args
+    assert args == ('payroll_engine.tasks.generate_run_pdfs', batch_id, cid)
+    assert kwargs['job_id'] == f'run-pdfs-{batch_id}'
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(j.id for j in jobs) == original_job_ids
+        assert {j.status for j in jobs} == {'queued'}
+
+    # 4) Repeating the retry while the job is active still queues nothing new.
+    again = _fake_queue(active=True)
+    with patch('payroll_engine.tasks._get_queue', return_value=again):
+        response = client.post(f'/payroll/{rid}/retry-pdfs')
+        assert response.status_code == 302
+    again.enqueue.assert_not_called()
+    with app.app_context():
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(j.id for j in jobs) == original_job_ids
+
+
+def test_worker_generation_clears_pending_only_after_every_payslip_succeeds(approval_app):
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        app, cid, _uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        assert run.pdf_pending is True
+
+    def fake_generate(emp_data, company, output_dir, file_key):
+        os.makedirs(output_dir, exist_ok=True)
+        path = os.path.join(output_dir, f'{file_key}.pdf')
+        with open(path, 'wb') as handle:
+            handle.write(b'%PDF-1.4 synthetic')
+        return path
+
+    with (
+        patch('payroll_engine.create_app', return_value=app),
+        patch('payroll_engine.pdf.generate_payslip', side_effect=fake_generate),
+        patch('payroll_engine.tasks.note_job_success'),
+        patch('payroll_engine.tasks.beat'),
+    ):
+        from payroll_engine.tasks import generate_run_pdfs
+
+        generate_run_pdfs(batch_id)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_pending is False
+        assert run.pdf_batch_id is None
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert len(jobs) == len(CASES)
+        assert {job.status for job in jobs} == {'generated'}
+        assert all(
+            Payslip.query.filter_by(id=job.payslip_id, company_id=cid).one().pdf_status == 'generated' for job in jobs
+        )
+
+
+def test_batch_timeout_propagates_leaves_pending_and_retry_reuses_rows(approval_app):
+    from rq.timeouts import JobTimeoutException
+
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        app, cid, uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        original_job_ids = sorted(
+            j.id for j in PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        )
+
+    with (
+        patch('payroll_engine.create_app', return_value=app),
+        patch(
+            'payroll_engine.tasks._generate_payslip_pdf',
+            side_effect=JobTimeoutException('synthetic timeout'),
+        ),
+    ):
+        from payroll_engine.tasks import generate_run_pdfs
+
+        with pytest.raises(JobTimeoutException):
+            generate_run_pdfs(batch_id)
+
+    # Timed-out work stays visible and pending so a retry can recover it.
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(j.id for j in jobs) == original_job_ids
+
+    queue = _fake_queue(active=False, enqueue_id='rq-after-timeout')
+    with patch('payroll_engine.tasks._get_queue', return_value=queue):
+        response = client_for(app, cid, uid).post(f'/payroll/{rid}/retry-pdfs')
+        assert response.status_code == 302
+    assert queue.enqueue.call_count == 1
+    assert queue.enqueue.call_args.kwargs['job_id'] == f'run-pdfs-{batch_id}'
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(j.id for j in jobs) == original_job_ids
+        assert {j.status for j in jobs} == {'queued'}
+
+
+# ─── Status endpoint, no-JS page and JSON outcomes ───
+
+
+def test_status_endpoint_returns_only_status_and_approved_at(approval_app):
+    cid, uid = _basic_company(approval_app)
+    rid = _completed_run_without_payslips(approval_app, cid, uid, status='locked')
+    client = client_for(approval_app, cid, uid)
+
+    response = client.get(f'/payroll/{rid}/status')
+
+    assert response.status_code == 200
+    data = response.get_json()
+    assert set(data) == {'status', 'approved_at'}
+    assert data['status'] == 'locked'
+    assert data['approved_at']
+    # Naive DB timestamps are returned as UTC so the browser shows local time.
+    assert data['approved_at'].endswith('Z')
+
+
+def test_status_endpoint_requires_login_and_owner_or_accountant(approval_app):
+    cid, uid = _basic_company(approval_app)
+    rid = _completed_run_without_payslips(approval_app, cid, uid)
+
+    assert approval_app.test_client().get(f'/payroll/{rid}/status').status_code == 302
+
+    with approval_app.app_context():
+        employee = User(
+            company_id=cid,
+            email='employee-same@example.invalid',
+            role='employee',
+            password_hash='synthetic-unused-hash',
+        )
+        db.session.add(employee)
+        db.session.flush()
+        db.session.add(UserCompany(user_id=employee.id, company_id=cid, role='employee'))
+        accountant = User(
+            company_id=cid,
+            email='accountant-same@example.invalid',
+            role='accountant',
+            password_hash='synthetic-unused-hash',
+        )
+        db.session.add(accountant)
+        db.session.flush()
+        db.session.add(UserCompany(user_id=accountant.id, company_id=cid, role='accountant'))
+        db.session.commit()
+        employee_user_id = employee.id
+        accountant_user_id = accountant.id
+
+    assert client_for(approval_app, cid, employee_user_id).get(f'/payroll/{rid}/status').status_code == 403
+    accountant_response = client_for(approval_app, cid, accountant_user_id).get(f'/payroll/{rid}/status')
+    assert accountant_response.status_code == 200
+    assert set(accountant_response.get_json()) == {'status', 'approved_at'}
+
+
+def test_status_endpoint_is_company_scoped(approval_app):
+    cid, uid = _basic_company(approval_app)
+    rid = _completed_run_without_payslips(approval_app, cid, uid)
+    other_cid, other_uid = _second_company_user(approval_app)
+
+    response = client_for(approval_app, other_cid, other_uid).get(f'/payroll/{rid}/status')
+
+    assert response.status_code == 404
+
+
+def test_approved_confirm_page_shows_outcome_without_the_form(approval_app):
+    cid, uid = _basic_company(approval_app)
+    rid = _completed_run_without_payslips(approval_app, cid, uid)
+
+    response = client_for(approval_app, cid, uid).get(f'/payroll/{rid}/confirm')
+
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert 'This run is already approved.' in html
+    assert f'/payroll/runs/{rid}' in html
+    assert 'id="approve-form"' not in html
+
+
+def test_approval_json_reports_known_failure_then_success(approval_app, monkeypatch):
+    app, cid, uid, rid, approval, _employees = approval_app, *_review_month(approval_app)
+
+    approval = dict(approval)
+    key = approval['idempotency_key']
+    client = client_for(app, cid, uid)
+
+    # Known pre-commit failure: the service rolled back and the route says so.
+    from payroll_engine.services import payroll_service
+
+    original_audit = payroll_service.create_audit_log
+
+    def failing_audit(*args, **kwargs):
+        action = args[2] if len(args) > 2 else kwargs.get('action')
+        if action == 'payroll_run_completed':
+            raise RuntimeError('synthetic pre-commit failure')
+        return original_audit(*args, **kwargs)
+
+    monkeypatch.setattr(payroll_service, 'create_audit_log', failing_audit)
+    with patch('payroll_engine.webhooks.fire_webhook'):
+        response = client.post(
+            '/payroll/approve',
+            data=approval,
+            headers={'X-Approval-Outcome': 'json', 'Idempotency-Key': key},
+        )
+        assert response.status_code == 500
+        payload = response.get_json()
+        assert payload['ok'] is False
+        assert payload['outcome'] == 'failed'
+        assert 'message' in payload
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.status == 'pending_approval'
+        assert Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).count() == 0
+        from payroll_engine.models import ApprovalIdempotency
+
+        assert ApprovalIdempotency.query.filter_by(company_id=cid, payroll_run_id=rid).count() == 0
+
+    # Same key after the transient failure succeeds.
+    monkeypatch.setattr(payroll_service, 'create_audit_log', original_audit)
+    with patch('payroll_engine.tasks._get_queue', return_value=None), patch('payroll_engine.webhooks.fire_webhook'):
+        response = client.post(
+            '/payroll/approve',
+            data=approval,
+            headers={'X-Approval-Outcome': 'json', 'Idempotency-Key': key},
+        )
+        assert response.status_code == 200
+        payload = response.get_json()
+        assert payload['ok'] is True
+        assert payload['outcome'] == 'approved'
+        assert payload['run_id'] == rid
+        assert payload['redirect_url'] == f'/payroll/runs/{rid}'
+
+    # A retry with the same idempotency key is an explicit approved replay.
+    with patch('payroll_engine.webhooks.fire_webhook'):
+        replay = client.post(
+            '/payroll/approve',
+            data=approval,
+            headers={'X-Approval-Outcome': 'json', 'Idempotency-Key': key},
+        )
+        assert replay.status_code == 200
+        replay_payload = replay.get_json()
+        assert replay_payload['ok'] is True
+        assert replay_payload['outcome'] == 'approved'
+        assert replay_payload['replay'] is True
+
+    with app.app_context():
+        assert db.session.get(PayrollRun, rid).status == 'completed'
+
+
+def test_approval_emits_timing_logs_with_run_id(approval_app, caplog):
+    with (
+        caplog.at_level(logging.INFO, logger='payroll_engine'),
+        patch('payroll_engine.tasks._get_queue', return_value=None),
+    ):
+        _app, _cid, _uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    text = caplog.text
+    for step in ('password_check', 'process_payroll', 'notify_thread_spawn', 'enqueue_batch'):
+        assert f'approval_step run_id={rid} step={step}' in text
+    assert 'duration_ms=' in text
+
+
+# ─── Notifications: opt-in, single path, isolation, redacted logs ───
+
+
+def test_salary_notifications_are_off_by_default_and_log_only_counts(approval_app, caplog):
+    cid, _uid = _basic_company(approval_app)
+
+    with approval_app.app_context():
+        company = db.session.get(Company, cid)
+        assert company.salary_notifications_enabled is False
+
+        employees = [
+            {'employee_id': 'SYN01', 'name': 'Invented QA Person 01', 'phone': '0911000001', 'net': 1000},
+            {'employee_id': 'SYN02', 'name': 'Invented QA Person 02', 'phone': '0911000002', 'net': 2000},
+        ]
+        with (
+            caplog.at_level(logging.INFO, logger='payroll_engine.notifications'),
+            patch('payroll_engine.notifications.send_whatsapp', return_value=True) as send,
+        ):
+            from payroll_engine.notifications import notify_payroll_approved
+
+            notify_payroll_approved(cid, employees, 'PR-TEST-161', synchronous=True, run_id=7)
+            send.assert_not_called()
+
+        assert 'salary_notification DISABLED' in caplog.text
+        assert 'employee_count=2' in caplog.text
+        assert '0911000001' not in caplog.text
+        assert 'Invented QA Person' not in caplog.text
+
+
+def test_opt_in_approval_sends_exactly_once_per_employee_after_commit(approval_app, caplog):
+    import payroll_engine.notifications as notif_mod
+
+    app, cid, uid, rid, approval, employees = approval_app, *_review_month(approval_app)
+
+    with app.app_context():
+        company = db.session.get(Company, cid)
+        company.salary_notifications_enabled = True
+        for index, emp_id in enumerate(employees, 1):
+            emp = db.session.get(Employee, emp_id)
+            emp.phone = f'09110000{index:02d}'
+        db.session.commit()
+        phones = [f'09110000{index:02d}' for index in range(1, len(employees) + 1)]
+
+    seen_statuses = []
+    response = MagicMock()
+    response.status_code = 200
+
+    def provider_post(url, **kwargs):
+        with app.app_context():
+            seen_statuses.append(db.session.get(PayrollRun, rid).status)
+        return response
+
+    original_enabled = notif_mod.WHATSAPP_ENABLED
+    notif_mod.WHATSAPP_ENABLED = True
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger='payroll_engine'),
+            patch('payroll_engine.tasks._get_queue', return_value=None),
+            patch('payroll_engine.webhooks.fire_webhook'),
+            patch('requests.post', side_effect=provider_post) as post,
+        ):
+            result = _approve(app, cid, uid, approval)
+    finally:
+        notif_mod.WHATSAPP_ENABLED = original_enabled
+
+    assert result.status_code == 302
+    # One provider call per employee, sent only after the approval committed.
+    assert post.call_count == len(CASES)
+    assert set(seen_statuses) == {'completed'}
+    sent_tos = sorted(call.kwargs['json']['to'] for call in post.call_args_list)
+    assert sent_tos == sorted('251' + phone[1:] for phone in phones)
+    assert 'salary_notification SENT' in caplog.text
+    assert 'salary_notification SUMMARY' in caplog.text
+    assert f'run_id={rid}' in caplog.text
+    assert 'sent=10' in caplog.text
+    for phone in phones:
+        assert phone not in caplog.text
+        assert phone[1:] not in caplog.text
+    assert 'Invented QA Person' not in caplog.text
+
+    with app.app_context():
+        assert db.session.get(PayrollRun, rid).status == 'completed'
+
+
+def test_legacy_service_never_sends_employee_whatsapp(approval_app):
+    app, cid, uid, rid, _approval, employees = approval_app, *_review_month(approval_app)
+
+    with app.app_context():
+        company = db.session.get(Company, cid)
+        company.salary_notifications_enabled = True
+        for index, emp_id in enumerate(employees, 1):
+            db.session.get(Employee, emp_id).phone = f'09110000{index:02d}'
+        db.session.commit()
+        run = db.session.get(PayrollRun, rid)
+        from payroll_engine.services.payroll_service import process_payroll
+
+        with (
+            patch('payroll_engine.notifications.send_whatsapp', return_value=True) as send,
+            patch('payroll_engine.webhooks.fire_webhook'),
+            patch('payroll_engine.notifications.create_in_app_notification'),
+        ):
+            result = process_payroll(
+                run=run,
+                company_id=cid,
+                user_id=uid,
+                user_email='synthetic-owner@example.invalid',
+                request_ip='127.0.0.1',
+                salary_credentials={'password': PASSWORD},
+            )
+        assert result.success is True
+        send.assert_not_called()
+        assert db.session.get(PayrollRun, rid).pdf_pending is True
+
+
+def test_notification_delivery_exception_does_not_fail_approval(approval_app):
+    app, cid, uid, rid, approval, _employees = approval_app, *_review_month(approval_app)
+
+    with app.app_context():
+        company = db.session.get(Company, cid)
+        company.salary_notifications_enabled = True
+        emp = Employee.query.filter_by(company_id=cid).first()
+        emp.phone = '0911000001'
+        db.session.commit()
+
+    with (
+        patch('payroll_engine.tasks._get_queue', return_value=None),
+        patch('payroll_engine.webhooks.fire_webhook'),
+        patch('payroll_engine.notifications.send_whatsapp', side_effect=RuntimeError('synthetic provider exploded')),
+    ):
+        result = _approve(app, cid, uid, approval)
+
+    assert result.status_code == 302
+    with app.app_context():
+        assert db.session.get(PayrollRun, rid).status == 'completed'
+
+
+def test_notification_start_failure_is_isolated_and_logged(approval_app, caplog):
+    import payroll_engine.notifications as notif_mod
+
+    app = approval_app
+    cid, _uid = _basic_company(app)
+    with app.app_context():
+        # Simulate production thread start failing; approval must not raise.
+        was_testing = app.config.get('TESTING')
+        app.config['TESTING'] = False
+
+        def broken_thread(*args, **kwargs):
+            raise RuntimeError('synthetic thread start failure for 0911000001 Invented QA Person 01')
+
+        with (
+            caplog.at_level(logging.INFO, logger='payroll_engine.notifications'),
+            patch.object(notif_mod.threading, 'Thread', side_effect=broken_thread),
+        ):
+            notif_mod.notify_payroll_approved(
+                cid,
+                [{'employee_id': 'SYN01', 'name': 'Invented QA Person 01', 'phone': '0911000001', 'net': 1000}],
+                'PR-TEST-161',
+                run_id=9,
+            )
+        app.config['TESTING'] = was_testing
+
+    assert 'START_FAILED' in caplog.text
+    assert 'error_type=RuntimeError' in caplog.text
+    assert '0911000001' not in caplog.text
+    assert 'Invented QA Person' not in caplog.text
+    assert 'synthetic thread start failure' not in caplog.text
+
+
+def test_whatsapp_failure_and_exception_logs_redact_payloads(approval_app, caplog):
+    import payroll_engine.notifications as notif_mod
+
+    app = approval_app
+    cid, _uid = _basic_company(app, salary_notifications_enabled=True)
+    original_enabled = notif_mod.WHATSAPP_ENABLED
+    notif_mod.WHATSAPP_ENABLED = True
+    sensitive_body = 'SENSITIVE_PROVIDER_BODY phone=0911222333 name=Hidden Synthetic Person'
+    try:
+        with (
+            app.app_context(),
+            caplog.at_level(logging.INFO, logger='payroll_engine'),
+            patch('requests.post') as post,
+        ):
+            failed_resp = MagicMock()
+            failed_resp.status_code = 400
+            failed_resp.text = sensitive_body
+            failed_resp.json.return_value = {'error': sensitive_body}
+            post.return_value = failed_resp
+            from payroll_engine.notifications import notify_payroll_approved
+
+            notify_payroll_approved(
+                cid,
+                [{'employee_id': 'SYN01', 'name': 'Hidden Synthetic Person', 'phone': '0911222333', 'net': 1000}],
+                'PR-TEST-161',
+                synchronous=True,
+                run_id=11,
+            )
+            assert 'WhatsApp FAILED' in caplog.text
+            assert 'salary_notification FAILED' in caplog.text
+            assert sensitive_body not in caplog.text
+            assert '0911222333' not in caplog.text
+            assert 'Hidden Synthetic Person' not in caplog.text
+
+            caplog.clear()
+            post.side_effect = RuntimeError(sensitive_body)
+            notify_payroll_approved(
+                cid,
+                [{'employee_id': 'SYN01', 'name': 'Hidden Synthetic Person', 'phone': '0911222333', 'net': 1000}],
+                'PR-TEST-161',
+                synchronous=True,
+                run_id=12,
+            )
+            assert 'WhatsApp EXCEPTION' in caplog.text
+            assert 'error_type=RuntimeError' in caplog.text
+            assert 'salary_notification FAILED' in caplog.text
+            assert sensitive_body not in caplog.text
+            assert '0911222333' not in caplog.text
+            assert 'Hidden Synthetic Person' not in caplog.text
+
+            # A delivery helper that raises is caught per employee and logged
+            # as EXCEPTION with IDs/type only.
+            caplog.clear()
+            with patch('payroll_engine.notifications.send_whatsapp', side_effect=RuntimeError(sensitive_body)):
+                notify_payroll_approved(
+                    cid,
+                    [
+                        {
+                            'employee_id': 'SYN01',
+                            'name': 'Hidden Synthetic Person',
+                            'phone': '0911222333',
+                            'net': 1000,
+                        }
+                    ],
+                    'PR-TEST-161',
+                    synchronous=True,
+                    run_id=13,
+                )
+            assert 'salary_notification EXCEPTION' in caplog.text
+            assert 'error_type=RuntimeError' in caplog.text
+            assert sensitive_body not in caplog.text
+            assert '0911222333' not in caplog.text
+            assert 'Hidden Synthetic Person' not in caplog.text
+    finally:
+        notif_mod.WHATSAPP_ENABLED = original_enabled

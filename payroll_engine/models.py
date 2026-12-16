@@ -427,6 +427,11 @@ class Company(db.Model):
     # }
     compliance_deadlines = db.Column(db.JSON, nullable=True)
 
+    # Salary notification setting for employees (pilot: default OFF).
+    # When enabled, employees receive WhatsApp/push notification on payroll approval.
+    # This is opt-in during the pilot; companies can turn it on in settings.
+    salary_notifications_enabled = db.Column(db.Boolean, nullable=False, server_default='0', default=False)
+
     # Final-settlement leave encashment daily rate (see constants.py):
     # basis 'basic_plus_regular_allowances' (default) or 'basic_only';
     # daily rate = monthly base / leave_rate_divisor (default 30).
@@ -1007,6 +1012,12 @@ class PayrollRun(db.Model):
     disbursed_at = db.Column(db.DateTime, nullable=True)
     disbursed_by = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'), nullable=True)
     disbursement_notes = db.Column(db.Text, nullable=True)
+    # PDF batch tracking (issue #161): exactly one active batch per run.
+    # `pdf_batch_id` is set before the RQ job is enqueued (so it is recoverable
+    # if the process dies), and `pdf_pending` stays true until every payslip
+    # in the batch has actually been generated.
+    pdf_batch_id = db.Column(db.String(64), nullable=True)
+    pdf_pending = db.Column(db.Boolean, nullable=False, server_default='0', default=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(UTC))
     version_id = db.Column(db.Integer, nullable=False, default=1)  # Optimistic concurrency lock
 

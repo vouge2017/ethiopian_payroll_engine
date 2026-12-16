@@ -335,6 +335,26 @@ def create_app():
 
         return generate_calculation_flow(result)
 
+    # Template filter: convert UTC datetime to Africa/Addis_Ababa (+3, no DST),
+    # labelled 'EAT', e.g. '18:38 EAT'. Storage stays UTC.
+    @app.template_filter('eat_time')
+    def eat_time_filter(d):
+        if not d:
+            return ''
+        from zoneinfo import ZoneInfo
+
+        if isinstance(d, str):
+            from datetime import datetime as dt
+
+            try:
+                d = dt.strptime(d[:19], '%Y-%m-%d %H:%M:%S')
+            except (ValueError, IndexError):
+                return d
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=UTC)
+        eat = d.astimezone(ZoneInfo('Africa/Addis_Ababa'))
+        return eat.strftime('%H:%M EAT')
+
     @app.before_request
     def set_request_id():
         g.request_id = request.headers.get('X-Request-Id', uuid.uuid4().hex[:12])

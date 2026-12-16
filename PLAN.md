@@ -2025,6 +2025,14 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
+ - 2026-12-15 — AI session — Issue #179 on `fix/issue-179-eat-times`
+   (from `origin/main` @ `6e93365`): Added `eat_time` Jinja filter in
+   `__init__.py` that converts UTC datetime to Africa/Addis_Ababa (+3, no
+   DST) and labels it 'EAT' (e.g. '18:38 EAT'). Storage stays UTC. Used in
+   `settlement_detail.html` and `audit_log.html` only, replacing bare
+   `strftime('%H:%M')` UTC times. New `tests/test_issue_179_eat_times.py`
+   (5 passed). Draft PR #185 opened; not merged. SHA b03ed00.
+
  - 2026-12-10 — AI session (OpenCode) — Design wave 2 on `feat/design-wave-2`
    (from `origin/main` @ `67a10cf`): new scoped `stitch2-wave2.css` restyles
    sign-in, owner dashboard, employee directory and employee payslip on top of

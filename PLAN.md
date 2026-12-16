@@ -2025,20 +2025,6 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
 
 ## 5. Log
 
- - 2026-12-15 — AI session — Issue #174 on `fix/issue-174-settlement-paid-pdf`
-   (from `origin/main` @ `6e93365`, after e239c8c): Settlement Mark as Paid
-   records UTC paid_at, paid_by, payment_method, payment_reference on
-   FinalSettlement (existing columns, no migration); refuses to pay twice via
-   SettlementAlreadyPaidError; route-level owner/accountant guard with CSRF and
-   password confirm; 404 for other companies. Signature-ready settlement PDF
-   built from stored figures only via generate_settlement_pdf() in pdf.py
-   (no calculate_settlement call); earnings, tax working, deductions, net
-   payment, employee/employer signature/date lines. Two audit log entries per
-   action. Template replaces the two disabled buttons with working form +
-   download link; after payment the card is read-only. New
-   tests/test_issue_174_settlement_paid.py (7 passed). Draft PR #183 opened;
-   not merged. SHA a98877c.
-
  - 2026-12-10 — AI session (OpenCode) — Design wave 2 on `feat/design-wave-2`
    (from `origin/main` @ `67a10cf`): new scoped `stitch2-wave2.css` restyles
    sign-in, owner dashboard, employee directory and employee payslip on top of

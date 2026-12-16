@@ -311,3 +311,36 @@ def test_pdf_is_auditable(app):
     assert log.details['settlement_id'] == settlement.id
     assert log.details['employee_name'] == emp.name
     assert log.details['net_final_payment'] == str(settlement.net_final_payment)
+
+
+def test_generate_payslip_still_exists_and_builds_pdf(app, tmp_path):
+    """generate_payslip is still importable and produces a valid PDF."""
+    company, user, emp, settlement = _make_settlement(app)
+    from payroll_engine.pdf import generate_payslip
+
+    emp_data = {
+        'id': emp.employee_id,
+        'name': emp.name,
+        'basic': float(emp.basic_salary or 0),
+        'allowances': float(emp.allowances or 0),
+        'gross': 12000.0,
+        'tax': 1500.0,
+        'pension_employee': 700.0,
+        'pension_employer': 0.0,
+        'net': 9800.0,
+        'bank': '',
+        'tax_explanation': '',
+        'department': '',
+        'position': '',
+        'period': '',
+    }
+    pdf_path = generate_payslip(
+        emp_data,
+        output_dir=str(tmp_path),
+        company={'name': company.name, 'address': '', 'tin': '', 'phone': '', 'logo_path': ''},
+        file_key='test-payslip',
+    )
+    assert os.path.exists(pdf_path)
+    with open(pdf_path, 'rb') as f:
+        body = f.read()
+    assert body.startswith(b'%PDF')

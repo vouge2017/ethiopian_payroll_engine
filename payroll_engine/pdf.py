@@ -211,353 +211,9 @@ def _table(data, *args, **kwargs):
     return _Table(rows, *args, **kwargs)
 
 
-def generate_settlement_pdf(
-    settlement,
-    output_dir: str | None = None,
-    company_info: dict | None = None,
-    file_key: str | None = None,
+def generate_payslip(
+    emp: dict, output_dir: str | None = None, company: dict | None = None, file_key: str | None = None
 ) -> str:
-    """Generate a signature-ready final-settlement PDF from stored figures only.
-
-    Reads ``FinalSettlement`` columns and the frozen ``calculation_details``;
-    never calls the settlement calculator, so the document always shows what
-    was stored. Every earning/deduction line, the tax working, the net payment
-    and signature/date lines for the employee and the employer are included.
-
-    Args:
-        settlement: FinalSettlement row (must be loaded with its employee).
-        output_dir: Directory to save the PDF (default: the app upload folder).
-        company_info: Company dict with name/address/tin/phone/logo_path.
-        file_key: Safe file-name key; defaults to the settlement id.
-
-    Returns:
-        Absolute path to the generated PDF.
-    """
-    from xml.sax.saxutils import escape
-
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Spacer
-    from reportlab.platypus import Paragraph as _Paragraph
-    from reportlab.platypus import Table as _Table
-
-    from payroll_engine.ethiopian_calendar import format_ethiopian_period
-
-    _ensure_font()
-
-    from flask import current_app
-
-    if output_dir is None:
-        output_dir = os.path.join(current_app.config['UPLOAD_FOLDER'], 'settlements', str(settlement.company_id))
-    os.makedirs(output_dir, exist_ok=True)
-
-    from werkzeug.utils import secure_filename
-
-    filename_id = secure_filename(file_key or str(settlement.id)) or 'settlement'
-    filepath = os.path.join(output_dir, f'settlement_{filename_id}.pdf')
-
-    company = company_info or {}
-    company_name = company.get('name') or 'Company'
-    company_address = company.get('address') or ''
-    company_tin = company.get('tin') or ''
-    company_phone = company.get('phone') or ''
-    logo_path = company.get('logo_path') or ''
-
-    emp = settlement.employee
-    details = settlement.calculation_details or {}
-    paid_at_text = (
-        settlement.paid_at.strftime('%Y-%m-%d %H:%M UTC') if settlement.paid_at else 'Not marked paid yet'
-    )
-    payer_name = None
-    if settlement.paid_by is not None:
-        from payroll_engine.models import User
-
-        payer = User.query.filter_by(id=settlement.paid_by).first()
-        payer_name = getattr(payer, 'phone', None) or f'user #{settlement.paid_by}'
-
-    doc = SimpleDocTemplate(
-        filepath,
-        pagesize=A4,
-        rightMargin=18 * mm,
-        leftMargin=18 * mm,
-        topMargin=15 * mm,
-        bottomMargin=15 * mm,
-    )
-
-    styles = getSampleStyleSheet()
-    title_style = ParagraphStyle(
-        'SettlementTitle', parent=styles['Title'], fontName=FONT, textColor=PRIMARY, fontSize=16, spaceAfter=2
-    )
-    subtitle_style = ParagraphStyle(
-        'SettlementSubtitle',
-        parent=styles['Normal'],
-        fontName=FONT,
-        textColor=ACCENT,
-        fontSize=10,
-        alignment=TA_CENTER,
-        spaceAfter=6,
-    )
-    section_style = ParagraphStyle(
-        'SettlementSection',
-        parent=styles['Heading3'],
-        fontName=FONT,
-        textColor=PRIMARY,
-        fontSize=10,
-        spaceBefore=8,
-        spaceAfter=3,
-    )
-    meta_style = ParagraphStyle('Meta', parent=styles['Normal'], fontName=FONT, fontSize=8)
-
-    elements = []
-
-    header_data = []
-    if logo_path and os.path.exists(logo_path):
-        try:
-            logo_img = Image(logo_path, height=18 * mm, width=18 * mm)
-            logo_img.hAlign = 'LEFT'
-        except Exception:
-            logo_img = _paragraph(f'<b>{company_name[0]}</b>', title_style)
-    else:
-        logo_img = _paragraph(
-            f'<font size="20" color="#1a5276"><b>{company_name[0].upper()}</b></font>',
-            ParagraphStyle('LogoLetter', alignment=TA_CENTER, fontName=FONT),
-        )
-
-    company_lines = [f'<b>{company_name}</b>']
-    if company_address:
-        company_lines.append(company_address)
-    if company_tin:
-        company_lines.append(f'TIN: {company_tin}')
-    if company_phone:
-        company_lines.append(f'Tel: {company_phone}')
-    company_info_paragraph = _paragraph(
-        '<br/>'.join(company_lines),
-        ParagraphStyle('CompanyInfo', fontName=FONT, fontSize=9, alignment=TA_LEFT),
-    )
-
-    period_info = _paragraph(
-        f'<b>Final settlement</b><br/>{format_ethiopian_period(settlement.end_date)}<br/>'
-        f'End date: {settlement.end_date.isoformat()}',
-        ParagraphStyle('Period', fontName=FONT, fontSize=9, alignment=TA_RIGHT, textColor=PRIMARY),
-    )
-
-    header_data.append([logo_img, company_info_paragraph, period_info])
-    header_table = _Table(header_data, colWidths=[22 * mm, 100 * mm, 48 * mm])
-    header_table.setStyle(
-        TableStyle(
-            [
-                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-                ('ALIGN', (0, 0), (0, 0), 'CENTER'),
-                ('ALIGN', (2, 0), (2, 0), 'RIGHT'),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-            ]
-        )
-    )
-    elements.append(header_table)
-
-    divider = _Table([['']], colWidths=[170 * mm], rowHeights=[1])
-    divider.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), 1.5, PRIMARY)]))
-    elements.append(divider)
-    elements.append(Spacer(1, 6))
-
-    _title_para = _paragraph('Final settlement / ' + 'የመጨረስ ወጪ', title_style)
-    elements.append(_title_para)
-    elements.append(_paragraph(f'Employee: {emp.name} ({emp.employee_id})', subtitle_style))
-
-    elements.append(
-        _paragraph(
-            f'<b>Company:</b> {company_name}<br/>'
-            f'<b>Termination reason:</b> {settlement.termination_reason.replace("_", " ").title()}<br/>'
-            f'<b>Service period:</b> {settlement.start_date.isoformat()} to {settlement.end_date.isoformat()} '
-            f'({settlement.years_of_service} years)<br/>'
-            f'<b>Payment method:</b> {settlement.payment_method or "Not specified"}'
-            + (f' / reference: {settlement.payment_reference}' if settlement.payment_reference else '')
-            + f'<br/><b>Marked paid:</b> {paid_at_text}'
-            + (f' by {payer_name}' if settlement.paid_at else '')
-        )
-    )
-    elements.append(Spacer(1, 8))
-
-    # ── EARNINGS (stored only) ──
-    elements.append(_paragraph('Earnings / ገቢዎች', section_style))
-    earnings_data = [['Description', 'Amount (ETB)']]
-    earnings_rows = [
-        ('Outstanding salary', settlement.outstanding_salary, 'Taxable'),
-        ('Severance pay', settlement.severance_pay, 'Taxable'),
-        ('Pay in lieu of notice', settlement.notice_pay, 'Taxable'),
-        ('Leave encashment', settlement.leave_encashment, 'Taxable'),
-    ]
-    for label, amount, taxability in earnings_rows:
-        if amount is not None and (Decimal(str(amount)) != 0 or label == 'Outstanding salary'):
-            earnings_data.append(
-                [
-                    f'{label} <font size="7" color="#64748b">({taxability})</font>',
-                    f'{_money_text(amount)}',
-                ]
-            )
-    earnings_data.append(
-        ['Total Earnings', _money_text(settlement.total_earnings)]
-    )
-    earnings_table = _Table(earnings_data, colWidths=[110 * mm, 60 * mm])
-    earnings_table.setStyle(
-        TableStyle(
-            [
-                ('BACKGROUND', (0, 0), (-1, 0), PRIMARY),
-                ('TEXTCOLOR', (0, 0), (-1, 0), white),
-                ('FONTNAME', (0, 0), (-1, -1), FONT),
-                ('FONTSIZE', (0, 0), (-1, -1), 8),
-                ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-                ('BACKGROUND', (0, -1), (-1, -1), LIGHT_BG),
-                ('GRID', (0, 0), (-1, -1), 0.5, BORDER),
-                ('TOPPADDING', (0, 0), (-1, -1), 3),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-            ]
-        )
-    )
-    elements.append(earnings_table)
-    elements.append(Spacer(1, 6))
-
-    # ── TAX WORKING (stored calculation details) ──
-    if details.get('taxable_income') is not None:
-        elements.append(_paragraph('Tax working / የግຽນ መሠረት', section_style))
-        tax_data = [['Description', 'Amount (ETB)']]
-        if details.get('pension_deducted_before_tax'):
-            tax_data.append(['Less employee pension (deducted before tax)', f'- {details.get("pension_off_tax_base", "0.00")}'])
-        tax_data.append(['Taxable employment income', f'{Decimal(str(settlement.taxable_income)):,.2f}'])
-        if details.get('tax_salary_only') is not None:
-            tax_data.append(['Tax on salary alone', str(details.get('tax_salary_only'))])
-        if details.get('tax_on_termination_payments') is not None:
-            tax_data.append(
-                ['Additional tax from severance, notice pay and leave encashment', str(details.get('tax_on_termination_payments'))]
-            )
-        tax_data.append(['Total income tax', f'{Decimal(str(settlement.tax_on_salary)):,.2f}'])
-        tax_table = _Table(tax_data, colWidths=[110 * mm, 60 * mm])
-        tax_table.setStyle(
-            TableStyle(
-                [
-                    ('BACKGROUND', (0, 0), (-1, 0), PRIMARY),
-                    ('TEXTCOLOR', (0, 0), (-1, 0), white),
-                    ('FONTNAME', (0, 0), (-1, -1), FONT),
-                    ('FONTSIZE', (0, 0), (-1, -1), 8),
-                    ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-                    ('BACKGROUND', (0, -1), (-1, -1), LIGHT_BG),
-                    ('GRID', (0, 0), (-1, -1), 0.5, BORDER),
-                    ('TOPPADDING', (0, 0), (-1, -1), 3),
-                    ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-                ]
-            )
-        )
-        elements.append(tax_table)
-        if details.get('tax_method_note'):
-            elements.append(_paragraph(details['tax_method_note'], meta_style))
-        elements.append(Spacer(1, 6))
-
-    # ── DEDUCTIONS (stored only) ──
-    elements.append(_paragraph('Deductions / ተቀናሾች', section_style))
-    deductions_data = [['Description', 'Amount (ETB)']]
-    deductions_data.append(['Pension (7% of basic salary)', f'- {Decimal(str(settlement.pension_deduction)):,.2f}'])
-    deductions_data.append(
-        [
-            'Income Tax'
-            + (
-                ' (salary, severance, notice pay and leave encashment)'
-                if details.get('taxable_income') is not None
-                else ' on salary portion'
-            ),
-            f'- {Decimal(str(settlement.tax_on_salary)):,.2f}',
-        ]
-    )
-    if settlement.pending_deductions > 0 or settlement.deduction_details:
-        for ded in settlement.deduction_details or []:
-            deductions_data.append(
-                [
-                    f"{ded.get('label', 'Deduction')} ({ded.get('source', '')} #{ded.get('id', '')})",
-                    f"- {Decimal(str(ded.get('collected', ded.get('amount', '0')))):,.2f}",
-                ]
-            )
-        deductions_data.append(['Pending Deductions', f'- {Decimal(str(settlement.pending_deductions)):,.2f}'])
-    deductions_data.append(['Total Deductions', f'- {Decimal(str(settlement.total_deductions)):,.2f}'])
-    deductions_table = _Table(deductions_data, colWidths=[110 * mm, 60 * mm])
-    deductions_table.setStyle(
-        TableStyle(
-            [
-                ('BACKGROUND', (0, 0), (-1, 0), PRIMARY),
-                ('TEXTCOLOR', (0, 0), (-1, 0), white),
-                ('FONTNAME', (0, 0), (-1, -1), FONT),
-                ('FONTSIZE', (0, 0), (-1, -1), 8),
-                ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-                ('BACKGROUND', (0, -1), (-1, -1), LIGHT_BG),
-                ('GRID', (0, 0), (-1, -1), 0.5, BORDER),
-                ('TOPPADDING', (0, 0), (-1, -1), 3),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
-            ]
-        )
-    )
-    elements.append(deductions_table)
-    elements.append(Spacer(1, 6))
-
-    net_data = [
-        [
-            'NET FINAL PAYMENT (ETB)',
-            _money_text(settlement.net_final_payment),
-        ]
-    ]
-    net_table = _Table(net_data, colWidths=[110 * mm, 60 * mm])
-    net_table.setStyle(
-        TableStyle(
-            [
-                ('BACKGROUND', (0, 0), (-1, -1), NET_BG),
-                ('TEXTCOLOR', (0, 0), (-1, -1), white),
-                ('FONTNAME', (0, 0), (-1, -1), FONT),
-                ('FONTSIZE', (0, 0), (-1, -1), 12),
-                ('ALIGN', (0, 0), (0, -1), 'LEFT'),
-                ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
-                ('TOPPADDING', (0, 0), (-1, -1), 6),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
-            ]
-        )
-    )
-    elements.append(net_table)
-    elements.append(Spacer(1, 14))
-
-    elements.append(
-        _paragraph(
-            'By signing, the employee confirms receipt of the final settlement amount above and the employer '
-            'confirms the obligation is settled.',
-            meta_style,
-        )
-    )
-    elements.append(Spacer(1, 18))
-
-    signature_data = [
-        [meta_style, meta_style],
-        [_paragraph('Employee signature / ስም ላይ ሰግ', meta_style), _paragraph('Employer signature / የተማረበ ፍቺ ሰግ', meta_style)],
-        [_paragraph('Name: ______________________________', meta_style), _paragraph('Name: ______________________________', meta_style)],
-        [_paragraph('Date: ______________', meta_style), _paragraph('Date: ______________', meta_style)],
-        [Spacer(1, 16), Spacer(1, 16)],
-    ]
-    signature_table = _Table(signature_data, colWidths=[85 * mm, 85 * mm])
-    signature_table.setStyle(
-        TableStyle(
-            [
-                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-                ('LINEBELOW', (0, 0), (-1, 0), 0.5, BORDER),
-            ]
-        )
-    )
-    elements.append(signature_table)
-
-    footer_style = ParagraphStyle(
-        'SettlementFooter', parent=styles['Normal'], fontName=FONT, fontSize=7, textColor=HexColor('#888888'), alignment=TA_CENTER
-    )
-    elements.append(Spacer(1, 16))
-    elements.append(_paragraph('This is a computer-generated document. / ይህ ሰነድ በኮምፒውተር የተመረተ ነው።', footer_style))
-    if company_tin:
-        elements.append(_paragraph(f'{company_name} — TIN: {company_tin}', footer_style))
-
-    doc.build(elements)
-    return filepath
     """
     Generate a PDF payslip for a single employee.
 
@@ -873,6 +529,355 @@ def generate_settlement_pdf(
 
     if pending_paye_notice_enabled():
         elements.append(_paragraph(f'<font size="6">{PENDING_PAYE_NOTICE_TEXT}</font>', footer_style))
+    if company_tin:
+        elements.append(_paragraph(f'{company_name} — TIN: {company_tin}', footer_style))
+
+    doc.build(elements)
+    return filepath
+
+
+def generate_settlement_pdf(
+    settlement,
+    output_dir: str | None = None,
+    company_info: dict | None = None,
+    file_key: str | None = None,
+) -> str:
+    """Generate a signature-ready final-settlement PDF from stored figures only.
+
+    Reads ``FinalSettlement`` columns and the frozen ``calculation_details``;
+    never calls the settlement calculator, so the document always shows what
+    was stored. Every earning/deduction line, the tax working, the net payment
+    and signature/date lines for the employee and the employer are included.
+
+    Args:
+        settlement: FinalSettlement row (must be loaded with its employee).
+        output_dir: Directory to save the PDF (default: the app upload folder).
+        company_info: Company dict with name/address/tin/phone/logo_path.
+        file_key: Safe file-name key; defaults to the settlement id.
+
+    Returns:
+        Absolute path to the generated PDF.
+    """
+    from xml.sax.saxutils import escape
+
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Spacer
+    from reportlab.platypus import Paragraph as _Paragraph
+    from reportlab.platypus import Table as _Table
+
+    from payroll_engine.ethiopian_calendar import format_ethiopian_period
+
+    _ensure_font()
+
+    from flask import current_app
+
+    if output_dir is None:
+        output_dir = os.path.join(current_app.config['UPLOAD_FOLDER'], 'settlements', str(settlement.company_id))
+    os.makedirs(output_dir, exist_ok=True)
+
+    from werkzeug.utils import secure_filename
+
+    filename_id = secure_filename(file_key or str(settlement.id)) or 'settlement'
+    filepath = os.path.join(output_dir, f'settlement_{filename_id}.pdf')
+
+    company = company_info or {}
+    company_name = company.get('name') or 'Company'
+    company_address = company.get('address') or ''
+    company_tin = company.get('tin') or ''
+    company_phone = company.get('phone') or ''
+    logo_path = company.get('logo_path') or ''
+
+    emp = settlement.employee
+    details = settlement.calculation_details or {}
+    paid_at_text = (
+        settlement.paid_at.strftime('%Y-%m-%d %H:%M UTC') if settlement.paid_at else 'Not marked paid yet'
+    )
+    payer_name = None
+    if settlement.paid_by is not None:
+        from payroll_engine.models import User
+
+        payer = User.query.filter_by(id=settlement.paid_by).first()
+        payer_name = getattr(payer, 'phone', None) or f'user #{settlement.paid_by}'
+
+    doc = SimpleDocTemplate(
+        filepath,
+        pagesize=A4,
+        rightMargin=18 * mm,
+        leftMargin=18 * mm,
+        topMargin=15 * mm,
+        bottomMargin=15 * mm,
+    )
+
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        'SettlementTitle', parent=styles['Title'], fontName=FONT, textColor=PRIMARY, fontSize=16, spaceAfter=2
+    )
+    subtitle_style = ParagraphStyle(
+        'SettlementSubtitle',
+        parent=styles['Normal'],
+        fontName=FONT,
+        textColor=ACCENT,
+        fontSize=10,
+        alignment=TA_CENTER,
+        spaceAfter=6,
+    )
+    section_style = ParagraphStyle(
+        'SettlementSection',
+        parent=styles['Heading3'],
+        fontName=FONT,
+        textColor=PRIMARY,
+        fontSize=10,
+        spaceBefore=8,
+        spaceAfter=3,
+    )
+    meta_style = ParagraphStyle('Meta', parent=styles['Normal'], fontName=FONT, fontSize=8)
+
+    elements = []
+
+    header_data = []
+    if logo_path and os.path.exists(logo_path):
+        try:
+            logo_img = Image(logo_path, height=18 * mm, width=18 * mm)
+            logo_img.hAlign = 'LEFT'
+        except Exception:
+            logo_img = _paragraph(f'<b>{company_name[0]}</b>', title_style)
+    else:
+        logo_img = _paragraph(
+            f'<font size="20" color="#1a5276"><b>{company_name[0].upper()}</b></font>',
+            ParagraphStyle('LogoLetter', alignment=TA_CENTER, fontName=FONT),
+        )
+
+    company_lines = [f'<b>{company_name}</b>']
+    if company_address:
+        company_lines.append(company_address)
+    if company_tin:
+        company_lines.append(f'TIN: {company_tin}')
+    if company_phone:
+        company_lines.append(f'Tel: {company_phone}')
+    company_info_paragraph = _paragraph(
+        '<br/>'.join(company_lines),
+        ParagraphStyle('CompanyInfo', fontName=FONT, fontSize=9, alignment=TA_LEFT),
+    )
+
+    period_info = _paragraph(
+        f'<b>Final settlement</b><br/>{format_ethiopian_period(settlement.end_date)}<br/>'
+        f'End date: {settlement.end_date.isoformat()}',
+        ParagraphStyle('Period', fontName=FONT, fontSize=9, alignment=TA_RIGHT, textColor=PRIMARY),
+    )
+
+    header_data.append([logo_img, company_info_paragraph, period_info])
+    header_table = _Table(header_data, colWidths=[22 * mm, 100 * mm, 48 * mm])
+    header_table.setStyle(
+        TableStyle(
+            [
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('ALIGN', (0, 0), (0, 0), 'CENTER'),
+                ('ALIGN', (2, 0), (2, 0), 'RIGHT'),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    elements.append(header_table)
+
+    divider = _Table([['']], colWidths=[170 * mm], rowHeights=[1])
+    divider.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), 1.5, PRIMARY)]))
+    elements.append(divider)
+    elements.append(Spacer(1, 6))
+
+    _title_para = _paragraph('Final settlement / ' + 'የመጨረስ ወጪ', title_style)
+    elements.append(_title_para)
+    elements.append(_paragraph(f'Employee: {emp.name} ({emp.employee_id})', subtitle_style))
+
+    elements.append(
+        _paragraph(
+            f'<b>Company:</b> {company_name}<br/>'
+            f'<b>Termination reason:</b> {settlement.termination_reason.replace("_", " ").title()}<br/>'
+            f'<b>Service period:</b> {settlement.start_date.isoformat()} to {settlement.end_date.isoformat()} '
+            f'({settlement.years_of_service} years)<br/>'
+            f'<b>Payment method:</b> {settlement.payment_method or "Not specified"}'
+            + (f' / reference: {settlement.payment_reference}' if settlement.payment_reference else '')
+            + f'<br/><b>Marked paid:</b> {paid_at_text}'
+            + (f' by {payer_name}' if settlement.paid_at else '')
+        )
+    )
+    elements.append(Spacer(1, 8))
+
+    # ── EARNINGS (stored only) ──
+    elements.append(_paragraph('Earnings / ገቢዎች', section_style))
+    earnings_data = [['Description', 'Amount (ETB)']]
+    earnings_rows = [
+        ('Outstanding salary', settlement.outstanding_salary, 'Taxable'),
+        ('Severance pay', settlement.severance_pay, 'Taxable'),
+        ('Pay in lieu of notice', settlement.notice_pay, 'Taxable'),
+        ('Leave encashment', settlement.leave_encashment, 'Taxable'),
+    ]
+    for label, amount, taxability in earnings_rows:
+        if amount is not None and (Decimal(str(amount)) != 0 or label == 'Outstanding salary'):
+            earnings_data.append(
+                [
+                    f'{label} <font size="7" color="#64748b">({taxability})</font>',
+                    f'{_money_text(amount)}',
+                ]
+            )
+    earnings_data.append(
+        ['Total Earnings', _money_text(settlement.total_earnings)]
+    )
+    earnings_table = _Table(earnings_data, colWidths=[110 * mm, 60 * mm])
+    earnings_table.setStyle(
+        TableStyle(
+            [
+                ('BACKGROUND', (0, 0), (-1, 0), PRIMARY),
+                ('TEXTCOLOR', (0, 0), (-1, 0), white),
+                ('FONTNAME', (0, 0), (-1, -1), FONT),
+                ('FONTSIZE', (0, 0), (-1, -1), 8),
+                ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+                ('BACKGROUND', (0, -1), (-1, -1), LIGHT_BG),
+                ('GRID', (0, 0), (-1, -1), 0.5, BORDER),
+                ('TOPPADDING', (0, 0), (-1, -1), 3),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    elements.append(earnings_table)
+    elements.append(Spacer(1, 6))
+
+    # ── TAX WORKING (stored calculation details) ──
+    if details.get('taxable_income') is not None:
+        elements.append(_paragraph('Tax working / የግስት መሠረት', section_style))
+        tax_data = [['Description', 'Amount (ETB)']]
+        if details.get('pension_deducted_before_tax'):
+            tax_data.append(['Less employee pension (deducted before tax)', f'- {details.get("pension_off_tax_base", "0.00")}'])
+        tax_data.append(['Taxable employment income', f'{Decimal(str(settlement.taxable_income)):,.2f}'])
+        if details.get('tax_salary_only') is not None:
+            tax_data.append(['Tax on salary alone', str(details.get('tax_salary_only'))])
+        if details.get('tax_on_termination_payments') is not None:
+            tax_data.append(
+                ['Additional tax from severance, notice pay and leave encashment', str(details.get('tax_on_termination_payments'))]
+            )
+        tax_data.append(['Total income tax', f'{Decimal(str(settlement.tax_on_salary)):,.2f}'])
+        tax_table = _Table(tax_data, colWidths=[110 * mm, 60 * mm])
+        tax_table.setStyle(
+            TableStyle(
+                [
+                    ('BACKGROUND', (0, 0), (-1, 0), PRIMARY),
+                    ('TEXTCOLOR', (0, 0), (-1, 0), white),
+                    ('FONTNAME', (0, 0), (-1, -1), FONT),
+                    ('FONTSIZE', (0, 0), (-1, -1), 8),
+                    ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+                    ('BACKGROUND', (0, -1), (-1, -1), LIGHT_BG),
+                    ('GRID', (0, 0), (-1, -1), 0.5, BORDER),
+                    ('TOPPADDING', (0, 0), (-1, -1), 3),
+                    ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+                ]
+            )
+        )
+        elements.append(tax_table)
+        if details.get('tax_method_note'):
+            elements.append(_paragraph(details['tax_method_note'], meta_style))
+        elements.append(Spacer(1, 6))
+
+    # ── DEDUCTIONS (stored only) ──
+    elements.append(_paragraph('Deductions / ተቀናሾች', section_style))
+    deductions_data = [['Description', 'Amount (ETB)']]
+    deductions_data.append(['Pension (7% of basic salary)', f'- {Decimal(str(settlement.pension_deduction)):,.2f}'])
+    deductions_data.append(
+        [
+            'Income Tax'
+            + (
+                ' (salary, severance, notice pay and leave encashment)'
+                if details.get('taxable_income') is not None
+                else ' on salary portion'
+            ),
+            f'- {Decimal(str(settlement.tax_on_salary)):,.2f}',
+        ]
+    )
+    if settlement.pending_deductions > 0 or settlement.deduction_details:
+        for ded in settlement.deduction_details or []:
+            deductions_data.append(
+                [
+                    f"{ded.get('label', 'Deduction')} ({ded.get('source', '')} #{ded.get('id', '')})",
+                    f"- {Decimal(str(ded.get('collected', ded.get('amount', '0')))):,.2f}",
+                ]
+            )
+        deductions_data.append(['Pending Deductions', f'- {Decimal(str(settlement.pending_deductions)):,.2f}'])
+    deductions_data.append(['Total Deductions', f'- {Decimal(str(settlement.total_deductions)):,.2f}'])
+    deductions_table = _Table(deductions_data, colWidths=[110 * mm, 60 * mm])
+    deductions_table.setStyle(
+        TableStyle(
+            [
+                ('BACKGROUND', (0, 0), (-1, 0), PRIMARY),
+                ('TEXTCOLOR', (0, 0), (-1, 0), white),
+                ('FONTNAME', (0, 0), (-1, -1), FONT),
+                ('FONTSIZE', (0, 0), (-1, -1), 8),
+                ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+                ('BACKGROUND', (0, -1), (-1, -1), LIGHT_BG),
+                ('GRID', (0, 0), (-1, -1), 0.5, BORDER),
+                ('TOPPADDING', (0, 0), (-1, -1), 3),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    elements.append(deductions_table)
+    elements.append(Spacer(1, 6))
+
+    net_data = [
+        [
+            'NET FINAL PAYMENT (ETB)',
+            _money_text(settlement.net_final_payment),
+        ]
+    ]
+    net_table = _Table(net_data, colWidths=[110 * mm, 60 * mm])
+    net_table.setStyle(
+        TableStyle(
+            [
+                ('BACKGROUND', (0, 0), (-1, -1), NET_BG),
+                ('TEXTCOLOR', (0, 0), (-1, -1), white),
+                ('FONTNAME', (0, 0), (-1, -1), FONT),
+                ('FONTSIZE', (0, 0), (-1, -1), 12),
+                ('ALIGN', (0, 0), (0, -1), 'LEFT'),
+                ('ALIGN', (1, 0), (1, -1), 'RIGHT'),
+                ('TOPPADDING', (0, 0), (-1, -1), 6),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+            ]
+        )
+    )
+    elements.append(net_table)
+    elements.append(Spacer(1, 14))
+
+    elements.append(
+        _paragraph(
+            'By signing, the employee confirms receipt of the final settlement amount above and the employer '
+            'confirms the obligation is settled.',
+            meta_style,
+        )
+    )
+    elements.append(Spacer(1, 18))
+
+    signature_data = [
+        [meta_style, meta_style],
+        [_paragraph('Employee signature / ስም ላይ ሰግ', meta_style), _paragraph('Employer signature / የተማረበ ፍቺ ሰግ', meta_style)],
+        [_paragraph('Name: ______________________________', meta_style), _paragraph('Name: ______________________________', meta_style)],
+        [_paragraph('Date: ______________', meta_style), _paragraph('Date: ______________', meta_style)],
+        [Spacer(1, 16), Spacer(1, 16)],
+    ]
+    signature_table = _Table(signature_data, colWidths=[85 * mm, 85 * mm])
+    signature_table.setStyle(
+        TableStyle(
+            [
+                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                ('LINEBELOW', (0, 0), (-1, 0), 0.5, BORDER),
+            ]
+        )
+    )
+    elements.append(signature_table)
+
+    footer_style = ParagraphStyle(
+        'SettlementFooter', parent=styles['Normal'], fontName=FONT, fontSize=7, textColor=HexColor('#888888'), alignment=TA_CENTER
+    )
+    elements.append(Spacer(1, 16))
+    elements.append(_paragraph('This is a computer-generated document. / ይህ ሰነድ በኮምፒውተር የተመረተ ነው።', footer_style))
     if company_tin:
         elements.append(_paragraph(f'{company_name} — TIN: {company_tin}', footer_style))
 

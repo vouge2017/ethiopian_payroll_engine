@@ -1540,6 +1540,10 @@ def terminate_employee(emp_id):
 
     emp = Employee.query.filter_by(id=emp_id, company_id=_company_id(), is_deleted=False).first_or_404()
 
+    if not emp.start_date:
+        flash('A hire date (start date) is required before a settlement can be previewed or saved. Please edit the employee to add their hire date.', 'warning')
+        return redirect(url_for('employees.edit_employee', emp_id=emp.id))
+
     if request.method == 'POST':
         reason = request.form.get('termination_reason', '').strip()
         password = request.form.get('password', '').strip()
@@ -1771,7 +1775,7 @@ def _render_terminate_form(emp, preview=None, form_values=None, block_message=No
     from payroll_engine.severance import TerminationReason, calculate_severance
 
     today = date.today()
-    start = emp.start_date or (emp.created_at.date() if emp.created_at else today)
+    start = emp.start_date
 
     previews = {}
     for r in TerminationReason.ALL:

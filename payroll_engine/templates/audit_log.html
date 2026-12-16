@@ -37,7 +37,7 @@
                         {% for log in logs %}
                         <tr>
                             <td data-label="When">
-                                <small class="text-muted">{{ eth_date(log.timestamp) }} {{ log.timestamp.strftime('%H:%M') }}</small>
+                                <small class="text-muted">{{ eth_date(log.timestamp) }} {{ log.timestamp|eat_time }}</small>
                             </td>
                             <td data-label="Action">
                                 {% if 'salary' in log.action %}

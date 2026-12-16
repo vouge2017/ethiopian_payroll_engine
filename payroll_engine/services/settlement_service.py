@@ -9,7 +9,7 @@ Extracted from main.py to enable:
 """
 
 import calendar
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from payroll_engine import constants as _constants
@@ -67,6 +67,52 @@ class NegativeSettlementConfirmationError(ValueError):
 
 class SettlementDeductionChangedError(ValueError):
     """A pending deduction changed between settlement calculation and finalization."""
+
+
+class SettlementAlreadyPaidError(ValueError):
+    """A settlement was already paid; the payment can only be recorded once."""
+
+
+class SettlementNotFinalizedError(ValueError):
+    """Only finalized settlements can be marked as paid."""
+
+
+def mark_settlement_paid(
+    settlement: FinalSettlement,
+    payment_method: str,
+    reference: str | None,
+    payer_id: int,
+    db_session,
+) -> FinalSettlement:
+    """Record that a finalized settlement has been paid, exactly once.
+
+    Uses the existing FinalSettlement payment columns only: ``paid_at`` (UTC
+    time it was marked paid), ``paid_by`` (the user who recorded it),
+    ``payment_method`` and ``payment_reference``. No new column is added and
+    no figure is recalculated: the stored amounts are left untouched.
+
+    Raises:
+        SettlementNotFinalizedError: the settlement has no net final payment
+            calculated yet (not created).
+        SettlementAlreadyPaidError: ``paid_at`` is already set.
+    """
+    if settlement.paid_at is not None:
+        raise SettlementAlreadyPaidError('This settlement has already been marked as paid.')
+    if settlement.net_final_payment is None:
+        raise SettlementNotFinalizedError('This settlement is not finalized yet.')
+
+    method = (payment_method or '').strip()
+    if method not in {'cash', 'bank_transfer', 'telebirr'}:
+        raise ValueError("Payment method must be one of: cash, bank_transfer, telebirr.")
+    if reference is not None:
+        reference = reference.strip()[:100] or None
+
+    settlement.paid_at = datetime.now(UTC).replace(tzinfo=None)
+    settlement.paid_by = payer_id
+    settlement.payment_method = method
+    settlement.payment_reference = reference
+    db_session.flush()
+    return settlement
 
 
 def _outstanding_breakdown(employee: Employee, end_date: date) -> dict:

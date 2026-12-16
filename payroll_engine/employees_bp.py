@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 
 from payroll_engine import db, limiter
 from payroll_engine.models import (
+    Company,
     Employee,
     EmployeeAllowance,
     EmployeeDeduction,
@@ -1802,8 +1803,103 @@ def settlement_detail(settlement_id):
     """Show final settlement details."""
     settlement = FinalSettlement.query.filter_by(id=settlement_id, company_id=_company_id()).first_or_404()
     return render_template(
-        'settlement_detail.html', settlement=settlement, employee=settlement.employee, year=date.today().year
+        'settlement_detail.html',
+        settlement=settlement,
+        employee=settlement.employee,
+        year=date.today().year,
+        can_mark_paid=current_user.get_role_for_company(_company_id()) in ('owner', 'accountant'),
     )
+
+
+@employees_bp.route('/settlements/<int:settlement_id>/mark-paid', methods=['POST'])
+@role_required('owner', 'accountant')
+def mark_settlement_paid(settlement_id):
+    """Record that a finalized settlement was paid, exactly once."""
+    from payroll_engine.services.settlement_service import (
+        SettlementAlreadyPaidError,
+        SettlementNotFinalizedError,
+        mark_settlement_paid,
+    )
+
+    settlement = FinalSettlement.query.filter_by(id=settlement_id, company_id=_company_id()).first_or_404()
+    if settlement.net_final_payment is None:
+        flash('This settlement is not finalized yet.', 'danger')
+        return redirect(url_for('employees.settlement_detail', settlement_id=settlement.id))
+
+    password = request.form.get('password', '').strip()
+    if not password or not current_user.check_password(password):
+        flash('Incorrect password. Payment not recorded.', 'danger')
+        return redirect(url_for('employees.settlement_detail', settlement_id=settlement.id))
+
+    try:
+        mark_settlement_paid(
+            settlement,
+            request.form.get('payment_method', ''),
+            request.form.get('payment_reference', ''),
+            current_user.id,
+            db.session,
+        )
+    except (SettlementAlreadyPaidError, SettlementNotFinalizedError, ValueError) as exc:
+        db.session.rollback()
+        flash(str(exc), 'danger')
+        return redirect(url_for('employees.settlement_detail', settlement_id=settlement.id))
+
+    create_audit_log(
+        company_id=_company_id(),
+        user_id=current_user.id,
+        action='settlement_marked_paid',
+        details={
+            'settlement_id': settlement.id,
+            'employee_id': settlement.employee.employee_id,
+            'employee_name': settlement.employee.name,
+            'net_final_payment': str(settlement.net_final_payment),
+            'payment_method': settlement.payment_method,
+            'payment_reference': settlement.payment_reference,
+            'paid_at_utc': settlement.paid_at.isoformat() if settlement.paid_at else None,
+            'paid_by_user_id': current_user.id,
+        },
+    )
+    db.session.commit()
+    flash(f'Settlement #{settlement.id} marked as paid ({settlement.payment_method}).', 'success')
+    return redirect(url_for('employees.settlement_detail', settlement_id=settlement.id))
+
+
+@employees_bp.route('/settlements/<int:settlement_id>/pdf')
+@role_required('owner', 'accountant')
+def settlement_pdf(settlement_id):
+    """Build a signature-ready PDF from the stored settlement figures only."""
+    from flask import send_file
+
+    from payroll_engine.pdf import generate_settlement_pdf
+
+    settlement = FinalSettlement.query.filter_by(id=settlement_id, company_id=_company_id()).first_or_404()
+    company = db.session.get(Company, settlement.company_id)
+    pdf_path = generate_settlement_pdf(
+        settlement,
+        company_info={
+            'name': company.name if company else 'Company',
+            'address': company.address if company else '',
+            'tin': company.tin if company else '',
+            'phone': company.phone if company else '',
+            'logo_path': os.path.join('payroll_engine', 'static', company.logo_path)
+            if company and company.logo_path
+            else '',
+        },
+        file_key=str(settlement.id),
+    )
+    create_audit_log(
+        company_id=_company_id(),
+        user_id=current_user.id,
+        action='settlement_pdf_generated',
+        details={
+            'settlement_id': settlement.id,
+            'employee_id': settlement.employee.employee_id,
+            'employee_name': settlement.employee.name,
+            'net_final_payment': str(settlement.net_final_payment),
+        },
+    )
+    db.session.commit()
+    return send_file(pdf_path, as_attachment=True, download_name=f'settlement_{settlement.id}.pdf')
 
 
 # --- Leave Management ---

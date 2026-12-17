@@ -1,0 +1,884 @@
+"""Safety guards for write-capable scripts and their controlled local target."""
+
+import contextlib
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts import e2e_test, local_e2e_server, probe_register, target_safety, trigger_fix
+
+HAS_PLAYWRIGHT = importlib.util.find_spec('playwright') is not None
+
+
+def sqlite_url(path: Path) -> str:
+    return f'sqlite:///{path.as_posix()}'
+
+
+def empty_disposable_db(tmp_path: Path, name: str = 'payroll_e2e_test.db') -> tuple[Path, str]:
+    path = tmp_path / name
+    return path, sqlite_url(path)
+
+
+def insert_identity(path: Path, token: str, nonce: str) -> None:
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute(target_safety.LAUNCHER_IDENTITY_TABLE_SQL)
+        connection.execute(f'DELETE FROM {target_safety.LAUNCHER_IDENTITY_TABLE}')
+        connection.execute(
+            f'INSERT INTO {target_safety.LAUNCHER_IDENTITY_TABLE} (id, token, nonce, created_at) VALUES (1, ?, ?, ?)',
+            (token, nonce, '2026-01-01T00:00:00+00:00'),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def launcher_env(lease: Path, base_url: str, database_url: str) -> dict[str, str]:
+    return {
+        'E2E_LAUNCHER_LEASE': str(lease),
+        'E2E_BASE_URL': base_url,
+        'E2E_DATABASE_URL': database_url,
+    }
+
+
+class _IdentityHandler(BaseHTTPRequestHandler):
+    database_url = ''
+
+    def do_GET(self):
+        if self.path.split('?', 1)[0] != target_safety.LAUNCHER_IDENTITY_PATH:
+            self.send_error(404)
+            return
+        try:
+            token, nonce = target_safety.read_launcher_identity(self.database_url)
+        except target_safety.TargetSafetyError:
+            self.send_error(503)
+            return
+        payload = json.dumps({'ok': True, 'token': token, 'nonce': nonce}).encode('utf-8')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args, **kwargs):
+        pass
+
+
+def start_identity_server(database_url: str) -> tuple[ThreadingHTTPServer, str, threading.Thread]:
+    handler = type('BoundIdentityHandler', (_IdentityHandler,), {'database_url': database_url})
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f'http://127.0.0.1:{server.server_address[1]}', thread
+
+
+def stop_server(server: ThreadingHTTPServer, thread: threading.Thread) -> None:
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2)
+
+
+def test_loopback_application_urls_are_accepted():
+    assert target_safety.validate_local_app_url('http://127.0.0.1:5000', require_http=True) == 'http://127.0.0.1:5000'
+    assert target_safety.validate_local_app_url('http://localhost:5000') == 'http://localhost:5000'
+    assert target_safety.validate_local_app_url('http://[::1]:5000') == 'http://[::1]:5000'
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        'https://ethiopian-payroll-engine.onrender.com',
+        'http://example.com',
+        'http://127.0.0.1:5000/path',
+        'http://127.0.0.1:5000?next=https://example.com',
+        'http://user:pass@127.0.0.1:5000',
+        'ftp://127.0.0.1:5000',
+        'http://127.0.0.1:0',
+        'http://127.0.0.1:99999',
+        '',
+        '  http://127.0.0.1:5000  ',
+    ],
+)
+def test_remote_or_malformed_application_urls_are_rejected(value):
+    with pytest.raises(target_safety.TargetSafetyError):
+        target_safety.validate_local_app_url(value)
+
+
+def test_https_is_rejected_when_the_local_launcher_requires_http():
+    with pytest.raises(target_safety.TargetSafetyError, match='http://'):
+        target_safety.validate_local_app_url('https://127.0.0.1:5000', require_http=True)
+
+
+def test_missing_target_never_defaults_to_localhost(tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    with pytest.raises(target_safety.TargetSafetyError, match='E2E_BASE_URL is required'):
+        target_safety.resolve_e2e_environment({'E2E_DATABASE_URL': url})
+    with pytest.raises(target_safety.TargetSafetyError, match='E2E_LAUNCHER_LEASE is required'):
+        target_safety.resolve_launcher_target({'E2E_DATABASE_URL': url})
+
+
+@pytest.mark.parametrize(
+    'value',
+    [
+        'postgresql://user:pass@db.example.com:5432/ethiopayroll_test',
+        'postgresql://user:pass@ep-cool-name.neon.tech:5432/ethiopayroll_test',
+        'postgresql://user:pass@127.0.0.1:5432/ethiopayroll',
+        'postgresql://user:pass@127.0.0.1:5432/neondb',
+        'postgresql://user:pass@127.0.0.1:5432/postgres',
+        'postgresql://user:pass@127.0.0.1:5432/payroll',
+        'postgresql://user:pass@127.0.0.1:5432/payroll_e2e_test?sslmode=require',
+        'sqlite:///:memory:',
+        'sqlite:///app.db',
+        'sqlite:///payroll.db',
+        'sqlite:///tmp/payroll.db',
+        'mysql://127.0.0.1:3306/payroll_e2e_test',
+        'not-a-url',
+        '',
+    ],
+)
+def test_production_or_unsafe_database_urls_are_rejected(value):
+    with pytest.raises(target_safety.TargetSafetyError):
+        target_safety.validate_disposable_database_url(value)
+
+
+def test_loopback_postgresql_with_disposable_name_is_accepted_without_connecting():
+    url = 'postgresql://synthetic:fake@127.0.0.1:55434/payroll_e2e_test'
+    assert target_safety.validate_disposable_database_url(url) == url
+
+
+def test_disposable_sqlite_is_accepted_and_nonempty_sqlite_is_rejected(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    base = 'http://127.0.0.1:5000'
+    assert target_safety.resolve_e2e_environment({'E2E_BASE_URL': base, 'E2E_DATABASE_URL': url}) == (base, url)
+    assert target_safety.verify_disposable_database_url(url) == url
+
+    # A schema with protected tables but zero rows is still a fresh database.
+    connection = sqlite3.connect(path)
+    connection.execute('CREATE TABLE user (id INTEGER PRIMARY KEY, name TEXT)')
+    connection.commit()
+    connection.close()
+    assert target_safety.verify_disposable_database_url(url) == url
+
+    connection = sqlite3.connect(path)
+    connection.execute("INSERT INTO user (name) VALUES ('not synthetic')")
+    connection.commit()
+    connection.close()
+    with pytest.raises(target_safety.TargetSafetyError, match='already contains rows'):
+        target_safety.verify_disposable_database_url(url)
+
+
+def test_inherited_database_url_must_match_the_verified_test_database(tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    other = sqlite_url(tmp_path / 'other_e2e_test.db')
+    base = 'http://127.0.0.1:5000'
+
+    with pytest.raises(target_safety.TargetSafetyError, match='does not match'):
+        target_safety.resolve_e2e_environment({'E2E_BASE_URL': base, 'E2E_DATABASE_URL': url, 'DATABASE_URL': other})
+
+    with pytest.raises(target_safety.TargetSafetyError):
+        target_safety.resolve_e2e_environment(
+            {
+                'E2E_BASE_URL': base,
+                'E2E_DATABASE_URL': url,
+                'DATABASE_URL': 'postgresql://u:p@db.onrender.com/ethiopayroll',
+            }
+        )
+
+    assert target_safety.resolve_e2e_environment(
+        {'E2E_BASE_URL': base, 'E2E_DATABASE_URL': url, 'DATABASE_URL': url}
+    ) == (base, url)
+
+
+@pytest.mark.parametrize(
+    'extra',
+    [
+        {'FLASK_ENV': 'production'},
+        {'FLASK_ENV': 'staging'},
+        {'RENDER': '1'},
+        {'RENDER': 'true'},
+    ],
+)
+def test_hosted_runtime_environment_is_rejected(tmp_path, extra):
+    _path, url = empty_disposable_db(tmp_path)
+    env = {'E2E_BASE_URL': 'http://127.0.0.1:5000', 'E2E_DATABASE_URL': url, **extra}
+    with pytest.raises(target_safety.TargetSafetyError):
+        target_safety.resolve_e2e_environment(env)
+
+
+def test_clean_server_environment_drops_inherited_external_services(tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    base = 'http://127.0.0.1:5000'
+    inherited = {
+        'PATH': 'synthetic-path',
+        'TEMP': str(tmp_path),
+        'REDIS_URL': 'redis://real.example/0',
+        'REDISTOGO_URL': 'redis://real.example/1',
+        'RQ_REDIS_URL': 'redis://real.example/2',
+        'CELERY_BROKER_URL': 'redis://real.example/3',
+        'RATELIMIT_STORAGE_URI': 'redis://real.example/4',
+        'RUN_INPROCESS_WORKER': '1',
+        'WHATSAPP_API_URL': 'https://real.example/whatsapp',
+        'WHATSAPP_API_TOKEN': 'real-token',
+        'SENTRY_DSN': 'https://real.example/sentry',
+        'SENTRY_RELEASE': 'real-release',
+        'SENTRY_TRACES_SAMPLE_RATE': '1.0',
+        'DATABASE_URL': 'postgresql://u:p@db.onrender.com/ethiopayroll',
+        'SECRET_KEY': 'real-secret',
+        'DB_ENCRYPTION_KEY': 'real-encryption-key',
+        'GOOGLE_CLIENT_ID': 'real-google-client',
+        'CORS_ALLOWED_ORIGINS': 'https://real.example',
+        'TRUST_PROXY': '1',
+        'RENDER': '1',
+        'ENABLE_DEMO_MODE': 'true',
+    }
+    env = target_safety.build_clean_server_environment(inherited, base_url=base, database_url=url)
+
+    for leaked in (
+        'REDIS_URL',
+        'REDISTOGO_URL',
+        'RQ_REDIS_URL',
+        'CELERY_BROKER_URL',
+        'RATELIMIT_STORAGE_URI',
+        'RUN_INPROCESS_WORKER',
+        'WHATSAPP_API_URL',
+        'WHATSAPP_API_TOKEN',
+        'SENTRY_DSN',
+        'SENTRY_RELEASE',
+        'SENTRY_TRACES_SAMPLE_RATE',
+        'GOOGLE_CLIENT_ID',
+        'CORS_ALLOWED_ORIGINS',
+        'TRUST_PROXY',
+        'RENDER',
+    ):
+        assert leaked not in env
+    assert env['PATH'] == 'synthetic-path'
+    assert env['DATABASE_URL'] == url
+    assert env['E2E_DATABASE_URL'] == url
+    assert env['E2E_BASE_URL'] == base
+    assert env['FLASK_ENV'] == 'development'
+    assert env['FLASK_DEBUG'] == '1'
+    assert env['ENABLE_DEMO_MODE'] == 'false'
+    assert env['ENABLE_SYNTHETIC_PREVIEW'] == 'false'
+    assert env['WEBHOOKS_ENABLED'] == 'false'
+    assert env['SECRET_KEY'].startswith('synthetic-e2e')
+    assert env['DB_ENCRYPTION_KEY'] != 'real-encryption-key'
+
+
+def test_local_e2e_server_refuses_remote_target_before_starting_app(monkeypatch, capsys):
+    started = []
+
+    def fail_if_started(*args, **kwargs):
+        started.append((args, kwargs))
+        raise AssertionError('app server started before target validation')
+
+    monkeypatch.setattr(local_e2e_server, '_serve', fail_if_started)
+    monkeypatch.setattr(sys, 'argv', ['local_e2e_server.py'])
+    monkeypatch.setenv('E2E_BASE_URL', 'https://ethiopian-payroll-engine.onrender.com')
+    monkeypatch.delenv('E2E_DATABASE_URL', raising=False)
+    assert local_e2e_server.main() == 2
+    assert 'Refusing unsafe local E2E server configuration' in capsys.readouterr().err
+    assert started == []
+
+
+def test_local_e2e_server_refuses_missing_test_database_before_starting_app(monkeypatch, capsys):
+    started = []
+
+    def fail_if_started(*args, **kwargs):
+        started.append((args, kwargs))
+        raise AssertionError('app server started before database validation')
+
+    monkeypatch.setattr(local_e2e_server, '_serve', fail_if_started)
+    monkeypatch.setattr(sys, 'argv', ['local_e2e_server.py'])
+    monkeypatch.setenv('E2E_BASE_URL', 'http://127.0.0.1:5000')
+    monkeypatch.delenv('E2E_DATABASE_URL', raising=False)
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('RENDER', raising=False)
+    monkeypatch.setenv('FLASK_ENV', 'development')
+    assert local_e2e_server.main() == 2
+    assert 'E2E_DATABASE_URL is required' in capsys.readouterr().err
+    assert started == []
+
+
+def test_local_e2e_server_refuses_nonempty_database_before_starting_app(monkeypatch, capsys, tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    connection = sqlite3.connect(path)
+    connection.execute('CREATE TABLE employee (id INTEGER PRIMARY KEY)')
+    connection.execute('INSERT INTO employee (id) VALUES (1)')
+    connection.commit()
+    connection.close()
+
+    started = []
+
+    def fail_if_started(*args, **kwargs):
+        started.append((args, kwargs))
+        raise AssertionError('app server started before database validation')
+
+    monkeypatch.setattr(local_e2e_server, '_serve', fail_if_started)
+    monkeypatch.setattr(sys, 'argv', ['local_e2e_server.py'])
+    monkeypatch.setenv('E2E_BASE_URL', 'http://127.0.0.1:5000')
+    monkeypatch.setenv('E2E_DATABASE_URL', url)
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('RENDER', raising=False)
+    monkeypatch.setenv('FLASK_ENV', 'development')
+    assert local_e2e_server.main() == 2
+    assert 'already contains rows' in capsys.readouterr().err
+    assert started == []
+
+
+def test_local_e2e_server_requires_matching_loopback_ipv4_port(monkeypatch, capsys, tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    started = []
+    monkeypatch.setattr(local_e2e_server, '_serve', lambda *a, **k: started.append((a, k)))
+    monkeypatch.setenv('E2E_BASE_URL', 'http://127.0.0.1:5000')
+    monkeypatch.setenv('E2E_DATABASE_URL', url)
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('RENDER', raising=False)
+    monkeypatch.setenv('FLASK_ENV', 'development')
+    monkeypatch.setattr(sys, 'argv', ['local_e2e_server.py', '--port', '5001'])
+    assert local_e2e_server.main() == 2
+    assert 'does not match E2E_BASE_URL port' in capsys.readouterr().err
+    assert started == []
+
+
+def test_launcher_lease_is_atomic_and_contains_no_token(tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    lease = tmp_path / 'launcher-lease.json'
+    nonce = target_safety.new_launcher_nonce()
+    written = target_safety.write_launcher_lease(
+        lease,
+        base_url='http://127.0.0.1:5000',
+        database_url=url,
+        port=5000,
+        nonce=nonce,
+    )
+    assert written == lease.resolve()
+    data = json.loads(lease.read_text(encoding='utf-8'))
+    assert data['version'] == target_safety.LAUNCHER_LEASE_VERSION
+    assert data['base_url'] == 'http://127.0.0.1:5000'
+    assert data['database_url'] == url
+    assert data['nonce'] == nonce
+    assert 'token' not in data
+    assert not _path.exists()
+
+
+def test_launcher_target_requires_matching_lease_base_and_database(tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    other_url = sqlite_url(tmp_path / 'other_e2e_test.db')
+    lease = tmp_path / 'launcher-lease.json'
+    nonce = target_safety.new_launcher_nonce()
+    target_safety.write_launcher_lease(
+        lease,
+        base_url='http://127.0.0.1:5000',
+        database_url=url,
+        port=5000,
+        nonce=nonce,
+    )
+
+    with pytest.raises(target_safety.TargetSafetyError, match='does not match the launcher lease'):
+        target_safety.resolve_launcher_target(launcher_env(lease, 'http://127.0.0.1:5001', url))
+    with pytest.raises(target_safety.TargetSafetyError, match='does not match the launcher lease database'):
+        target_safety.resolve_launcher_target(launcher_env(lease, 'http://127.0.0.1:5000', other_url))
+    with pytest.raises(target_safety.TargetSafetyError, match='E2E_DATABASE_URL is required'):
+        target_safety.resolve_launcher_target(
+            {'E2E_LAUNCHER_LEASE': str(lease), 'E2E_BASE_URL': 'http://127.0.0.1:5000'}
+        )
+
+
+def test_launcher_target_accepts_only_identity_served_from_the_verified_database(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    token = 'token-from-verified-database'
+    nonce = target_safety.new_launcher_nonce()
+    insert_identity(path, token, nonce)
+    lease = tmp_path / 'launcher-lease.json'
+
+    server, base_url, thread = start_identity_server(url)
+    try:
+        target_safety.write_launcher_lease(
+            lease,
+            base_url=base_url,
+            database_url=url,
+            port=server.server_address[1],
+            nonce=nonce,
+        )
+        target = target_safety.resolve_launcher_target(launcher_env(lease, base_url, url))
+        assert target.base_url == base_url
+        assert target.database_url == url
+        assert target.token == token
+        assert target.nonce == nonce
+    finally:
+        stop_server(server, thread)
+
+
+def test_local_server_backed_by_a_different_database_is_refused(tmp_path):
+    path_a, url_a = empty_disposable_db(tmp_path, 'launcher_a_e2e_test.db')
+    path_b, url_b = empty_disposable_db(tmp_path, 'launcher_b_e2e_test.db')
+    token_a = 'token-for-database-a'
+    nonce_a = target_safety.new_launcher_nonce()
+    insert_identity(path_a, token_a, nonce_a)
+    insert_identity(path_b, 'token-for-database-b', target_safety.new_launcher_nonce())
+
+    server, base_url, thread = start_identity_server(url_b)
+    lease_a = tmp_path / 'launcher-a-lease.json'
+    try:
+        target_safety.write_launcher_lease(
+            lease_a,
+            base_url=base_url,
+            database_url=url_a,
+            port=server.server_address[1],
+            nonce=nonce_a,
+        )
+        with pytest.raises(target_safety.TargetSafetyError, match='controlled launcher'):
+            target_safety.resolve_launcher_target(launcher_env(lease_a, base_url, url_a))
+    finally:
+        stop_server(server, thread)
+
+
+def test_standalone_scripts_refuse_missing_launcher_before_http_or_browser(tmp_path, monkeypatch):
+    _path, url = empty_disposable_db(tmp_path)
+    monkeypatch.setenv('E2E_BASE_URL', 'http://127.0.0.1:5000')
+    monkeypatch.setenv('E2E_DATABASE_URL', url)
+    monkeypatch.delenv('E2E_LAUNCHER_LEASE', raising=False)
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.delenv('RENDER', raising=False)
+
+    probe_calls = []
+    trigger_calls = []
+    browser_calls = []
+
+    def fail_if_called(*args, **kwargs):
+        probe_calls.append((args, kwargs))
+        raise AssertionError('HTTP request attempted before launcher validation')
+
+    monkeypatch.setattr(probe_register, 'build_same_origin_opener', fail_if_called)
+    monkeypatch.setattr(trigger_fix, 'build_same_origin_opener', fail_if_called)
+    monkeypatch.setattr(e2e_test, 'sync_playwright', lambda *a, **k: browser_calls.append((a, k)))
+
+    with pytest.raises(target_safety.TargetSafetyError, match='E2E_LAUNCHER_LEASE is required'):
+        probe_register.main()
+    with pytest.raises(target_safety.TargetSafetyError, match='E2E_LAUNCHER_LEASE is required'):
+        trigger_fix.main()
+    with pytest.raises(target_safety.TargetSafetyError, match='E2E_LAUNCHER_LEASE is required'):
+        e2e_test.main()
+    assert probe_calls == []
+    assert trigger_calls == []
+    assert browser_calls == []
+
+
+def test_write_capable_scripts_have_no_production_default():
+    for relative in (
+        'scripts/e2e_test.py',
+        'scripts/probe_register.py',
+        'scripts/trigger_fix.py',
+        'playwright/playwright.config.ts',
+    ):
+        text = (REPO_ROOT / relative).read_text(encoding='utf-8')
+        assert 'onrender.com' not in text, relative
+        assert 'ethiopian-payroll-engine.onrender.com' not in text, relative
+
+    assert e2e_test.BASE_URL == ''
+    for module, expected in (
+        (probe_register, 'resolve_launcher_target'),
+        (trigger_fix, 'resolve_launcher_target'),
+        (e2e_test, 'resolve_launcher_target'),
+    ):
+        source = Path(module.__file__).read_text(encoding='utf-8')
+        assert expected in source
+
+
+def test_write_capable_http_scripts_use_same_origin_redirects():
+    assert 'build_same_origin_opener' in Path(probe_register.__file__).read_text(encoding='utf-8')
+    assert 'build_same_origin_opener' in Path(trigger_fix.__file__).read_text(encoding='utf-8')
+    assert 'install_same_origin_guard' in Path(e2e_test.__file__).read_text(encoding='utf-8')
+
+
+def test_same_origin_redirects_are_followed_and_cross_origin_redirects_are_refused():
+    hits = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == '/same':
+                self.send_response(302)
+                self.send_header('Location', '/ok')
+                self.end_headers()
+            elif self.path == '/ok':
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'ok')
+            elif self.path == '/external':
+                self.send_response(302)
+                self.send_header('Location', f'http://127.0.0.1:{other_port}/evil')
+                self.end_headers()
+            else:
+                self.send_error(404)
+
+        def log_message(self, *args, **kwargs):
+            pass
+
+    class OtherHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args, **kwargs):
+            pass
+
+    other = ThreadingHTTPServer(('127.0.0.1', 0), OtherHandler)
+    other_port = other.server_address[1]
+    other_thread = threading.Thread(target=other.serve_forever, daemon=True)
+    other_thread.start()
+    target = ThreadingHTTPServer(('127.0.0.1', 0), TargetHandler)
+    target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+    target_thread.start()
+    base_url = f'http://127.0.0.1:{target.server_address[1]}'
+    try:
+        opener = target_safety.build_same_origin_opener(base_url)
+        with opener.open(f'{base_url}/same', timeout=5) as response:
+            assert response.status == 200
+            assert response.read() == b'ok'
+        with pytest.raises(target_safety.TargetSafetyError, match='outside the verified local target'):
+            opener.open(f'{base_url}/external', timeout=5)
+        assert hits == []
+    finally:
+        stop_server(target, target_thread)
+        stop_server(other, other_thread)
+
+
+def _node_adapter(mode: str, test_db_url: str = '', extra: dict | None = None) -> subprocess.CompletedProcess:
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is not installed')
+    script = r"""
+const g = require(process.env.GUARD_PATH);
+const mode = process.env.MODE;
+const targetEnv = { BASE_URL: 'http://127.0.0.1:5000' };
+if (process.env.TEST_DB_URL) targetEnv.E2E_DATABASE_URL = process.env.TEST_DB_URL;
+if (process.env.EXTRA_JSON) Object.assign(targetEnv, JSON.parse(process.env.EXTRA_JSON));
+try {
+  if (mode === 'remote') {
+    g.resolveE2ETarget({ BASE_URL: 'https://ethiopian-payroll-engine.onrender.com' }, { appEnvName: 'BASE_URL' });
+  } else if (mode === 'missing-base') {
+    g.resolveE2ETarget({ E2E_DATABASE_URL: targetEnv.E2E_DATABASE_URL }, { appEnvName: 'BASE_URL' });
+  } else if (mode === 'missing-db') {
+    g.resolveE2ETarget({ BASE_URL: 'http://127.0.0.1:5000' }, { appEnvName: 'BASE_URL' });
+  } else if (mode === 'prod-db') {
+    g.resolveE2ETarget({ BASE_URL: 'http://127.0.0.1:5000', E2E_DATABASE_URL: 'postgresql://u:p@db.onrender.com:5432/ethiopayroll_test' }, { appEnvName: 'BASE_URL' });
+  } else if (mode === 'valid') {
+    const target = g.resolveE2ETarget(targetEnv, { appEnvName: 'BASE_URL' });
+    console.log(JSON.stringify({
+      baseURL: target.baseURL,
+      databaseUrl: target.databaseUrl,
+      protocol: target.protocol,
+      serverEnv: target.serverEnv,
+    }));
+  } else {
+    throw new Error('unknown mode');
+  }
+  console.log('NO_ERROR');
+} catch (error) {
+  console.log(`${error.name}: ${error.message}`);
+  process.exit(3);
+}
+"""
+    env = {
+        key: os.environ[key]
+        for key in (
+            'PATH',
+            'Path',
+            'SYSTEMROOT',
+            'SystemRoot',
+            'TEMP',
+            'TMP',
+            'TMPDIR',
+            'HOME',
+            'USERPROFILE',
+            'COMSPEC',
+            'ComSpec',
+            'PATHEXT',
+            'Pathext',
+            'WINDIR',
+            'windir',
+        )
+        if key in os.environ
+    }
+    env.update(
+        {
+            'GUARD_PATH': str(REPO_ROOT / 'qa' / 'lib' / 'target-safety.cjs'),
+            'MODE': mode,
+            'TEST_DB_URL': test_db_url,
+            'EXTRA_JSON': json.dumps(extra or {}),
+            'PYTHON': sys.executable,
+        }
+    )
+    return subprocess.run(
+        [node, '-e', script],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_node_adapter_refuses_remote_target_before_any_server():
+    result = _node_adapter('remote')
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert 'TargetSafetyError' in result.stdout
+    assert 'loopback' in result.stdout
+
+
+def test_node_adapter_requires_an_explicit_target_and_test_database():
+    missing_base = _node_adapter('missing-base')
+    assert missing_base.returncode == 3, missing_base.stdout + missing_base.stderr
+    assert 'BASE_URL is required' in missing_base.stdout
+
+    missing_db = _node_adapter('missing-db')
+    assert missing_db.returncode == 3, missing_db.stdout + missing_db.stderr
+    assert 'E2E_DATABASE_URL is required' in missing_db.stdout
+
+
+def test_node_adapter_refuses_production_database_host():
+    result = _node_adapter('prod-db')
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert 'TargetSafetyError' in result.stdout
+
+
+def test_node_adapter_accepts_disposable_sqlite_and_returns_clean_server_env(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    result = _node_adapter(
+        'valid',
+        test_db_url=url,
+        extra={'REDIS_URL': 'redis://real.example', 'SENTRY_DSN': 'https://real.example'},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout.splitlines()[0])
+    assert payload['baseURL'] == 'http://127.0.0.1:5000'
+    assert payload['databaseUrl'] == url
+    assert payload['protocol'] == 'http:'
+    server_env = payload['serverEnv']
+    assert server_env['FLASK_ENV'] == 'development'
+    assert server_env['FLASK_DEBUG'] == '1'
+    assert server_env['DATABASE_URL'] == url
+    assert 'REDIS_URL' not in server_env
+    assert 'SENTRY_DSN' not in server_env
+    assert not path.exists()
+
+
+def test_node_adapter_refuses_inherited_mismatched_database(tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    result = _node_adapter(
+        'valid',
+        test_db_url=url,
+        extra={'DATABASE_URL': sqlite_url(tmp_path / 'other_e2e_test.db')},
+    )
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert 'does not match' in result.stdout
+
+
+def test_node_adapter_is_thin_and_delegates_to_the_python_policy():
+    text = (REPO_ROOT / 'qa' / 'lib' / 'target-safety.cjs').read_text(encoding='utf-8')
+    assert 'spawnSync' in text
+    assert 'target_safety.py' in text
+    assert 'PRODUCTION_DB_NAMES' not in text
+    assert 'DISPOSABLE_TOKEN_RE' not in text
+
+
+def test_playwright_config_validates_before_use_and_starts_the_controlled_launcher():
+    text = (REPO_ROOT / 'playwright' / 'playwright.config.ts').read_text(encoding='utf-8')
+    assert "targetSafety.resolveE2ETarget(process.env, { appEnvName: 'BASE_URL' })" in text
+    assert 'scripts/local_e2e_server.py --port' in text
+    assert '--lease-file' in text
+    assert 'E2E_LAUNCHER_LEASE' in text
+    assert 'reuseExistingServer: false' in text
+    assert 'ignoreHTTPSErrors' not in text
+    assert "FLASK_ENV = 'testing'" not in text
+    assert 'onrender.com' not in text
+
+
+def test_playwright_config_requires_explicit_base_url_and_disposable_database():
+    text = (REPO_ROOT / 'playwright' / 'playwright.config.ts').read_text(encoding='utf-8')
+    assert 'process.env.BASE_URL ||' not in text
+    assert 'E2E_DATABASE_URL' in text
+
+
+@pytest.mark.skipif(not HAS_PLAYWRIGHT, reason='Python Playwright is optional')
+def test_browser_guard_blocks_cross_origin_requests():
+    hits = []
+
+    class PageHandler(BaseHTTPRequestHandler):
+        other_url = ''
+
+        def do_GET(self):
+            body = f'<a id="go" href="{self.other_url}/evil">go</a>'.encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args, **kwargs):
+            pass
+
+    class OtherHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args, **kwargs):
+            pass
+
+    other = ThreadingHTTPServer(('127.0.0.1', 0), OtherHandler)
+    other_url = f'http://127.0.0.1:{other.server_address[1]}'
+    other_thread = threading.Thread(target=other.serve_forever, daemon=True)
+    other_thread.start()
+    page_handler = type('BoundPageHandler', (PageHandler,), {'other_url': other_url})
+    page_server = ThreadingHTTPServer(('127.0.0.1', 0), page_handler)
+    page_thread = threading.Thread(target=page_server.serve_forever, daemon=True)
+    page_thread.start()
+    base_url = f'http://127.0.0.1:{page_server.server_address[1]}'
+    try:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            pytest.skip('Python Playwright is not installed')
+
+        with sync_playwright() as p:
+            try:
+                browser = p.chromium.launch(headless=True, args=['--no-sandbox'])
+            except Exception as exc:  # browser binaries may be absent in CI
+                pytest.skip(f'Playwright browser is unavailable: {exc}')
+            try:
+                context = browser.new_context()
+                e2e_test.install_same_origin_guard(context, base_url)
+                page = context.new_page()
+                page.goto(f'{base_url}/page', wait_until='domcontentloaded', timeout=30000)
+                with contextlib.suppress(Exception):
+                    page.click('#go', timeout=5000)
+                page.wait_for_timeout(500)
+                assert hits == []
+            finally:
+                browser.close()
+    finally:
+        stop_server(page_server, page_thread)
+        stop_server(other, other_thread)
+
+
+def _free_tcp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def _launcher_subprocess_env(base_url: str, database_url: str) -> dict[str, str]:
+    env = {key: os.environ[key] for key in target_safety._SAFE_INHERITED_ENV_KEYS if key in os.environ}
+    env.update(
+        {
+            'E2E_BASE_URL': base_url,
+            'E2E_DATABASE_URL': database_url,
+            'PYTHONUTF8': '1',
+            'PYTHONIOENCODING': 'utf-8',
+        }
+    )
+    return env
+
+
+def test_real_launcher_binds_identity_to_its_own_database(tmp_path, monkeypatch):
+    _path_b, url_b = empty_disposable_db(tmp_path, 'launcher_b_e2e_test.db')
+    path_a, url_a = empty_disposable_db(tmp_path, 'launcher_a_e2e_test.db')
+    port = _free_tcp_port()
+    base_url = f'http://127.0.0.1:{port}'
+    lease_b = tmp_path / 'lease-b.json'
+    lease_a = tmp_path / 'lease-a.json'
+    log_path = tmp_path / 'launcher.log'
+
+    with log_path.open('w', encoding='utf-8') as log:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                str(REPO_ROOT / 'scripts' / 'local_e2e_server.py'),
+                '--port',
+                str(port),
+                '--lease-file',
+                str(lease_b),
+            ],
+            cwd=REPO_ROOT,
+            env=_launcher_subprocess_env(base_url, url_b),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+    try:
+        deadline = time.time() + 90
+        last_error = None
+        while time.time() < deadline:
+            if process.poll() is not None:
+                pytest.fail(
+                    'Controlled launcher exited before becoming ready:\n'
+                    + log_path.read_text(encoding='utf-8', errors='replace')
+                )
+            if lease_b.is_file():
+                try:
+                    target_safety.fetch_launcher_identity(base_url)
+                    break
+                except target_safety.TargetSafetyError as exc:
+                    last_error = exc
+            time.sleep(0.2)
+        else:
+            pytest.fail(f'Controlled launcher did not become ready: {last_error}')
+
+        target = target_safety.resolve_launcher_target(launcher_env(lease_b, base_url, url_b))
+        assert target.base_url == base_url
+        assert target.database_url == url_b
+        assert target.token
+
+        nonce_a = target_safety.new_launcher_nonce()
+        insert_identity(path_a, 'token-for-database-a', nonce_a)
+        target_safety.write_launcher_lease(
+            lease_a,
+            base_url=base_url,
+            database_url=url_a,
+            port=port,
+            nonce=nonce_a,
+        )
+        with pytest.raises(target_safety.TargetSafetyError, match='controlled launcher'):
+            target_safety.resolve_launcher_target(launcher_env(lease_a, base_url, url_a))
+
+        monkeypatch.setenv('E2E_LAUNCHER_LEASE', str(lease_a))
+        monkeypatch.setenv('E2E_BASE_URL', base_url)
+        monkeypatch.setenv('E2E_DATABASE_URL', url_a)
+        monkeypatch.delenv('DATABASE_URL', raising=False)
+        calls = []
+
+        def fail_if_called(*args, **kwargs):
+            calls.append((args, kwargs))
+            raise AssertionError('write request attempted before launcher identity validation')
+
+        monkeypatch.setattr(probe_register, 'build_same_origin_opener', fail_if_called)
+        with pytest.raises(target_safety.TargetSafetyError, match='controlled launcher'):
+            probe_register.main()
+        assert calls == []
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+        lease_b.unlink(missing_ok=True)
+        lease_a.unlink(missing_ok=True)

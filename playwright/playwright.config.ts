@@ -1,4 +1,32 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
+// @ts-ignore plain CommonJS adapter over the single Python safety policy
+import targetSafety from '../qa/lib/target-safety.cjs';
+
+// Validate synchronously before Playwright can start a browser or webServer.
+// The adapter invokes scripts/target_safety.py; no policy is duplicated here.
+const target = targetSafety.resolveE2ETarget(process.env, { appEnvName: 'BASE_URL' });
+
+// A fresh lease path binds test workers to the launcher instance this config
+// starts. The launcher refuses arbitrary localhost servers and writes the
+// lease only after it has verified the disposable database and served identity.
+const leasePath = path.join(
+  fs.mkdtempSync(path.join(os.tmpdir(), 'ep-e2e-launcher-')),
+  'lease.json',
+);
+process.env.BASE_URL = target.baseURL;
+process.env.E2E_BASE_URL = target.baseURL;
+process.env.E2E_DATABASE_URL = target.databaseUrl;
+process.env.E2E_LAUNCHER_LEASE = leasePath;
+
+function shellQuote(value: string): string {
+  if (process.platform === 'win32') {
+    return /[\s"]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+  }
+  return /[^A-Za-z0-9_./:@%+=,-]/.test(value) ? `'${value.replace(/'/g, "'\\''")}'` : value;
+}
 
 export default defineConfig({
   testDir: './tests',
@@ -9,11 +37,10 @@ export default defineConfig({
   reporter: 'html',
 
   use: {
-    baseURL: process.env.BASE_URL || 'https://ethiopian-payroll-engine.onrender.com',
+    baseURL: target.baseURL,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
-    ignoreHTTPSErrors: true,
   },
 
   projects: [
@@ -39,7 +66,14 @@ export default defineConfig({
     },
   ],
 
-  // No local webServer - tests run against BASE_URL
-  // For local testing, run: flask run --debug
-  webServer: undefined,
+  webServer: {
+    command: `${shellQuote(target.python)} scripts/local_e2e_server.py --port ${target.port} --lease-file ${shellQuote(leasePath)}`,
+    url: `${target.baseURL}/healthz`,
+    cwd: target.repoRoot,
+    env: target.serverEnv,
+    reuseExistingServer: false,
+    timeout: 120_000,
+    stdout: 'pipe',
+    stderr: 'pipe',
+  },
 });

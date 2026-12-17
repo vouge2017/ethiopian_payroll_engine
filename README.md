@@ -58,19 +58,30 @@ Open `http://localhost:5000`, create an account, and start adding employees.
 - **Auth:** Flask-Login + pyotp (MFA)
 - **Monitoring:** Sentry (optional)
 
-## Production Deployment
+## Deployment and release flow
 
-Deploy to Render using the included `render.yaml`:
+`render.yaml` deploys the `main` branch. Never push directly to `main` and never
+deploy from an AI session. Use a branch, a draft pull request and review:
 
 ```bash
-# Push to GitHub — auto-deploys via Render
-git push origin main
+# Start from the accepted baseline on a named branch
+git fetch origin
+git switch -c fix/short-description origin/main
+
+# Make and test one bounded change, then push the branch
+git push -u origin fix/short-description
+
+# Open a draft PR; a human reviews and merges it
+gh pr create --draft --base main --head fix/short-description
 ```
 
-Required environment variables in Render dashboard:
-- `SECRET_KEY` — auto-generated
-- `DB_ENCRYPTION_KEY` — auto-generated
-- `SENTRY_DSN` — optional, for error monitoring
+Only a reviewed merge to `main` may trigger Render. The owner's explicit
+go-ahead is required before merging, force-pushing or deploying.
+
+Required environment variables in the Render dashboard:
+- `SECRET_KEY` - auto-generated
+- `DB_ENCRYPTION_KEY` - auto-generated
+- `SENTRY_DSN` - optional, for error monitoring
 
 ## Testing
 
@@ -78,15 +89,46 @@ Required environment variables in Render dashboard:
 # Install the runtime pins and test-only PDF reader
 pip install -r requirements-lock.txt -r requirements-test.txt
 
-# Run tests (native PostgreSQL cases skip without TEST_DATABASE_URL)
-pytest -q
+# Run the full suite in isolated subprocesses (native PostgreSQL cases skip
+# without TEST_DATABASE_URL)
+python run_tests.py --continue
 
 # Run with coverage
-pytest --cov=payroll_engine
+python -m pytest --cov=payroll_engine
 
-# Verify features
-python3 verify_status.py
+# Write-capable browser tests require the controlled local launcher
+# (scripts/local_e2e_server.py), an explicit loopback target and an explicitly
+# disposable, verified test database. The launcher validates the database
+# before importing the app, writes a lease file and serves a per-launch
+# database identity endpoint. Standalone scripts refuse missing leases,
+# arbitrary localhost servers, production targets, inherited mismatched
+# databases and cross-origin redirects.
+#
+# Terminal 1: start the controlled launcher; it prints E2E_LAUNCHER_LEASE=...
+E2E_BASE_URL=http://127.0.0.1:5000 \
+E2E_DATABASE_URL=sqlite:///C:/Temp/payroll_e2e_test.db \
+python scripts/local_e2e_server.py --port 5000
+
+# Terminal 2: run a standalone write-capable script with the printed lease
+E2E_BASE_URL=http://127.0.0.1:5000 \
+E2E_DATABASE_URL=sqlite:///C:/Temp/payroll_e2e_test.db \
+E2E_LAUNCHER_LEASE=<printed-lease-file> \
+python scripts/e2e_test.py
 ```
+
+The Playwright config starts the controlled launcher itself and refuses an
+existing server on the target port:
+
+```bash
+cd playwright
+npm install
+BASE_URL=http://127.0.0.1:5000 \
+E2E_DATABASE_URL=sqlite:///C:/Temp/payroll_e2e_playwright_test.db \
+npm test
+```
+
+`pytest` must be invoked as `python -m pytest` (or through `run_tests.py`), never
+as a bare `pytest` command.
 
 ## UI/UX Quality Audits
 

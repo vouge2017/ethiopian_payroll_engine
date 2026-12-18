@@ -13,6 +13,7 @@ os.environ.setdefault('DATABASE_URL', 'sqlite:///:memory:')
 os.environ.setdefault('CELERY_BROKER_URL', 'memory://')
 
 import pytest
+from flask import template_rendered
 from werkzeug.security import generate_password_hash
 
 from payroll_engine import create_app, db
@@ -925,6 +926,20 @@ def _switch_form(html, company_id):
     raise AssertionError(f'switch form for company {company_id} not found')
 
 
+def _rendered_workspace_context(app, client, path):
+    captured = {}
+
+    def record_context(sender, template, context, **extra):
+        captured.update(context)
+
+    template_rendered.connect(record_context, app)
+    try:
+        response = client.get(path)
+    finally:
+        template_rendered.disconnect(record_context, app)
+    return response, captured
+
+
 def test_rendered_switch_form_with_csrf_keeps_removed_default_user_in_remaining_company(app, client):
     app.config['WTF_CSRF_ENABLED'] = True
     with app.app_context():
@@ -992,6 +1007,11 @@ def test_rendered_switch_form_with_csrf_keeps_removed_default_user_in_remaining_
     dashboard = client.get('/')
     assert dashboard.status_code == 200
     assert ids['b_name'] in dashboard.get_data(as_text=True)
+
+    unrelated, unrelated_context = _rendered_workspace_context(app, client, '/referral')
+    assert unrelated.status_code == 200
+    assert unrelated_context['workspace_company'] is None
+    assert unrelated_context['workspace_role'] == 'employee'
 
     link_page = client.get('/settings/link-employee')
     assert link_page.status_code == 200

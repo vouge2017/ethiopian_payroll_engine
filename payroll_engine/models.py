@@ -615,6 +615,8 @@ class User(UserMixin, db.Model):
 
     def get_role_for_company(self, company_id):
         """Get user's role for a specific company."""
+        if company_id is None:
+            return None
         uc = UserCompany.query.filter_by(user_id=self.id, company_id=company_id).first()
         if uc is not None:
             return uc.role
@@ -624,6 +626,8 @@ class User(UserMixin, db.Model):
 
     def can_access_company(self, company_id):
         """Check if user can access a specific company."""
+        if company_id is None:
+            return False
         if self.company_id == company_id:
             return True
         return UserCompany.query.filter_by(user_id=self.id, company_id=company_id).first() is not None
@@ -631,7 +635,7 @@ class User(UserMixin, db.Model):
     @property
     def companies(self):
         """List of companies this user can access."""
-        own = [self.company]
+        own = [self.company] if self.company is not None else []
         # Set tenant context so TenantQuery allows the cross-company
         # UserCompany relationship load (user_companies spans companies)
         TenantQuery.set_tenant_context(self.company_id)
@@ -643,7 +647,7 @@ class User(UserMixin, db.Model):
         seen = set()
         result = []
         for c in own + extra:
-            if c.id not in seen:
+            if c is not None and c.id not in seen:
                 seen.add(c.id)
                 result.append(c)
         return result

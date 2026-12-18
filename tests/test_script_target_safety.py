@@ -857,6 +857,15 @@ def test_playwright_config_requires_explicit_base_url_and_disposable_database():
     assert 'E2E_DATABASE_URL' in text
 
 
+def test_playwright_config_generates_one_lease_path_per_run_and_reuses_it_across_loads():
+    text = (REPO_ROOT / 'playwright' / 'playwright.config.ts').read_text(encoding='utf-8')
+    assert 'const leasePath =\n  process.env.E2E_LAUNCHER_LEASE ||\n' in text
+    assert "fs.mkdtempSync(path.join(os.tmpdir(), 'ep-e2e-launcher-'))" in text
+    assert text.count('mkdtempSync') == 1
+    assert 'process.env.E2E_LAUNCHER_LEASE = leasePath;' in text
+    assert text.index('process.env.E2E_LAUNCHER_LEASE ||') < text.index('--lease-file')
+
+
 def test_playwright_fixture_verifies_launcher_before_installing_the_guard():
     text = (REPO_ROOT / 'playwright' / 'tests' / 'fixtures.ts').read_text(encoding='utf-8')
     assert "import targetSafety from '../../qa/lib/target-safety.cjs'" in text

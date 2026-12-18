@@ -9,13 +9,13 @@ import targetSafety from '../qa/lib/target-safety.cjs';
 // The adapter invokes scripts/target_safety.py; no policy is duplicated here.
 const target = targetSafety.resolveE2ETarget(process.env, { appEnvName: 'BASE_URL' });
 
-// A fresh lease path binds test workers to the launcher instance this config
-// starts. The launcher refuses arbitrary localhost servers and writes the
-// lease only after it has verified the disposable database and served identity.
-const leasePath = path.join(
-  fs.mkdtempSync(path.join(os.tmpdir(), 'ep-e2e-launcher-')),
-  'lease.json',
-);
+// Generate one lease path for the whole run. Playwright loads this config in
+// the runner and again in each worker process; workers inherit the runner's
+// environment, so reusing E2E_LAUNCHER_LEASE keeps every process bound to the
+// launcher instance the runner starts instead of overwriting the lease.
+const leasePath =
+  process.env.E2E_LAUNCHER_LEASE ||
+  path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ep-e2e-launcher-')), 'lease.json');
 process.env.BASE_URL = target.baseURL;
 process.env.E2E_BASE_URL = target.baseURL;
 process.env.E2E_DATABASE_URL = target.databaseUrl;

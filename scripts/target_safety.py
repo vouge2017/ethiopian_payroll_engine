@@ -70,45 +70,6 @@ _PRODUCTION_DB_NAMES = frozenset(
         'prod',
     }
 )
-_PROTECTED_TABLES = frozenset(
-    {
-        'api_key',
-        'approval_idempotency',
-        'attendance',
-        'audit_log',
-        'billing_payment',
-        'company',
-        'employee',
-        'employee_allowance',
-        'employee_deduction',
-        'filing_record',
-        'final_settlement',
-        'impersonation_session',
-        'leave',
-        'leave_balance',
-        'login_attempt',
-        'notification',
-        'overtime_entry',
-        'payroll_correction',
-        'payroll_draft',
-        'payroll_item_assignment',
-        'payroll_preview',
-        'payroll_run',
-        'payroll_run_item_snapshot',
-        'payroll_validation_result',
-        'payslip',
-        'payslip_acknowledgment',
-        'payslip_generation_job',
-        'platform_audit_log',
-        'profile_change_request',
-        'push_subscription',
-        'spreadsheet_input',
-        'support_ticket',
-        'support_ticket_message',
-        'user',
-        'user_company',
-    }
-)
 _LOOPBACK_APP_RE = re.compile(r'(?i)^(https?)://(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?/?$')
 _SQLITE_PREFIXES = (
     ('sqlite+pysqlite:///', 'sqlite+pysqlite'),
@@ -293,6 +254,21 @@ def validate_disposable_database_url(raw: str) -> str:
     return _parse_database_url(raw).normalized_url
 
 
+def _sqlite_file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open('rb') as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                digest.update(chunk)
+    except OSError as exc:
+        raise TargetSafetyError(f'Could not read SQLite test database {path.name!r} for verification') from exc
+    return digest.hexdigest()
+
+
+def _quote_sqlite_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
 def _verify_sqlite_database(path: Path) -> None:
     if not path.parent.is_dir():
         raise TargetSafetyError(f'SQLite test database directory does not exist: {path.parent}')
@@ -301,32 +277,45 @@ def _verify_sqlite_database(path: Path) -> None:
         return
     if not path.is_file():
         raise TargetSafetyError(f'SQLite test database path is not a regular file: {path}')
-    connection = None
+    if path.stat().st_size == 0:
+        return
+
+    before_digest = _sqlite_file_digest(path)
     try:
-        if path.stat().st_size == 0:
-            return
-        connection = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)
-    except (OSError, sqlite3.Error) as exc:
-        raise TargetSafetyError(f'Could not open SQLite test database {path.name} read-only') from exc
-    try:
-        connection.execute('PRAGMA schema_version').fetchone()
-        tables = [
-            row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
-        ]
-        for table in tables:
-            if str(table).lower() not in _PROTECTED_TABLES:
-                continue
-            exists = connection.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone()
-            if exists:
-                raise TargetSafetyError(
-                    f'SQLite database {path.name!r} already contains rows in {table!r}; '
-                    'use a fresh empty disposable database'
-                )
-    except sqlite3.Error as exc:
-        raise TargetSafetyError(f'SQLite file {path.name!r} is not a readable disposable test database') from exc
+        try:
+            connection = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)
+        except (OSError, sqlite3.Error) as exc:
+            raise TargetSafetyError(f'Could not open SQLite test database {path.name} read-only') from exc
+
+        try:
+            with contextlib.closing(connection):
+                connection.execute('PRAGMA schema_version').fetchone()
+                rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+                for row in rows:
+                    if not isinstance(row, tuple) or len(row) != 1 or not isinstance(row[0], str) or not row[0]:
+                        raise TargetSafetyError(
+                            f'SQLite database {path.name!r} has an unreadable table definition; refusing'
+                        )
+                    table = row[0]
+                    has_rows = (
+                        connection.execute(f'SELECT 1 FROM {_quote_sqlite_identifier(table)} LIMIT 1').fetchone()
+                        is not None
+                    )
+                    if has_rows and table.lower() != LAUNCHER_IDENTITY_TABLE:
+                        raise TargetSafetyError(
+                            f'SQLite database {path.name!r} already contains rows in {table!r}; '
+                            'use a fresh empty disposable database'
+                        )
+        except TargetSafetyError:
+            raise
+        except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+            raise TargetSafetyError(
+                f'SQLite file {path.name!r} could not be inspected for an empty disposable database'
+            ) from exc
     finally:
-        if connection is not None:
-            connection.close()
+        after_digest = _sqlite_file_digest(path)
+        if before_digest != after_digest:
+            raise TargetSafetyError(f'SQLite database {path.name!r} changed during verification; refusing') from None
 
 
 def verify_disposable_database_url(raw: str) -> str:

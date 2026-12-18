@@ -212,6 +212,111 @@ def test_disposable_sqlite_is_accepted_and_nonempty_sqlite_is_rejected(tmp_path)
         target_safety.verify_disposable_database_url(url)
 
 
+def test_disposable_sqlite_rejects_rows_in_an_unknown_table(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    insert_identity(path, 'synthetic-token', target_safety.new_launcher_nonce())
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('CREATE TABLE unexpected_payload (id INTEGER PRIMARY KEY, value TEXT)')
+        connection.execute("INSERT INTO unexpected_payload (value) VALUES ('not synthetic')")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(target_safety.TargetSafetyError, match="already contains rows in 'unexpected_payload'"):
+        target_safety.verify_disposable_database_url(url)
+
+
+def test_disposable_sqlite_rejects_rows_in_a_known_table(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('CREATE TABLE employee (id INTEGER PRIMARY KEY)')
+        connection.execute('INSERT INTO employee (id) VALUES (1)')
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(target_safety.TargetSafetyError, match="already contains rows in 'employee'"):
+        target_safety.verify_disposable_database_url(url)
+
+
+def test_disposable_sqlite_allows_only_launcher_identity_rows(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    nonce = target_safety.new_launcher_nonce()
+    insert_identity(path, 'synthetic-token', nonce)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('CREATE TABLE unrelated_empty_table (id INTEGER PRIMARY KEY)')
+        connection.commit()
+    finally:
+        connection.close()
+
+    assert target_safety.verify_disposable_database_url(url) == url
+    assert target_safety.read_launcher_identity(url) == ('synthetic-token', nonce)
+
+
+@pytest.mark.parametrize(
+    'failure_prefix',
+    ['SELECT name FROM sqlite_master', 'SELECT 1 FROM'],
+    ids=['discovery', 'inspection'],
+)
+def test_disposable_sqlite_fails_closed_when_discovery_or_inspection_fails(monkeypatch, tmp_path, failure_prefix):
+    path, url = empty_disposable_db(tmp_path)
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('CREATE TABLE unreadable_table (id INTEGER PRIMARY KEY)')
+        connection.commit()
+    finally:
+        connection.close()
+
+    real_connect = sqlite3.connect
+
+    class FailingConnection:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, *args):
+            if sql.startswith(failure_prefix):
+                raise sqlite3.OperationalError('simulated table discovery or inspection failure')
+            return self._inner.execute(sql, *args)
+
+        def close(self):
+            self._inner.close()
+
+    monkeypatch.setattr(
+        target_safety.sqlite3,
+        'connect',
+        lambda *args, **kwargs: FailingConnection(real_connect(path)),
+    )
+    before = path.read_bytes()
+    with pytest.raises(target_safety.TargetSafetyError, match='could not be inspected'):
+        target_safety.verify_disposable_database_url(url)
+    assert path.read_bytes() == before
+
+
+def test_disposable_sqlite_verification_is_byte_identical(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    insert_identity(path, 'synthetic-token', target_safety.new_launcher_nonce())
+
+    before = path.read_bytes()
+    assert target_safety.verify_disposable_database_url(url) == url
+    assert path.read_bytes() == before
+
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute('CREATE TABLE unexpected_payload (id INTEGER PRIMARY KEY)')
+        connection.execute('INSERT INTO unexpected_payload (id) VALUES (1)')
+        connection.commit()
+    finally:
+        connection.close()
+
+    before = path.read_bytes()
+    with pytest.raises(target_safety.TargetSafetyError, match='already contains rows'):
+        target_safety.verify_disposable_database_url(url)
+    assert path.read_bytes() == before
+
+
 def test_inherited_database_url_must_match_the_verified_test_database(tmp_path):
     _path, url = empty_disposable_db(tmp_path)
     other = sqlite_url(tmp_path / 'other_e2e_test.db')

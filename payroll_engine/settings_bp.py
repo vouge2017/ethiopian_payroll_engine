@@ -16,9 +16,14 @@ settings_bp = Blueprint('settings', __name__)
 @settings_bp.before_request
 @login_required
 def _require_company():
-    """Ensure user has a company."""
-    if current_user.company_id is None:
+    """Ensure user has an accessible active company."""
+    cid = _company_id()
+    if cid is None:
+        if current_user.companies:
+            return redirect(url_for('main.companies_dashboard'))
         return redirect(url_for('main.setup_company'))
+    if not current_user.can_access_company(cid):
+        abort(403)
 
 
 @settings_bp.route('/settings/company', methods=['GET', 'POST'])
@@ -314,8 +319,22 @@ def link_employee_user():
         db.session.commit()
         flash(f'Linked {emp.name} to user account.', 'success')
         return redirect(url_for('settings.team_settings'))
-    employees = Employee.query.filter_by(company_id=_company_id(), is_deleted=False, user_id=None).all()
-    users = User.query.filter_by(company_id=_company_id()).all()
+    cid = _company_id()
+    employees = Employee.query.filter_by(company_id=cid, is_deleted=False, user_id=None).all()
+    linked_user_ids = {
+        row[0]
+        for row in db.session.query(Employee.user_id)
+        .filter(Employee.company_id == cid, Employee.is_deleted.is_(False), Employee.user_id.isnot(None))
+        .all()
+    }
+    member_roles = {row.user_id: row.role for row in UserCompany.query.filter_by(company_id=cid).all()}
+    users = [
+        user
+        for user in User.query.filter_by(company_id=cid).all()
+        if user.id not in linked_user_ids
+        and user.role not in ('owner', 'accountant')
+        and member_roles.get(user.id, user.role) not in ('owner', 'accountant')
+    ]
     return render_template('link_employee_user.html', employees=employees, users=users)
 
 

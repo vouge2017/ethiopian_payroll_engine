@@ -4,6 +4,7 @@ All data in this module is disposable fake data.
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -687,3 +688,217 @@ def test_settings_user_routes_keep_csrf_protection(app):
         db.session.expire_all()
         assert db.session.get(User, ids['target']).company_id is None
         assert _audit_count(ids['company'], 'team_member_removed') == 1
+
+
+def _picker_user_ids(response):
+    html = response.get_data(as_text=True)
+    match = re.search(r'<select[^>]*id="user_id"[^>]*>(.*?)</select>', html, re.S)
+    assert match, 'user_id picker missing'
+    return {int(value) for value in re.findall(r'<option value="(\d+)"', match.group(1))}
+
+
+def test_link_employee_picker_lists_only_accounts_post_will_accept(app, client):
+    with app.app_context():
+        company_a = _make_company('SEC01 Picker Alpha')
+        company_b = _make_company('SEC01 Picker Beta')
+        actor = _make_user(company_a.id, '911900200', 'owner')
+        valid = _make_user(company_a.id, '911900201', 'employee')
+        valid_after_deleted_link = _make_user(company_a.id, '911900202', 'employee')
+        _make_employee(company_a.id, 'SEC01-P1', user_id=valid_after_deleted_link.id, is_deleted=True)
+        target_owner = _make_user(company_a.id, '911900203', 'owner')
+        target_accountant = _make_user(company_a.id, '911900204', 'accountant')
+        target_effective_accountant = _make_user(company_a.id, '911900205', 'employee')
+        _make_membership(target_effective_accountant.id, company_a.id, 'accountant')
+        target_effective_owner = _make_user(company_a.id, '911900206', 'employee')
+        _make_membership(target_effective_owner.id, company_a.id, 'owner')
+        target_legacy_accountant = _make_user(company_a.id, '911900207', 'accountant')
+        _make_membership(target_legacy_accountant.id, company_a.id, 'employee')
+        target_already_linked = _make_user(company_a.id, '911900208', 'employee')
+        _make_employee(company_a.id, 'SEC01-P2', user_id=target_already_linked.id)
+        foreign_user = _make_user(company_b.id, '911900209', 'employee')
+        foreign_member = _make_user(company_b.id, '911900210', 'employee')
+        _make_membership(foreign_member.id, company_a.id, 'employee')
+        emp = _make_employee(company_a.id, 'SEC01-P3')
+        db.session.commit()
+        ids = {
+            'company': company_a.id,
+            'actor_phone': actor.phone,
+            'valid': valid.id,
+            'valid_after_deleted_link': valid_after_deleted_link.id,
+            'emp': emp.id,
+            'excluded': [
+                actor.id,
+                target_owner.id,
+                target_accountant.id,
+                target_effective_accountant.id,
+                target_effective_owner.id,
+                target_legacy_accountant.id,
+                target_already_linked.id,
+                foreign_user.id,
+                foreign_member.id,
+            ],
+        }
+    _login(client, ids['actor_phone'])
+
+    page = client.get('/settings/link-employee')
+    assert page.status_code == 200
+    visible_ids = _picker_user_ids(page)
+    assert visible_ids == {ids['valid'], ids['valid_after_deleted_link']}
+    assert visible_ids.isdisjoint(ids['excluded'])
+
+    # A shown account is accepted by the POST handler.
+    linked = client.post(
+        '/settings/link-employee',
+        data={'employee_id': ids['emp'], 'user_id': ids['valid']},
+    )
+    assert linked.status_code == 302
+    assert linked.headers['Location'].endswith('/settings/team')
+    with app.app_context():
+        db.session.expire_all()
+        assert Employee.query.filter_by(company_id=ids['company'], id=ids['emp']).one().user_id == ids['valid']
+        assert _audit_count(ids['company'], 'employee_user_linked') == 1
+
+
+def test_removed_default_company_user_can_login_select_remaining_company_and_use_its_settings(app, client):
+    with app.app_context():
+        company_a = _make_company('SEC01 Flow Removed Co')
+        company_b = _make_company('SEC01 Flow Kept Co')
+        actor = _make_user(company_a.id, '911900300', 'owner')
+        target = _make_user(company_a.id, '911900301', 'employee')
+        _make_membership(target.id, company_b.id, 'owner')
+        db.session.commit()
+        ids = {
+            'a': company_a.id,
+            'b': company_b.id,
+            'a_name': company_a.name,
+            'b_name': company_b.name,
+            'actor_phone': actor.phone,
+            'target': target.id,
+            'target_phone': target.phone,
+        }
+
+    _login(client, ids['actor_phone'])
+    removed = client.post(f'/settings/team/remove/{ids["target"]}')
+    assert removed.status_code == 302
+    assert removed.headers['Location'].endswith('/settings/team')
+
+    with app.app_context():
+        db.session.expire_all()
+        target_user = db.session.get(User, ids['target'])
+        assert target_user.company_id is None
+        assert target_user.company_id != ids['b']
+        assert {company.id for company in target_user.companies} == {ids['b']}
+        assert target_user.get_role_for_company(ids['a']) is None
+        assert target_user.get_role_for_company(None) is None
+        assert target_user.get_role_for_company(ids['b']) == 'owner'
+        assert target_user.can_access_company(ids['a']) is False
+        assert target_user.can_access_company(None) is False
+        assert target_user.can_access_company(ids['b']) is True
+        membership = UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['b']).one()
+        assert membership.role == 'owner'
+        assert UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['a']).count() == 0
+        a_settings_before = _audit_count(ids['a'], 'company_settings_change')
+        b_settings_before = _audit_count(ids['b'], 'company_settings_change')
+
+    logout = client.get('/auth/logout', follow_redirects=True)
+    assert logout.status_code == 200
+
+    login = client.post(
+        '/auth/login',
+        data={'login_id': ids['target_phone'], 'password': PASSWORD},
+        follow_redirects=False,
+    )
+    assert login.status_code == 302
+    assert login.headers['Location'] == '/'
+    with client.session_transaction() as session:
+        assert session.get('active_company_id') is None
+
+    home = client.get('/')
+    assert home.status_code == 302
+    assert home.headers['Location'].endswith('/companies')
+
+    settings_before_choice = client.get('/settings/team')
+    assert settings_before_choice.status_code == 302
+    assert settings_before_choice.headers['Location'].endswith('/companies')
+
+    companies = client.get('/companies')
+    assert companies.status_code == 200
+    companies_html = companies.get_data(as_text=True)
+    assert ids['b_name'] in companies_html
+    assert ids['a_name'] not in companies_html
+
+    switch = client.post(f'/switch-company/{ids["b"]}')
+    assert switch.status_code == 302
+    assert switch.headers['Location'] == '/'
+    with client.session_transaction() as session:
+        assert session.get('active_company_id') == ids['b']
+
+    dashboard = client.get('/')
+    assert dashboard.status_code == 200
+    assert ids['b_name'] in dashboard.get_data(as_text=True)
+
+    team = client.get('/settings/team')
+    assert team.status_code == 200
+    team_html = team.get_data(as_text=True)
+    assert ids['b_name'] in team_html
+    assert ids['target_phone'] in team_html
+
+    profile = client.get('/settings/company')
+    assert profile.status_code == 200
+    assert ids['b_name'] in profile.get_data(as_text=True)
+
+    new_address = 'Fake SEC01 Kept Address'
+    update = client.post(
+        '/settings/company',
+        data={
+            'name': ids['b_name'],
+            'address': new_address,
+            'phone': '',
+            'tin': '',
+            'webhook_url': '',
+            'webhook_secret': '',
+        },
+    )
+    assert update.status_code == 302
+    assert update.headers['Location'].endswith('/settings/company')
+    with app.app_context():
+        db.session.expire_all()
+        assert db.session.get(Company, ids['b']).address == new_address
+        assert db.session.get(Company, ids['a']).name == ids['a_name']
+        assert db.session.get(Company, ids['a']).address != new_address
+        assert _audit_count(ids['b'], 'company_settings_change') == b_settings_before + 1
+        assert _audit_count(ids['a'], 'company_settings_change') == a_settings_before
+        assert db.session.get(User, ids['target']).company_id is None
+
+    # Regaining the removed company is impossible via either switch route.
+    assert client.get(f'/switch-company/{ids["a"]}').status_code == 403
+    assert client.post(f'/switch-company/{ids["a"]}').status_code == 403
+    assert client.get(f'/companies/{ids["a"]}/switch').status_code == 403
+
+    # A stale active-company session for the removed company is denied.
+    with client.session_transaction() as session:
+        session['active_company_id'] = ids['a']
+    assert client.get('/settings/team').status_code == 403
+    assert client.get('/settings/company').status_code == 403
+    assert client.get('/settings/link-employee').status_code == 403
+    assert client.post('/settings/company', data={'name': 'SEC01 Hacked A'}).status_code == 403
+    stale_home = client.get('/')
+    assert stale_home.status_code == 302
+    assert stale_home.headers['Location'].endswith('/companies')
+
+    restored = client.post(f'/switch-company/{ids["b"]}')
+    assert restored.status_code == 302
+    assert client.get('/settings/company').status_code == 200
+
+    with app.app_context():
+        db.session.expire_all()
+        target_user = db.session.get(User, ids['target'])
+        assert target_user.company_id is None
+        assert target_user.company_id not in (ids['a'], ids['b'])
+        assert db.session.get(Company, ids['a']).name == ids['a_name']
+        assert db.session.get(Company, ids['b']).address == new_address
+        membership = UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['b']).one()
+        assert membership.role == 'owner'
+        assert UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['a']).count() == 0
+        assert _audit_count(ids['a'], 'company_settings_change') == a_settings_before
+        assert _audit_count(ids['b'], 'company_settings_change') == b_settings_before + 1

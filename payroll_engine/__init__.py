@@ -973,7 +973,9 @@ def create_app():
         if current_user.is_authenticated:
             # Legacy dashboard/billing/reporting still read the default company.
             # Keep their labels truthful until those data paths are migrated.
-            if request.blueprint not in ('payroll', 'portal', 'help', 'employees'):
+            # Accounts whose default company was removed use the active membership.
+            active_blueprints = ('payroll', 'portal', 'help', 'employees', 'settings')
+            if request.blueprint not in active_blueprints and current_user.company_id is not None:
                 return {'workspace_company': current_user.company, 'workspace_role': current_user.role}
             company_id = _company_id()
             if company_id is not None:

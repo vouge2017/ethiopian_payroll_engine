@@ -13,8 +13,10 @@ Issue #161: the database batch is committed before RQ sees the job, `pdf_pending
 stays true until generation succeeds, and retries reuse the same batch/job rows.
 """
 
+import contextlib
 import logging
 import os
+import threading
 import uuid
 from typing import NamedTuple
 
@@ -39,6 +41,12 @@ PDF_RESULT_TTL = 3600
 PDF_QUEUE_NAME = 'pdf_generation'
 
 _ACTIVE_RQ_STATUSES = {'queued', 'started', 'deferred', 'scheduled'}
+
+# Dedicated PostgreSQL advisory-lock namespace for serializing one run's PDF
+# batch creation and dispatch across requests/processes.
+PDF_ENQUEUE_LOCK_NAMESPACE = 161001
+_LOCAL_ENQUEUE_LOCKS = {}
+_LOCAL_ENQUEUE_LOCKS_GUARD = threading.Lock()
 
 
 class BatchDispatch(NamedTuple):
@@ -364,13 +372,51 @@ def _active_rq_job(queue, batch_id):
     return None
 
 
+@contextlib.contextmanager
+def _serialize_run_batch_enqueue(run_id):
+    """Serialize one run's PDF batch creation, commit and RQ dispatch.
+
+    Requests and processes must agree who creates the batch and who enqueues
+    it: a deterministic RQ job id alone cannot stop two requests from both
+    deciding to call `enqueue`. On PostgreSQL a transaction-scoped advisory
+    lock on a dedicated connection covers the whole decision, including the
+    gap between the database commit and RQ enqueue. That lock stays open while
+    the batch rows commit on another connection, so the worker cannot see the
+    job before the database records are durable.
+    """
+    from payroll_engine import db
+
+    if db.engine.dialect.name == 'postgresql':
+        from sqlalchemy import text
+
+        lock_connection = db.engine.connect()
+        try:
+            lock_connection.execute(
+                text('SELECT pg_advisory_xact_lock(:namespace, :run_id)'),
+                {'namespace': PDF_ENQUEUE_LOCK_NAMESPACE, 'run_id': int(run_id)},
+            )
+            yield
+        finally:
+            lock_connection.rollback()
+            lock_connection.close()
+        return
+
+    # SQLite/local tests: serialize overlapping threads in this process.
+    with _LOCAL_ENQUEUE_LOCKS_GUARD:
+        lock = _LOCAL_ENQUEUE_LOCKS.setdefault(int(run_id), threading.Lock())
+    with lock:
+        yield
+
+
 def enqueue_run_pdfs(run, company_id):
     """Create or resume the run's ONE recoverable PDF batch, then dispatch it.
 
     The database rows and `run.pdf_batch_id` / `run.pdf_pending` are committed
     before RQ is called. If the process dies after that commit, or Redis is
-    down, a retry reuses the same batch and the same job rows. Repeated retries
-    never create duplicate job rows or duplicate RQ jobs.
+    down, a retry reuses the same batch and the same job rows. Overlapping
+    retries for the same run are serialized across the full commit-and-enqueue
+    decision, so they resolve to the same active batch; failed jobs remain
+    retryable without duplicate work.
 
     This function never raises: approval must succeed even when delivery is
     unavailable. The caller can show "Payslips pending, retry".
@@ -383,120 +429,141 @@ def enqueue_run_pdfs(run, company_id):
 
     if run.company_id != company_id:
         return BatchDispatch(None, 0, 'invalid')
-
-    # The caller may have passed a stale instance; re-read under the current
-    # session so the batch columns are authoritative.
-    run = PayrollRun.query.filter_by(id=run.id, company_id=company_id).first()
-    if run is None:
+    run_id = run.id
+    if run_id is None:
         return BatchDispatch(None, 0, 'invalid')
 
-    payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=company_id).order_by(Payslip.id).all()
-    outstanding = [ps for ps in payslips if ps.pdf_status != 'generated']
+    with _serialize_run_batch_enqueue(run_id):
+        # The caller may have read the run before another request committed.
+        # Reload under the lock so the committed batch state is authoritative.
+        db.session.expire_all()
+        run = PayrollRun.query.filter_by(id=run_id, company_id=company_id).populate_existing().first()
+        if run is None:
+            return BatchDispatch(None, 0, 'invalid')
 
-    if not outstanding:
-        run.pdf_pending = False
-        run.pdf_batch_id = None
-        db.session.commit()
-        return BatchDispatch(None, 0, 'complete')
+        payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=company_id).order_by(Payslip.id).all()
+        outstanding = [ps for ps in payslips if ps.pdf_status != 'generated']
 
-    batch_id = run.pdf_batch_id or str(uuid.uuid4())
-    rq_job_id = _rq_job_id(batch_id)
-
-    # Read Redis first. If the batch's job is already active, do not reset
-    # running rows or touch the queue: a repeated retry is a no-op.
-    queue = _get_queue()
-    active_job = None
-    if queue is not None:
-        try:
-            active_job = _active_rq_job(queue, batch_id)
-        except Exception:
-            logger.error('PDF batch state unavailable batch_id=%s run_id=%s', batch_id, run.id)
-            run.pdf_batch_id = batch_id
-            run.pdf_pending = True
+        if not outstanding:
+            run.pdf_pending = False
+            run.pdf_batch_id = None
             db.session.commit()
-            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+            return BatchDispatch(None, 0, 'complete')
 
-    if active_job is not None:
+        batch_id = run.pdf_batch_id or str(uuid.uuid4())
+        rq_job_id = _rq_job_id(batch_id)
+
+        # Read Redis first. If the batch's job is already active, do not reset
+        # running rows or touch the queue: a repeated retry is a no-op.
+        queue = _get_queue()
+        active_job = None
+        if queue is not None:
+            try:
+                active_job = _active_rq_job(queue, batch_id)
+            except Exception:
+                logger.error('PDF batch state unavailable batch_id=%s run_id=%s', batch_id, run.id)
+                run.pdf_batch_id = batch_id
+                run.pdf_pending = True
+                db.session.commit()
+                return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+
+        if active_job is not None:
+            # The enqueuer committed this batch before the job became visible.
+            # Do not rewrite the run row here: the worker may be reclaiming it.
+            return BatchDispatch(batch_id, len(outstanding), 'active')
+
+        # The worker may have committed completion/failure after our first
+        # read but before the RQ status check. Now that no job is active,
+        # reload under the lock so a retry never resurrects generated PDFs.
+        db.session.expire_all()
+        run = PayrollRun.query.filter_by(id=run_id, company_id=company_id).populate_existing().first()
+        if run is None:
+            return BatchDispatch(None, 0, 'invalid')
+        payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=company_id).order_by(Payslip.id).all()
+        outstanding = [ps for ps in payslips if ps.pdf_status != 'generated']
+        if not outstanding:
+            run.pdf_pending = False
+            run.pdf_batch_id = None
+            db.session.commit()
+            return BatchDispatch(None, 0, 'complete')
+        batch_id = run.pdf_batch_id or batch_id
+        rq_job_id = _rq_job_id(batch_id)
+
+        jobs = _batch_jobs(batch_id, company_id)
+        jobs_by_payslip = {job.payslip_id: job for job in jobs}
+        job_ids = []
+
+        # One row per outstanding payslip. Existing failed/stale rows are reused;
+        # retries never add a second row for the same payslip in the same batch.
+        for ps in outstanding:
+            job = jobs_by_payslip.get(ps.id)
+            if job is None:
+                job = PayslipGenerationJob(
+                    payslip_id=ps.id,
+                    company_id=company_id,
+                    batch_id=batch_id,
+                    status='queued',
+                    rq_job_id=rq_job_id,
+                )
+                db.session.add(job)
+                jobs.append(job)
+                jobs_by_payslip[ps.id] = job
+            else:
+                job.status = 'queued'
+                job.error_message = None
+                job.rq_job_id = rq_job_id
+            ps.pdf_status = 'not_generated'
+            job_ids.append(job)
+
         run.pdf_batch_id = batch_id
         run.pdf_pending = True
+
+        # Enqueue-before-commit is forbidden: commit the recoverable batch first.
         db.session.commit()
-        return BatchDispatch(batch_id, len(outstanding), 'active')
 
-    jobs = _batch_jobs(batch_id, company_id)
-    jobs_by_payslip = {job.payslip_id: job for job in jobs}
-    job_ids = []
+        if queue is None:
+            logger.warning('PDF batch stored but Redis unavailable batch_id=%s run_id=%s', batch_id, run.id)
+            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
 
-    # One row per outstanding payslip. Existing failed/stale rows are reused;
-    # retries never add a second row for the same payslip in the same batch.
-    for ps in outstanding:
-        job = jobs_by_payslip.get(ps.id)
-        if job is None:
-            job = PayslipGenerationJob(
-                payslip_id=ps.id,
-                company_id=company_id,
-                batch_id=batch_id,
-                status='queued',
-                rq_job_id=rq_job_id,
-            )
-            db.session.add(job)
-            jobs.append(job)
-            jobs_by_payslip[ps.id] = job
-        else:
-            job.status = 'queued'
-            job.error_message = None
-            job.rq_job_id = rq_job_id
-        ps.pdf_status = 'not_generated'
-        job_ids.append(job)
-
-    run.pdf_batch_id = batch_id
-    run.pdf_pending = True
-
-    # Enqueue-before-commit is forbidden: commit the recoverable batch first.
-    db.session.commit()
-
-    if queue is None:
-        logger.warning('PDF batch stored but Redis unavailable batch_id=%s run_id=%s', batch_id, run.id)
-        return BatchDispatch(batch_id, len(outstanding), 'unavailable')
-
-    # Remove a finished/failed job with the same deterministic id before
-    # re-enqueueing; a live job was already returned above.
-    existing = None
-    try:
-        existing = queue.fetch_job(rq_job_id)
-    except Exception:
+        # Remove a finished/failed job with the same deterministic id before
+        # re-enqueueing; a live job was already returned above.
         existing = None
-    if existing is not None:
         try:
-            existing.delete(remove_from_queue=True)
+            existing = queue.fetch_job(rq_job_id)
         except Exception:
-            logger.warning('Could not remove stale RQ job batch_id=%s', batch_id)
+            existing = None
+        if existing is not None:
+            try:
+                existing.delete(remove_from_queue=True)
+            except Exception:
+                logger.warning('Could not remove stale RQ job batch_id=%s', batch_id)
 
-    try:
-        rq_job = queue.enqueue(
-            'payroll_engine.tasks.generate_run_pdfs',
+        try:
+            rq_job = queue.enqueue(
+                'payroll_engine.tasks.generate_run_pdfs',
+                batch_id,
+                company_id,
+                job_id=rq_job_id,
+                job_timeout=PDF_JOB_TIMEOUT,
+                result_ttl=PDF_RESULT_TTL,
+            )
+        except Exception:
+            # The batch and its rows are already committed. A later retry will
+            # dispatch them again; approval is unaffected.
+            logger.error('RQ enqueue failed batch_id=%s run_id=%s', batch_id, run.id)
+            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+
+        for job in job_ids:
+            job.rq_job_id = rq_job.id
+        db.session.commit()
+        logger.info(
+            'PDF batch enqueued batch_id=%s run_id=%s jobs=%s rq_job_id=%s',
             batch_id,
-            company_id,
-            job_id=rq_job_id,
-            job_timeout=PDF_JOB_TIMEOUT,
-            result_ttl=PDF_RESULT_TTL,
+            run.id,
+            len(job_ids),
+            rq_job.id,
         )
-    except Exception:
-        # The batch and its rows are already committed. A later retry will
-        # dispatch them again; approval is unaffected.
-        logger.error('RQ enqueue failed batch_id=%s run_id=%s', batch_id, run.id)
-        return BatchDispatch(batch_id, len(outstanding), 'unavailable')
-
-    for job in job_ids:
-        job.rq_job_id = rq_job.id
-    db.session.commit()
-    logger.info(
-        'PDF batch enqueued batch_id=%s run_id=%s jobs=%s rq_job_id=%s',
-        batch_id,
-        run.id,
-        len(job_ids),
-        rq_job.id,
-    )
-    return BatchDispatch(batch_id, len(outstanding), 'enqueued')
+        return BatchDispatch(batch_id, len(outstanding), 'enqueued')
 
 
 def enqueue_batch(run_id, company_id):

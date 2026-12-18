@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urljoin
 
 try:
     from .target_safety import TargetSafetyError, resolve_launcher_target, validate_same_origin_url
@@ -50,16 +51,51 @@ def is_allowed_target_url(base_url: str, candidate: str) -> bool:
         return False
 
 
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
 def install_same_origin_guard(context: BrowserContext, base_url: str) -> None:
-    """Abort browser requests that leave the verified local target origin."""
+    """Abort cross-origin requests and unvalidated server redirects.
+
+    The initial request is fetched without following redirects so the target
+    origin is checked before the browser is allowed to follow any Location.
+    Same-origin redirect responses are returned to the browser, whose next
+    intercepted request is validated again; cross-origin redirects are aborted
+    without contacting the other origin.
+    """
 
     def guard(route):
-        if is_allowed_target_url(base_url, route.request.url):
+        request = route.request
+        if request.url == 'about:blank' or request.url.startswith(('data:', 'blob:')):
             route.continue_()
-        else:
+            return
+        if not is_allowed_target_url(base_url, request.url):
             route.abort()
+            return
+        try:
+            response = route.fetch(max_redirects=0)
+            if response.status in _REDIRECT_STATUSES:
+                location = response.headers.get('location')
+                if not location:
+                    route.abort()
+                    return
+                destination = urljoin(request.url, location)
+                if not is_allowed_target_url(base_url, destination):
+                    route.abort()
+                    return
+            route.fulfill(response=response)
+        except Exception:
+            with contextlib.suppress(Exception):
+                route.abort()
 
     context.route('**/*', guard)
+
+
+def create_guarded_context(browser: Browser, base_url: str, **context_options) -> BrowserContext:
+    """Create a context with service workers blocked and the origin guard installed."""
+    context = browser.new_context(service_workers="block", **context_options)
+    install_same_origin_guard(context, base_url)
+    return context
 
 
 def assert_page_on_target(page: Page, base_url: str) -> None:
@@ -486,8 +522,11 @@ def main():
 
     with sync_playwright() as p:
         browser: Browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-        context: BrowserContext = browser.new_context(viewport={"width": 1280, "height": 900})
-        install_same_origin_guard(context, BASE_URL)
+        context: BrowserContext = create_guarded_context(
+            browser,
+            BASE_URL,
+            viewport={"width": 1280, "height": 900},
+        )
         page: Page = context.new_page()
 
         # Run tests in sequence (since they depend on each other)

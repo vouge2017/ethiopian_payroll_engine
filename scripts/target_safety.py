@@ -1,24 +1,24 @@
 """Single fail-closed safety policy for write-capable tests and their targets.
 
 Write-capable scripts must target the controlled local launcher
-(``scripts/local_e2e_server.py``) and the disposable database that launcher
-verified.  An arbitrary process listening on localhost is not accepted.  All
-other safety rules live here too: loopback-only application URLs, explicit
-targets (no localhost default), disposable-database parsing/verification,
-rejection of production runtime settings and inherited database mismatches,
-clean server environments, launcher leases/identity, and same-origin redirect
-enforcement.
+(``scripts/local_e2e_server.py``) and the disposable SQLite database that
+launcher verified.  An arbitrary process listening on localhost is not
+accepted, and PostgreSQL and other non-SQLite targets are refused.  All other
+safety rules live here too: loopback-only application URLs, explicit targets
+(no localhost default), disposable-database parsing/verification, rejection
+of production runtime settings and inherited database mismatches, clean
+server environments, credential-free launcher leases/identity, and
+same-origin redirect enforcement.
 """
 
 from __future__ import annotations
 
 import contextlib
-import ipaddress
+import hashlib
 import json
 import os
 import re
 import secrets
-import socket
 import sqlite3
 import sys
 import tempfile
@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_APP_URL = 'http://127.0.0.1:5000'
@@ -42,45 +42,14 @@ LAUNCHER_IDENTITY_TABLE_SQL = (
     'created_at VARCHAR(64) NOT NULL)'
 )
 LAUNCHER_LEASE_ENV = 'E2E_LAUNCHER_LEASE'
-LAUNCHER_LEASE_VERSION = 1
+LAUNCHER_LEASE_VERSION = 2
 
 _MISSING = object()
-_LOOPBACK_HOSTS = frozenset({'localhost', '127.0.0.1', '::1'})
 _DISPOSABLE_TOKEN_RE = re.compile(
     r'(^|[^a-z])(e2e|test|tests|synthetic|disposable|scratch|tmp|temp|milestone)([^a-z]|$)'
 )
 _NONCE_RE = re.compile(r'^[A-Za-z0-9_-]{16,128}$')
-_PRODUCTION_DB_NAMES = frozenset(
-    {
-        'ethiopayroll',
-        'ethiopayroll_prod',
-        'ethiopayroll_production',
-        'neondb',
-        'postgres',
-        'production',
-        'prod',
-        'template0',
-        'template1',
-    }
-)
-_PRODUCTION_HOST_SUFFIXES = (
-    'onrender.com',
-    'render.com',
-    'neon.tech',
-    'supabase.co',
-    'amazonaws.com',
-    'azure.com',
-    'database.windows.net',
-    'heroku.com',
-    'herokuapp.com',
-    'railway.app',
-    'fly.dev',
-    'digitalocean.com',
-    'timescale.com',
-    'planetscale.com',
-    'turso.io',
-    'cockroachlabs.cloud',
-)
+_FINGERPRINT_RE = re.compile(r'^[0-9a-f]{64}$')
 _DEFAULT_DB_NAMES = frozenset(
     {
         'app.db',
@@ -89,6 +58,16 @@ _DEFAULT_DB_NAMES = frozenset(
         'dev.db',
         'development.db',
         'instance.db',
+    }
+)
+_PRODUCTION_DB_NAMES = frozenset(
+    {
+        'ethiopayroll',
+        'ethiopayroll_prod',
+        'ethiopayroll_production',
+        'neondb',
+        'production',
+        'prod',
     }
 )
 _PROTECTED_TABLES = frozenset(
@@ -131,7 +110,6 @@ _PROTECTED_TABLES = frozenset(
     }
 )
 _LOOPBACK_APP_RE = re.compile(r'(?i)^(https?)://(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?/?$')
-_POSTGRES_SCHEMES = frozenset({'postgres', 'postgresql', 'postgresql+psycopg2'})
 _SQLITE_PREFIXES = (
     ('sqlite+pysqlite:///', 'sqlite+pysqlite'),
     ('sqlite:///', 'sqlite'),
@@ -184,19 +162,11 @@ class LauncherTarget:
 
 @dataclass(frozen=True)
 class _DatabaseTarget:
-    kind: str
     normalized_url: str
-    sqlite_path: Path | None = None
-    host: str | None = None
-    port: int | None = None
-    username: str | None = None
-    password: str | None = None
-    database: str | None = None
+    sqlite_path: Path
 
     def identity(self) -> tuple[object, ...]:
-        if self.kind == 'sqlite':
-            return ('sqlite', os.path.normcase(str(self.sqlite_path)))
-        return ('postgresql', self.username or '', self.host, self.port, self.database)
+        return ('sqlite', os.path.normcase(str(self.sqlite_path)))
 
 
 def _require_clean_text(raw: str, label: str) -> str:
@@ -257,14 +227,10 @@ def validate_same_origin_url(base_url: str, candidate: str) -> str:
     return candidate
 
 
-def _is_production_host(host: str) -> bool:
-    lowered = host.lower().rstrip('.')
-    return any(lowered == suffix or lowered.endswith('.' + suffix) for suffix in _PRODUCTION_HOST_SUFFIXES)
-
-
 def _validate_disposable_name(label: str, name: str) -> None:
     lowered = name.lower()
-    if lowered in _PRODUCTION_DB_NAMES:
+    stem = Path(lowered).stem
+    if lowered in _PRODUCTION_DB_NAMES or stem in _PRODUCTION_DB_NAMES:
         raise TargetSafetyError(f'{label} {name!r} looks like a production database; refusing')
     if not _DISPOSABLE_TOKEN_RE.search(lowered):
         raise TargetSafetyError(f'{label} {name!r} must include a disposable marker such as test, e2e or synthetic')
@@ -303,68 +269,27 @@ def _parse_sqlite_url(raw: str) -> _DatabaseTarget:
         )
     _validate_disposable_name('SQLite database filename', resolved.name)
     normalized = f'sqlite:///{resolved.as_posix()}'
-    return _DatabaseTarget(kind='sqlite', normalized_url=normalized, sqlite_path=resolved)
-
-
-def _parse_postgres_url(raw: str) -> _DatabaseTarget:
-    scheme_match = re.match(r'(?i)^([a-z][a-z0-9+.-]*)://', raw)
-    if not scheme_match:
-        raise TargetSafetyError('PostgreSQL test database URL is malformed')
-    scheme = scheme_match.group(1).lower()
-    if scheme not in _POSTGRES_SCHEMES:
-        raise TargetSafetyError(f'Unsupported test database scheme {scheme!r}; use sqlite:/// or postgresql://')
-    rest = raw[scheme_match.end() :]
-    parts = urlsplit('postgresql://' + rest)
-    if parts.query or parts.fragment or ';' in parts.path:
-        raise TargetSafetyError(
-            'PostgreSQL test database URL must not contain query parameters, fragments or parameters'
-        )
-    try:
-        hostname = parts.hostname
-        port = parts.port or 5432
-    except ValueError as exc:
-        raise TargetSafetyError('PostgreSQL test database URL has an invalid port') from exc
-    if not hostname:
-        raise TargetSafetyError('PostgreSQL test database URL must include a loopback host')
-    host = hostname.lower()
-    if _is_production_host(host):
-        raise TargetSafetyError(f'PostgreSQL host {host!r} looks like a production/hosted service; refusing')
-    if host not in _LOOPBACK_HOSTS:
-        raise TargetSafetyError(f'PostgreSQL test database host {host!r} must be loopback (localhost/127.0.0.1/::1)')
-    if not 1 <= port <= 65535:
-        raise TargetSafetyError('PostgreSQL test database port must be between 1 and 65535')
-    database = unquote(parts.path.lstrip('/'))
-    if not database or '/' in database or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in database):
-        raise TargetSafetyError('PostgreSQL test database URL must include a single database name')
-    _validate_disposable_name('PostgreSQL database name', database)
-    username = unquote(parts.username) if parts.username is not None else None
-    password = unquote(parts.password) if parts.password is not None else None
-    normalized = 'postgresql://' + rest
-    return _DatabaseTarget(
-        kind='postgresql',
-        normalized_url=normalized,
-        host=host,
-        port=port,
-        username=username,
-        password=password,
-        database=database,
-    )
+    return _DatabaseTarget(normalized_url=normalized, sqlite_path=resolved)
 
 
 def _parse_database_url(raw: str) -> _DatabaseTarget:
     _require_clean_text(raw, 'E2E_DATABASE_URL')
     lowered = raw.lower()
+    if lowered.startswith('postgres'):
+        raise TargetSafetyError(
+            'PostgreSQL test databases are refused in this safety slice; '
+            'only verified disposable SQLite databases are accepted'
+        )
     if lowered.startswith('sqlite'):
         return _parse_sqlite_url(raw)
-    if lowered.startswith('postgres'):
-        return _parse_postgres_url(raw)
     raise TargetSafetyError(
-        'E2E_DATABASE_URL must be a SQLite sqlite:/// file URL or a loopback postgresql:// URL with a disposable name'
+        'E2E_DATABASE_URL must be a verified disposable SQLite sqlite:/// file URL; '
+        'PostgreSQL and other database schemes are refused'
     )
 
 
 def validate_disposable_database_url(raw: str) -> str:
-    """Validate shape, naming and local-host policy without connecting."""
+    """Validate SQLite URL shape and disposable filename without connecting."""
     return _parse_database_url(raw).normalized_url
 
 
@@ -404,81 +329,10 @@ def _verify_sqlite_database(path: Path) -> None:
             connection.close()
 
 
-def _assert_loopback_resolution(host: str) -> None:
-    if host in ('127.0.0.1', '::1'):
-        return
-    try:
-        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise TargetSafetyError(f'Could not resolve loopback database host {host!r}') from exc
-    addresses = {info[4][0].split('%')[0] for info in infos}
-    if not addresses or any(not ipaddress.ip_address(address).is_loopback for address in addresses):
-        raise TargetSafetyError(f'Database host {host!r} resolved outside loopback; refusing')
-
-
-def _verify_postgres_database(target: _DatabaseTarget) -> None:
-    assert target.host is not None and target.port is not None and target.database is not None
-    _assert_loopback_resolution(target.host)
-    try:
-        import psycopg2
-    except ImportError as exc:
-        raise TargetSafetyError('psycopg2 is required to verify a local disposable PostgreSQL test database') from exc
-    connect_kwargs: dict[str, object] = {
-        'host': target.host,
-        'port': target.port,
-        'dbname': target.database,
-        'connect_timeout': 3,
-        'options': '-c default_transaction_read_only=on',
-    }
-    if target.username is not None:
-        connect_kwargs['user'] = target.username
-    if target.password is not None:
-        connect_kwargs['password'] = target.password
-    connection = None
-    try:
-        connection = psycopg2.connect(**connect_kwargs)
-        with connection.cursor() as cursor:
-            cursor.execute('SELECT current_database()')
-            row = cursor.fetchone()
-            if not row or row[0] != target.database:
-                raise TargetSafetyError('Connected PostgreSQL database name does not match the test database URL')
-            cursor.execute(
-                'SELECT table_schema, table_name FROM information_schema.tables '
-                "WHERE table_type = 'BASE TABLE' "
-                "AND table_schema NOT IN ('pg_catalog', 'information_schema')"
-            )
-            for schema, table in cursor.fetchall():
-                if str(table).lower() not in _PROTECTED_TABLES:
-                    continue
-                quoted_schema = str(schema).replace('"', '""')
-                quoted_table = str(table).replace('"', '""')
-                cursor.execute(f'SELECT 1 FROM "{quoted_schema}"."{quoted_table}" LIMIT 1')
-                if cursor.fetchone():
-                    raise TargetSafetyError(
-                        f'PostgreSQL database {target.database!r} already contains rows in {table!r}; '
-                        'use a fresh empty disposable database'
-                    )
-        connection.rollback()
-    except TargetSafetyError:
-        raise
-    except Exception as exc:  # psycopg2 exposes several connection errors
-        detail = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
-        raise TargetSafetyError(
-            f'Could not verify local PostgreSQL disposable test database {target.database!r} on {target.host}: {detail}'
-        ) from exc
-    finally:
-        if connection is not None:
-            connection.close()
-
-
 def verify_disposable_database_url(raw: str) -> str:
-    """Validate and connect (read-only) to confirm an empty disposable test database."""
+    """Validate and open read-only to confirm an empty disposable SQLite database."""
     target = _parse_database_url(raw)
-    if target.kind == 'sqlite':
-        assert target.sqlite_path is not None
-        _verify_sqlite_database(target.sqlite_path)
-    else:
-        _verify_postgres_database(target)
+    _verify_sqlite_database(target.sqlite_path)
     return target.normalized_url
 
 
@@ -526,11 +380,7 @@ def resolve_e2e_environment(
     assert_safe_runtime_env(env)
     base_url = resolve_explicit_local_app_url(env, app_env_name, require_http=require_http)
     database_target = _require_database_target(env)
-    if database_target.kind == 'sqlite':
-        assert database_target.sqlite_path is not None
-        _verify_sqlite_database(database_target.sqlite_path)
-    else:
-        _verify_postgres_database(database_target)
+    _verify_sqlite_database(database_target.sqlite_path)
     _assert_inherited_database_matches(env, database_target)
     return base_url, database_target.normalized_url
 
@@ -623,58 +473,16 @@ def _read_sqlite_launcher_identity(path: Path) -> tuple[str, str]:
     return row[0], row[1]
 
 
-def _read_postgres_launcher_identity(target: _DatabaseTarget) -> tuple[str, str]:
-    assert target.host is not None and target.port is not None and target.database is not None
-    _assert_loopback_resolution(target.host)
-    try:
-        import psycopg2
-    except ImportError as exc:
-        raise TargetSafetyError('psycopg2 is required to verify a local PostgreSQL launcher database') from exc
-    connect_kwargs: dict[str, object] = {
-        'host': target.host,
-        'port': target.port,
-        'dbname': target.database,
-        'connect_timeout': 3,
-        'options': '-c default_transaction_read_only=on',
-    }
-    if target.username is not None:
-        connect_kwargs['user'] = target.username
-    if target.password is not None:
-        connect_kwargs['password'] = target.password
-    connection = None
-    try:
-        connection = psycopg2.connect(**connect_kwargs)
-        with connection.cursor() as cursor:
-            cursor.execute(f'SELECT token, nonce FROM {LAUNCHER_IDENTITY_TABLE} ORDER BY id DESC LIMIT 1')
-            row = cursor.fetchone()
-        connection.rollback()
-    except Exception as exc:
-        detail = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
-        raise TargetSafetyError(
-            f'PostgreSQL database {target.database!r} is not a launcher-prepared disposable test database: {detail}'
-        ) from exc
-    finally:
-        if connection is not None:
-            connection.close()
-    if (
-        not row
-        or len(row) != 2
-        or not isinstance(row[0], str)
-        or not row[0]
-        or not isinstance(row[1], str)
-        or not row[1]
-    ):
-        raise TargetSafetyError(f'PostgreSQL database {target.database!r} has no launcher identity token')
-    return row[0], row[1]
-
-
 def read_launcher_identity(raw_database_url: str) -> tuple[str, str]:
-    """Read ``(token, nonce)`` from a verified local disposable launcher DB."""
+    """Read ``(token, nonce)`` from a verified local disposable SQLite launcher DB."""
     target = _parse_database_url(raw_database_url)
-    if target.kind == 'sqlite':
-        assert target.sqlite_path is not None
-        return _read_sqlite_launcher_identity(target.sqlite_path)
-    return _read_postgres_launcher_identity(target)
+    return _read_sqlite_launcher_identity(target.sqlite_path)
+
+
+def _database_fingerprint(target: _DatabaseTarget) -> str:
+    """Return a non-reversible binding for the verified database identity."""
+    canonical = json.dumps(target.identity(), separators=(',', ':'), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode('utf-8')).hexdigest()
 
 
 def new_launcher_nonce() -> str:
@@ -690,9 +498,9 @@ def write_launcher_lease(
     nonce: str,
     pid: int | None = None,
 ) -> Path:
-    """Atomically write a launcher lease after validating all fields."""
+    """Atomically write a credential-free launcher lease after validating all fields."""
     normalized_base = validate_local_app_url(base_url, env_name='launcher lease base_url', require_http=True)
-    normalized_db = validate_disposable_database_url(database_url)
+    database_target = _parse_database_url(database_url)
     if not isinstance(nonce, str) or not _NONCE_RE.fullmatch(nonce):
         raise TargetSafetyError('Launcher nonce must be 16-128 URL-safe characters')
     actual_port = urlsplit(normalized_base).port or 80
@@ -707,7 +515,7 @@ def write_launcher_lease(
     payload = {
         'version': LAUNCHER_LEASE_VERSION,
         'base_url': normalized_base,
-        'database_url': normalized_db,
+        'database_fingerprint': _database_fingerprint(database_target),
         'pid': actual_pid,
         'port': actual_port,
         'nonce': nonce,
@@ -810,7 +618,11 @@ def _load_launcher_lease(raw_path: str) -> dict[str, Any]:
         env_name='launcher lease base_url',
         require_http=True,
     )
-    database_url = validate_disposable_database_url(data.get('database_url'))  # type: ignore[arg-type]
+    database_fingerprint = data.get('database_fingerprint')
+    if not isinstance(database_fingerprint, str) or not _FINGERPRINT_RE.fullmatch(database_fingerprint):
+        raise TargetSafetyError('Launcher lease database fingerprint is malformed')
+    if 'database_url' in data or 'token' in data:
+        raise TargetSafetyError('Launcher lease must not contain database URLs, credentials or tokens')
     pid = data.get('pid')
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         raise TargetSafetyError('Launcher lease file is missing a valid launcher pid')
@@ -823,7 +635,7 @@ def _load_launcher_lease(raw_path: str) -> dict[str, Any]:
         raise TargetSafetyError('Launcher lease nonce is malformed')
     return {
         'base_url': base_url,
-        'database_url': database_url,
+        'database_fingerprint': database_fingerprint,
         'pid': pid,
         'port': port,
         'nonce': nonce,
@@ -853,8 +665,7 @@ def resolve_launcher_target(environ: Mapping[str, str] | None = None) -> Launche
             )
 
     database_target = _require_database_target(env)
-    lease_target = _parse_database_url(str(lease['database_url']))
-    if database_target.identity() != lease_target.identity():
+    if not secrets.compare_digest(_database_fingerprint(database_target), str(lease['database_fingerprint'])):
         raise TargetSafetyError('E2E_DATABASE_URL does not match the launcher lease database; refusing')
     _assert_inherited_database_matches(env, database_target)
 
@@ -889,7 +700,10 @@ def _json_request() -> int:
             payload = json.loads(sys.stdin.read())
         except ValueError as exc:
             raise TargetSafetyError(f'Malformed policy request: {exc}') from exc
-        if not isinstance(payload, dict) or payload.get('action') != 'resolve_e2e_target':
+        if not isinstance(payload, dict):
+            raise TargetSafetyError('Policy request must be an object')
+        action = payload.get('action')
+        if action not in ('resolve_e2e_target', 'resolve_launcher_target'):
             raise TargetSafetyError('Unsupported policy request')
         raw_env = payload.get('env')
         if not isinstance(raw_env, dict):
@@ -899,6 +713,17 @@ def _json_request() -> int:
             if not isinstance(key, str) or not isinstance(value, str):
                 raise TargetSafetyError('Policy request env keys and values must be strings')
             env[key] = value
+        if action == 'resolve_launcher_target':
+            target = resolve_launcher_target(env)
+            result = {
+                'ok': True,
+                'baseURL': target.base_url,
+                'databaseUrl': target.database_url,
+                'leaseFile': str(target.lease_file),
+            }
+            print(json.dumps(result))
+            return 0
+
         app_env_name = payload.get('app_env_name', 'E2E_BASE_URL')
         if app_env_name not in ('BASE_URL', 'E2E_BASE_URL'):
             raise TargetSafetyError('Unsupported application environment variable name')

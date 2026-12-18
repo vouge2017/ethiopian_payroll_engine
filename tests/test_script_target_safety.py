@@ -156,9 +156,39 @@ def test_production_or_unsafe_database_urls_are_rejected(value):
         target_safety.validate_disposable_database_url(value)
 
 
-def test_loopback_postgresql_with_disposable_name_is_accepted_without_connecting():
+@pytest.mark.parametrize(
+    'url',
+    [
+        'postgresql://synthetic:fake@127.0.0.1:55434/payroll_e2e_test',
+        'postgres://synthetic:fake@127.0.0.1:55434/payroll_e2e_test',
+        'postgresql+psycopg2://synthetic:fake@127.0.0.1:55434/payroll_e2e_test',
+    ],
+)
+def test_postgresql_urls_are_refused_with_a_sqlite_only_message(url):
+    with pytest.raises(target_safety.TargetSafetyError, match='PostgreSQL') as excinfo:
+        target_safety.validate_disposable_database_url(url)
+    assert 'SQLite' in str(excinfo.value)
+
+
+def test_postgresql_targets_are_refused_by_all_database_entry_points(tmp_path):
     url = 'postgresql://synthetic:fake@127.0.0.1:55434/payroll_e2e_test'
-    assert target_safety.validate_disposable_database_url(url) == url
+    lease = tmp_path / 'launcher-lease.json'
+    env = {'E2E_BASE_URL': 'http://127.0.0.1:5000', 'E2E_DATABASE_URL': url}
+    with pytest.raises(target_safety.TargetSafetyError, match='PostgreSQL'):
+        target_safety.resolve_e2e_environment(env)
+    with pytest.raises(target_safety.TargetSafetyError, match='PostgreSQL'):
+        target_safety.verify_disposable_database_url(url)
+    with pytest.raises(target_safety.TargetSafetyError, match='PostgreSQL'):
+        target_safety.read_launcher_identity(url)
+    with pytest.raises(target_safety.TargetSafetyError, match='PostgreSQL'):
+        target_safety.write_launcher_lease(
+            lease,
+            base_url='http://127.0.0.1:5000',
+            database_url=url,
+            port=5000,
+            nonce=target_safety.new_launcher_nonce(),
+        )
+    assert not lease.exists()
 
 
 def test_disposable_sqlite_is_accepted_and_nonempty_sqlite_is_rejected(tmp_path):
@@ -355,8 +385,8 @@ def test_local_e2e_server_requires_matching_loopback_ipv4_port(monkeypatch, caps
     assert started == []
 
 
-def test_launcher_lease_is_atomic_and_contains_no_token(tmp_path):
-    _path, url = empty_disposable_db(tmp_path)
+def test_launcher_lease_is_atomic_and_contains_no_database_url_or_token(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
     lease = tmp_path / 'launcher-lease.json'
     nonce = target_safety.new_launcher_nonce()
     written = target_safety.write_launcher_lease(
@@ -367,13 +397,52 @@ def test_launcher_lease_is_atomic_and_contains_no_token(tmp_path):
         nonce=nonce,
     )
     assert written == lease.resolve()
-    data = json.loads(lease.read_text(encoding='utf-8'))
-    assert data['version'] == target_safety.LAUNCHER_LEASE_VERSION
+    lease_text = lease.read_text(encoding='utf-8')
+    data = json.loads(lease_text)
+    assert set(data) == {'version', 'base_url', 'database_fingerprint', 'pid', 'port', 'nonce'}
+    assert data['version'] == target_safety.LAUNCHER_LEASE_VERSION == 2
     assert data['base_url'] == 'http://127.0.0.1:5000'
-    assert data['database_url'] == url
     assert data['nonce'] == nonce
+    assert data['database_fingerprint'] == data['database_fingerprint'].lower()
+    assert len(data['database_fingerprint']) == 64
+    int(data['database_fingerprint'], 16)
+    assert 'database_url' not in data
     assert 'token' not in data
-    assert not _path.exists()
+    assert url not in lease_text
+    assert path.name not in lease_text
+    assert not path.exists()
+
+
+def test_legacy_or_url_bearing_launcher_leases_are_refused(tmp_path):
+    _path, url = empty_disposable_db(tmp_path)
+    lease = tmp_path / 'launcher-lease.json'
+    nonce = target_safety.new_launcher_nonce()
+    target_safety.write_launcher_lease(
+        lease,
+        base_url='http://127.0.0.1:5000',
+        database_url=url,
+        port=5000,
+        nonce=nonce,
+    )
+    current = json.loads(lease.read_text(encoding='utf-8'))
+
+    legacy = {
+        'version': 1,
+        'base_url': current['base_url'],
+        'database_url': url,
+        'pid': current['pid'],
+        'port': current['port'],
+        'nonce': current['nonce'],
+    }
+    lease.write_text(json.dumps(legacy), encoding='utf-8')
+    with pytest.raises(target_safety.TargetSafetyError, match='unsupported format'):
+        target_safety.resolve_launcher_target(launcher_env(lease, 'http://127.0.0.1:5000', url))
+
+    url_bearing = dict(current)
+    url_bearing['database_url'] = url
+    lease.write_text(json.dumps(url_bearing), encoding='utf-8')
+    with pytest.raises(target_safety.TargetSafetyError, match='must not contain database URLs'):
+        target_safety.resolve_launcher_target(launcher_env(lease, 'http://127.0.0.1:5000', url))
 
 
 def test_launcher_target_requires_matching_lease_base_and_database(tmp_path):
@@ -586,6 +655,16 @@ try {
       protocol: target.protocol,
       serverEnv: target.serverEnv,
     }));
+  } else if (mode === 'launcher-valid') {
+    const target = g.resolveLauncherTarget(targetEnv);
+    console.log(JSON.stringify({
+      baseURL: target.baseURL,
+      databaseUrl: target.databaseUrl,
+      leaseFile: target.leaseFile,
+    }));
+  } else if (mode === 'launcher-invalid') {
+    g.resolveLauncherTarget(targetEnv);
+    console.log('NO_ERROR');
   } else {
     throw new Error('unknown mode');
   }
@@ -658,6 +737,67 @@ def test_node_adapter_refuses_production_database_host():
     assert 'TargetSafetyError' in result.stdout
 
 
+def test_node_adapter_launcher_identity_and_lease_are_verified(tmp_path):
+    path, url = empty_disposable_db(tmp_path)
+    other_url = sqlite_url(tmp_path / 'other_e2e_test.db')
+    token = 'node-fixture-token'
+    nonce = target_safety.new_launcher_nonce()
+    insert_identity(path, token, nonce)
+    server, base_url, thread = start_identity_server(url)
+    lease = tmp_path / 'launcher-lease.json'
+    try:
+        missing = _node_adapter(
+            'launcher-invalid',
+            test_db_url=url,
+            extra={'BASE_URL': base_url, 'E2E_BASE_URL': base_url},
+        )
+        assert missing.returncode == 3, missing.stdout + missing.stderr
+        assert 'E2E_LAUNCHER_LEASE is required' in missing.stdout
+
+        target_safety.write_launcher_lease(
+            lease,
+            base_url=base_url,
+            database_url=other_url,
+            port=server.server_address[1],
+            nonce=nonce,
+        )
+        mismatch = _node_adapter(
+            'launcher-invalid',
+            test_db_url=url,
+            extra={
+                'BASE_URL': base_url,
+                'E2E_BASE_URL': base_url,
+                'E2E_LAUNCHER_LEASE': str(lease),
+            },
+        )
+        assert mismatch.returncode == 3, mismatch.stdout + mismatch.stderr
+        assert 'does not match the launcher lease database' in mismatch.stdout
+
+        target_safety.write_launcher_lease(
+            lease,
+            base_url=base_url,
+            database_url=url,
+            port=server.server_address[1],
+            nonce=nonce,
+        )
+        valid = _node_adapter(
+            'launcher-valid',
+            test_db_url=url,
+            extra={
+                'BASE_URL': base_url,
+                'E2E_BASE_URL': base_url,
+                'E2E_LAUNCHER_LEASE': str(lease),
+            },
+        )
+        assert valid.returncode == 0, valid.stdout + valid.stderr
+        payload = json.loads(valid.stdout.splitlines()[0])
+        assert payload['baseURL'] == base_url
+        assert payload['databaseUrl'] == url
+        assert payload['leaseFile'] == str(lease.resolve())
+    finally:
+        stop_server(server, thread)
+
+
 def test_node_adapter_accepts_disposable_sqlite_and_returns_clean_server_env(tmp_path):
     path, url = empty_disposable_db(tmp_path)
     result = _node_adapter(
@@ -704,6 +844,7 @@ def test_playwright_config_validates_before_use_and_starts_the_controlled_launch
     assert 'scripts/local_e2e_server.py --port' in text
     assert '--lease-file' in text
     assert 'E2E_LAUNCHER_LEASE' in text
+    assert "serviceWorkers: 'block'" in text
     assert 'reuseExistingServer: false' in text
     assert 'ignoreHTTPSErrors' not in text
     assert "FLASK_ENV = 'testing'" not in text
@@ -716,23 +857,55 @@ def test_playwright_config_requires_explicit_base_url_and_disposable_database():
     assert 'E2E_DATABASE_URL' in text
 
 
+def test_playwright_fixture_verifies_launcher_before_installing_the_guard():
+    text = (REPO_ROOT / 'playwright' / 'tests' / 'fixtures.ts').read_text(encoding='utf-8')
+    assert "import targetSafety from '../../qa/lib/target-safety.cjs'" in text
+    assert 'targetSafety.resolveLauncherTarget(process.env)' in text
+    assert 'await targetSafety.installSameOriginGuard(context, launcherTarget.baseURL)' in text
+    assert "scope: 'worker'" in text
+    assert '{ auto: true }' in text
+    guard_position = text.index('await targetSafety.installSameOriginGuard')
+    use_position = text.index('await use();', guard_position)
+    assert guard_position < use_position
+    assert 'launcherTarget: LauncherTarget' in text
+
+
+def _chromium_executable() -> str | None:
+    value = os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE', '').strip()
+    return value or None
+
+
+def _launch_playwright_chromium(playwright):
+    options = {'headless': True, 'args': ['--no-sandbox']}
+    executable = _chromium_executable()
+    if executable:
+        options['executable_path'] = executable
+    return playwright.chromium.launch(**options)
+
+
+def _playwright_core_path() -> Path | None:
+    configured = os.environ.get('PLAYWRIGHT_CORE_PATH', '').strip()
+    if configured:
+        candidate = Path(configured)
+        return candidate if candidate.exists() else None
+    try:
+        import playwright as playwright_package
+    except ImportError:
+        playwright_package = None
+    if playwright_package is not None and getattr(playwright_package, '__file__', None):
+        candidate = Path(playwright_package.__file__).resolve().parent / 'driver' / 'package'
+        if (candidate / 'index.js').is_file():
+            return candidate
+    for relative in ('playwright/node_modules/playwright-core', 'qa/node_modules/playwright-core'):
+        candidate = REPO_ROOT / relative
+        if (candidate / 'index.js').is_file():
+            return candidate
+    return None
+
+
 @pytest.mark.skipif(not HAS_PLAYWRIGHT, reason='Python Playwright is optional')
-def test_browser_guard_blocks_cross_origin_requests():
+def test_python_browser_guard_follows_same_origin_and_blocks_cross_origin_redirects():
     hits = []
-
-    class PageHandler(BaseHTTPRequestHandler):
-        other_url = ''
-
-        def do_GET(self):
-            body = f'<a id="go" href="{self.other_url}/evil">go</a>'.encode()
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/html; charset=utf-8')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *args, **kwargs):
-            pass
 
     class OtherHandler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -747,8 +920,62 @@ def test_browser_guard_blocks_cross_origin_requests():
     other_url = f'http://127.0.0.1:{other.server_address[1]}'
     other_thread = threading.Thread(target=other.serve_forever, daemon=True)
     other_thread.start()
-    page_handler = type('BoundPageHandler', (PageHandler,), {'other_url': other_url})
-    page_server = ThreadingHTTPServer(('127.0.0.1', 0), page_handler)
+
+    class PageHandler(BaseHTTPRequestHandler):
+        def _send(self, status: int, body: bytes, content_type: str, extra_headers=None):
+            self.send_response(status)
+            self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body)))
+            for key, value in (extra_headers or {}).items():
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = self.path.split('?', 1)[0]
+            if path == '/same':
+                self.send_response(302)
+                self.send_header('Location', '/final')
+                self.send_header('Set-Cookie', 'session=intermediate; Path=/')
+                self.end_headers()
+            elif path == '/final':
+                cookie = self.headers.get('Cookie', '')
+                self._send(200, f'same-origin final cookie={cookie}'.encode(), 'text/plain; charset=utf-8')
+            elif path == '/cross':
+                self.send_response(302)
+                self.send_header('Location', f'{other_url}/evil')
+                self.end_headers()
+            elif path == '/page':
+                self._send(
+                    200,
+                    b'<a id="cross" href="/cross">cross</a>',
+                    'text/html; charset=utf-8',
+                )
+            elif path == '/sw.js':
+                self._send(
+                    200,
+                    b"self.addEventListener('fetch', function () {});",
+                    'application/javascript; charset=utf-8',
+                )
+            elif path == '/sw-test':
+                body = (
+                    b'<script>'
+                    b'try {'
+                    b"  if (!navigator.serviceWorker) { window.__sw = 'blocked'; }"
+                    b"  else { navigator.serviceWorker.register('/sw.js').then("
+                    b"    function () { window.__sw = 'registered'; },"
+                    b"    function () { window.__sw = 'blocked'; }); }"
+                    b"} catch (error) { window.__sw = 'blocked'; }"
+                    b'</script>'
+                )
+                self._send(200, body, 'text/html; charset=utf-8')
+            else:
+                self.send_error(404)
+
+        def log_message(self, *args, **kwargs):
+            pass
+
+    page_server = ThreadingHTTPServer(('127.0.0.1', 0), PageHandler)
     page_thread = threading.Thread(target=page_server.serve_forever, daemon=True)
     page_thread.start()
     base_url = f'http://127.0.0.1:{page_server.server_address[1]}'
@@ -760,23 +987,200 @@ def test_browser_guard_blocks_cross_origin_requests():
 
         with sync_playwright() as p:
             try:
-                browser = p.chromium.launch(headless=True, args=['--no-sandbox'])
+                browser = _launch_playwright_chromium(p)
             except Exception as exc:  # browser binaries may be absent in CI
                 pytest.skip(f'Playwright browser is unavailable: {exc}')
             try:
-                context = browser.new_context()
-                e2e_test.install_same_origin_guard(context, base_url)
+                context = e2e_test.create_guarded_context(browser, base_url)
                 page = context.new_page()
-                page.goto(f'{base_url}/page', wait_until='domcontentloaded', timeout=30000)
+                response = page.goto(
+                    f'{base_url}/same',
+                    wait_until='domcontentloaded',
+                    timeout=20000,
+                )
+                assert response is not None and response.status == 200
+                assert page.url == f'{base_url}/final'
+                assert 'session=intermediate' in page.inner_text('body')
+                assert context.service_workers == []
+
+                page.goto(f'{base_url}/sw-test', wait_until='domcontentloaded', timeout=20000)
+                page.wait_for_function('window.__sw !== undefined', timeout=5000)
+                page.wait_for_timeout(300)
+                assert context.service_workers == []
+                assert page.evaluate('navigator.serviceWorker.controller === null') is True
+
+                with pytest.raises(Exception):
+                    page.goto(
+                        f'{base_url}/cross',
+                        wait_until='domcontentloaded',
+                        timeout=15000,
+                    )
+                page.wait_for_timeout(300)
+                assert hits == []
+
+                page.goto(f'{base_url}/page', wait_until='domcontentloaded', timeout=15000)
                 with contextlib.suppress(Exception):
-                    page.click('#go', timeout=5000)
-                page.wait_for_timeout(500)
+                    page.click('#cross', timeout=5000)
+                page.wait_for_timeout(300)
                 assert hits == []
             finally:
                 browser.close()
     finally:
         stop_server(page_server, page_thread)
         stop_server(other, other_thread)
+
+
+def test_node_browser_guard_blocks_cross_origin_redirects_and_service_workers():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is not installed')
+    core_path = _playwright_core_path()
+    if core_path is None:
+        pytest.skip('playwright-core is not available for Node')
+    script = r"""
+const g = require(process.env.GUARD_PATH);
+const { chromium } = require(process.env.PLAYWRIGHT_CORE_PATH);
+const http = require('node:http');
+
+function listen(handler) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer(handler);
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(server));
+  });
+}
+
+function close(server) {
+  return new Promise((resolve) => {
+    if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+    server.close(() => resolve());
+  });
+}
+
+(async () => {
+  const otherHits = [];
+  let other;
+  let base;
+  try {
+    other = await listen((req, res) => {
+      otherHits.push(req.url);
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('other');
+    });
+    const otherPort = other.address().port;
+    base = await listen((req, res) => {
+      const path = new URL(req.url, 'http://127.0.0.1').pathname;
+      if (path === '/same') {
+        res.writeHead(302, { Location: '/final', 'Set-Cookie': 'session=intermediate; Path=/' });
+        res.end();
+      } else if (path === '/final') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('same-origin final cookie=' + (req.headers.cookie || ''));
+      } else if (path === '/cross') {
+        res.writeHead(302, { Location: 'http://127.0.0.1:' + otherPort + '/evil' });
+        res.end();
+      } else if (path === '/page') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<a id="cross" href="/cross">cross</a>');
+      } else if (path === '/sw.js') {
+        res.writeHead(200, { 'Content-Type': 'application/javascript' });
+        res.end("self.addEventListener('fetch', function () {});");
+      } else if (path === '/sw-page') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(
+          "<script>try { if (!navigator.serviceWorker) { window.__sw = 'blocked'; } " +
+          "else { navigator.serviceWorker.register('/sw.js').then(" +
+          "function () { window.__sw = 'registered'; }, function () { window.__sw = 'blocked'; }); } " +
+          "} catch (error) { window.__sw = 'blocked'; }</script>",
+        );
+      } else {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    const baseUrl = 'http://127.0.0.1:' + base.address().port;
+    const launchOptions = { headless: true, args: ['--no-sandbox'] };
+    if (process.env.CHROMIUM_EXECUTABLE) launchOptions.executablePath = process.env.CHROMIUM_EXECUTABLE;
+    let browser;
+    try {
+      browser = await chromium.launch(launchOptions);
+    } catch (error) {
+      console.log(JSON.stringify({ ok: false, browserUnavailable: true, error: String(error && error.message || error) }));
+      process.exitCode = 4;
+      return;
+    }
+    try {
+      const context = await browser.newContext({ serviceWorkers: 'block' });
+      await g.installSameOriginGuard(context, baseUrl);
+      const page = await context.newPage();
+      const sameResponse = await page.goto(baseUrl + '/same', { waitUntil: 'domcontentloaded', timeout: 20000 });
+      const sameUrl = page.url();
+      const sameText = await page.locator('body').innerText();
+      let crossFailed = false;
+      try {
+        await page.goto(baseUrl + '/cross', { waitUntil: 'domcontentloaded', timeout: 5000 });
+      } catch (error) {
+        crossFailed = true;
+      }
+      await page.waitForTimeout(300);
+      await page.goto(baseUrl + '/sw-page', { waitUntil: 'domcontentloaded', timeout: 20000 });
+      await page.waitForFunction(() => window.__sw !== undefined, null, { timeout: 5000 });
+      await page.waitForTimeout(300);
+      const serviceWorkerControllerNull = await page.evaluate(
+        () => !navigator.serviceWorker || navigator.serviceWorker.controller === null,
+      );
+      const serviceWorkers = context.serviceWorkers().length;
+      console.log(JSON.stringify({
+        ok: true,
+        sameStatus: sameResponse.status(),
+        sameUrl,
+        sameText,
+        crossFailed,
+        otherHits,
+        serviceWorkerControllerNull,
+        serviceWorkers,
+      }));
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    if (base) await close(base);
+    if (other) await close(other);
+  }
+})().catch((error) => {
+  console.log(JSON.stringify({ ok: false, error: String(error && error.stack || error) }));
+  process.exit(3);
+});
+"""
+    env = {key: os.environ[key] for key in target_safety._SAFE_INHERITED_ENV_KEYS if key in os.environ}
+    env.update(
+        {
+            'GUARD_PATH': str(REPO_ROOT / 'qa' / 'lib' / 'target-safety.cjs'),
+            'PLAYWRIGHT_CORE_PATH': str(core_path),
+            'CHROMIUM_EXECUTABLE': _chromium_executable() or '',
+        }
+    )
+    result = subprocess.run(
+        [node, '-e', script],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode == 4:
+        pytest.skip(f'Playwright Chromium is unavailable for Node: {result.stdout.strip()}')
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    payload = json.loads(lines[-1])
+    assert payload['ok'] is True
+    assert payload['sameStatus'] == 200
+    assert payload['sameUrl'].endswith('/final')
+    assert 'session=intermediate' in payload['sameText']
+    assert payload['crossFailed'] is True
+    assert payload['otherHits'] == []
+    assert payload['serviceWorkerControllerNull'] is True
+    assert payload['serviceWorkers'] == 0
 
 
 def _free_tcp_port() -> int:

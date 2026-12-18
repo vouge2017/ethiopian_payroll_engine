@@ -98,11 +98,13 @@ python -m pytest --cov=payroll_engine
 
 # Write-capable browser tests require the controlled local launcher
 # (scripts/local_e2e_server.py), an explicit loopback target and an explicitly
-# disposable, verified test database. The launcher validates the database
-# before importing the app, writes a lease file and serves a per-launch
-# database identity endpoint. Standalone scripts refuse missing leases,
-# arbitrary localhost servers, production targets, inherited mismatched
-# databases and cross-origin redirects.
+# disposable, verified empty SQLite test database (PostgreSQL and other
+# database targets are refused). The launcher validates the database before
+# importing the app, writes a credential-free lease file bound to the database
+# fingerprint and serves a per-launch database identity endpoint. Standalone
+# scripts refuse missing leases, arbitrary localhost servers, production
+# targets, inherited mismatched databases and cross-origin redirects. Browser
+# contexts block service workers and validate redirects before following them.
 #
 # Terminal 1: start the controlled launcher; it prints E2E_LAUNCHER_LEASE=...
 E2E_BASE_URL=http://127.0.0.1:5000 \

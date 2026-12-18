@@ -1,13 +1,14 @@
 """Start a controlled loopback app instance for write-capable E2E tests.
 
-Validates the environment and disposable test database via target_safety before
-importing the application, applies a clean synthetic environment, prepares that
-database (real Alembic migrations on PostgreSQL; direct model schema on
-disposable SQLite, which is not migration proof), stores a per-launch identity
-token/nonce in the database, and serves the app over plain HTTP on 127.0.0.1
-with CSRF and authentication controls intact.  A loopback-only identity
-endpoint lets write-capable scripts verify that this exact launcher is serving
-the verified disposable database; arbitrary localhost servers are refused.
+Validates the environment and disposable SQLite test database via
+target_safety before importing the application, applies a clean synthetic
+environment, prepares that SQLite database (direct model schema; disposable
+SQLite is not migration proof), stores a per-launch identity token/nonce in
+the database, and serves the app over plain HTTP on 127.0.0.1 with CSRF and
+authentication controls intact.  PostgreSQL and other database targets are
+refused.  A loopback-only identity endpoint lets write-capable scripts verify
+that this exact launcher is serving the verified disposable database;
+arbitrary localhost servers are refused.
 """
 
 from __future__ import annotations
@@ -125,7 +126,6 @@ def _serve(base_url: str, database_url: str, port: int, lease_path: Path) -> int
     os.environ.update(clean_env)
     os.chdir(REPO_ROOT)
 
-    from flask_migrate import upgrade
     from sqlalchemy import text
 
     from payroll_engine import create_app, db
@@ -144,14 +144,9 @@ def _serve(base_url: str, database_url: str, port: int, lease_path: Path) -> int
     token = secrets.token_urlsafe(32)
     nonce = new_launcher_nonce()
     with app.app_context():
-        if db.engine.dialect.name == 'sqlite':
-            # The project's Alembic chain uses PostgreSQL constraint changes
-            # that SQLite cannot apply. For this disposable, synthetic-only
-            # server, build the same model schema directly. PostgreSQL runs the
-            # real migration chain below; SQLite is not schema/migration proof.
-            db.create_all()
-        else:
-            upgrade()
+        # Disposable SQLite is not migration proof; build the synthetic model
+        # schema directly.
+        db.create_all()
         with db.engine.begin() as connection:
             connection.execute(text(LAUNCHER_IDENTITY_TABLE_SQL))
             connection.execute(text(f'DELETE FROM {LAUNCHER_IDENTITY_TABLE}'))

@@ -248,22 +248,23 @@ def invite_team_member():
 @settings_bp.route('/settings/team/remove/<int:user_id>', methods=['POST'])
 @role_required('owner')
 def remove_team_member(user_id):
-    """Remove a team member by unlinking them from the company."""
+    """Remove a team member from the active company only."""
+    cid = _company_id()
     target = User.query.get_or_404(user_id)
     if target.id == current_user.id:
         flash('You cannot remove yourself.', 'danger')
         return redirect(url_for('settings.team_settings'))
-    if target.company_id == _company_id():
+    uc = UserCompany.query.filter_by(user_id=user_id, company_id=cid).first()
+    if target.company_id != cid and uc is None:
+        abort(404)
+    if target.company_id == cid:
         target.company_id = None
-        db.session.commit()
-    uc = UserCompany.query.filter_by(user_id=user_id, company_id=_company_id()).first()
-    if uc:
+    if uc is not None:
         db.session.delete(uc)
-        db.session.commit()
     from payroll_engine.models import AuditLog
 
     log = AuditLog(
-        company_id=_company_id(),
+        company_id=cid,
         user_id=current_user.id,
         action='team_member_removed',
         details={'removed_user_id': user_id},
@@ -281,25 +282,30 @@ def remove_team_member(user_id):
 def link_employee_user():
     """Link an employee record to a user account for portal access."""
     if request.method == 'POST':
+        cid = _company_id()
         employee_id = request.form.get('employee_id', type=int)
         user_id = request.form.get('user_id', type=int)
-        emp = Employee.query.filter_by(id=employee_id, company_id=_company_id(), is_deleted=False).first_or_404()
-        user = User.query.get_or_404(user_id)
+        emp = Employee.query.filter_by(id=employee_id, company_id=cid, is_deleted=False).first_or_404()
+        user = User.query.filter_by(id=user_id, company_id=cid).first_or_404()
         if emp.user_id:
             flash('This employee is already linked to a user account.', 'danger')
             return redirect(url_for('settings.link_employee_user'))
-        existing_link = Employee.query.filter_by(user_id=user_id, company_id=_company_id(), is_deleted=False).first()
+        existing_link = Employee.query.filter_by(user_id=user_id, company_id=cid, is_deleted=False).first()
         if existing_link:
             flash('This user is already linked to another employee.', 'danger')
             return redirect(url_for('settings.link_employee_user'))
+        effective_role = user.get_role_for_company(cid)
+        if 'owner' in (user.role, effective_role) or 'accountant' in (user.role, effective_role):
+            flash(
+                'This user account has an owner or accountant role and cannot be linked as an employee.',
+                'danger',
+            )
+            return redirect(url_for('settings.link_employee_user'))
         emp.user_id = user_id
-        user.company_id = _company_id()
-        user.role = 'employee'
-        db.session.commit()
         from payroll_engine.models import AuditLog
 
         log = AuditLog(
-            company_id=_company_id(),
+            company_id=cid,
             user_id=current_user.id,
             action='employee_user_linked',
             details={'employee_id': emp.employee_id, 'user_id': user_id},

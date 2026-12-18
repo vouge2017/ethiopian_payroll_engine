@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import sys
+import time
 from pathlib import Path
 
 url = os.environ.get('TEST_DATABASE_URL', '')
@@ -30,15 +31,19 @@ fixture = worksheet.__wrapped__(monkeypatch, temp)
 data = next(fixture)
 app, client, ids, engine, _ = data
 rid = None
-monkeypatch.setattr('payroll_engine.notifications.notify_payroll_approved', lambda *args: None)
-state = {'fail': False}
+monkeypatch.setattr('payroll_engine.notifications.notify_payroll_approved', lambda *args, **kwargs: None)
+monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
+state = {'fail': False, 'delay': 0}
 original = service.create_audit_log
 
 
 def audit(*args, **kwargs):
     action = args[2] if len(args) > 2 else kwargs.get('action')
-    if state['fail'] and action == 'payroll_run_completed':
-        raise RuntimeError('synthetic pre-commit failure')
+    if action == 'payroll_run_completed':
+        if state['fail']:
+            raise RuntimeError('synthetic pre-commit failure')
+        if state['delay']:
+            time.sleep(state['delay'])
     return original(*args, **kwargs)
 
 
@@ -47,7 +52,8 @@ monkeypatch.setattr(service, 'create_audit_log', audit)
 
 @app.route('/__synthetic/control', methods=['POST'])
 def control():
-    state['fail'] = request.json['fail']
+    state['fail'] = bool(request.json.get('fail', False))
+    state['delay'] = float(request.json.get('delay', 0))
     return jsonify(ok=True)
 
 

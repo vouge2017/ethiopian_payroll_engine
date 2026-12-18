@@ -35,9 +35,25 @@ def find_approval(identity, company_id):
     return ApprovalIdempotency.query.filter_by(company_id=company_id, key_digest=identity[0]).first()
 
 
-def approval_replay(record, identity, user_id):
+def approval_replay(record, identity, user_id, as_json=False):
     if record.user_id != user_id or not hmac.compare_digest(record.payload_digest, identity[1]):
+        if as_json:
+            return jsonify(
+                {'ok': False, 'outcome': 'failed', 'error': 'Idempotency-Key reuse with different payload'}
+            ), 422
         return jsonify({'ok': False, 'error': 'Idempotency-Key reuse with different payload'}), 422
+    if as_json:
+        # The record only exists once the approval transaction committed, so
+        # a replay is a known approved outcome (issue #161).
+        return jsonify(
+            {
+                'ok': True,
+                'outcome': 'approved',
+                'run_id': record.payroll_run_id,
+                'redirect_url': url_for('payroll.payroll_run_detail', run_id=record.payroll_run_id),
+                'replay': True,
+            }
+        )
     response = redirect(url_for('payroll.payroll_run_detail', run_id=record.payroll_run_id))
     response.headers['Idempotent-Replay'] = 'true'
     return response

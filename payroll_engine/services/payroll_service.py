@@ -429,6 +429,10 @@ def process_payroll(
                 type='success',
                 link=f'/payroll/runs/{run.id}',
             )
+            # Delivery intent is part of the approval transaction. The route
+            # dispatches the single PDF batch after this commit; if it dies
+            # first, the run still shows "Payslips pending, retry".
+            run.pdf_pending = True
             # Retain the reviewed facts for lazy PDFs, workers and exports.
             db.session.commit()
         except ValueError as error:
@@ -437,16 +441,6 @@ def process_payroll(
         except Exception as error:
             db.session.rollback()
             return ApprovalResult(success=False, error=str(error), redirect_to='detail')
-        # Delivery is outside the money transaction. On-demand download can recover.
-        try:
-            from payroll_engine.tasks import enqueue_batch
-
-            enqueue_batch(run.id, company_id)
-        except Exception:
-            db.session.rollback()
-            import logging
-
-            logging.getLogger('payroll_engine').exception('PDF delivery pending for approved run %s', run.id)
         return ApprovalResult(
             success=True,
             message='Payroll approved. Payslips and bank files are ready to generate; payment is still pending.',
@@ -834,7 +828,6 @@ def process_payroll(
         from payroll_engine.notifications import create_in_app_notification
 
         all_payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).all()
-        whatsapp_messages = []
         for ps in all_payslips:
             emp = ps.employee
             if emp and emp.user_id:
@@ -845,10 +838,6 @@ def process_payroll(
                     notif_type='success',
                     link=f'/my/payslips/{ps.id}',
                 )
-                if emp.phone:
-                    whatsapp_messages.append(
-                        (emp.phone, f'Hello {emp.name}, your payslip is ready. Log in to view it.')
-                    )
 
         # Clean up draft
         PayrollDraft.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).delete()
@@ -862,33 +851,14 @@ def process_payroll(
             link=f'/payroll/runs/{run.id}',
         )
 
+        # Delivery intent is part of the approval transaction. The route
+        # dispatches the single post-commit notification path and the single
+        # PDF batch. Employee WhatsApps are never sent from this service, so
+        # the legacy service and the approval route cannot both send them.
+        run.pdf_pending = True
+
         # Single commit — all or nothing
         db.session.commit()
-
-        for phone, message in whatsapp_messages:
-            try:
-                from payroll_engine.notifications import send_whatsapp
-
-                send_whatsapp(phone, message)
-            except Exception:
-                import logging
-
-                logging.getLogger('payroll_engine').exception(
-                    'Employee notification delivery failed for run %s', run.id
-                )
-
-        # Trigger background PDF generation via RQ (or fall back to inline on download)
-        try:
-            from payroll_engine.tasks import enqueue_batch
-
-            enqueue_batch(run.id, company_id)
-        except Exception:
-            # Payroll money has committed. Delivery failure must never mark it
-            # failed or enable another run for the same period.
-            db.session.rollback()
-            import logging
-
-            logging.getLogger('payroll_engine').exception('PDF delivery pending for approved run %s', run.id)
 
         # Fire webhook — payroll completed
         try:

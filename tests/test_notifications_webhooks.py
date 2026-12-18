@@ -263,8 +263,13 @@ class TestNotifyPayrollApproved:
 
         cid, _owner_id, _emp_uid, _emp_id = _setup(app)
         with app.app_context():
+            # Salary WhatsApps are opt-in for the pilot (issue #161).
+            company = db.session.get(Company, cid)
+            company.salary_notifications_enabled = True
+            db.session.commit()
+
             employees_data = [{'name': 'Tigist', 'phone': '0911111111', 'net': 8000}]
-            notify_payroll_approved(cid, employees_data, 'PR-2026-07-001')
+            notify_payroll_approved(cid, employees_data, 'PR-2026-07-001', run_id=161)
             mock_post.assert_called()
             wa_body = mock_post.call_args[1]['json']['text']['body']
             assert '8,000' in wa_body

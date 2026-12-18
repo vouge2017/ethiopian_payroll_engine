@@ -2,6 +2,7 @@
 
 import csv
 import io
+import logging
 import os
 import uuid
 import zipfile
@@ -914,9 +915,10 @@ def payroll_confirm(run_id):
     run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
     if run.status not in ('review', 'pending_approval'):
         if run.status in ('completed', 'locked'):
-            flash('This payroll was already approved. Review the approved results below.', 'info')
-        else:
-            flash('This payroll run is not in review status.', 'danger')
+            # No-JS fallback (issue #161): an approved run must never show the
+            # approval form again, and the outcome must be visible without JS.
+            return render_template('payroll_already_approved.html', run=run)
+        flash('This payroll run is not in review status.', 'danger')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
     identity_scope = f'{_company_id()}:{current_user.id}:{run.id}:{run.version_id}'
     keys = dict(session.get('approval_form_keys', {}))
@@ -1027,26 +1029,81 @@ def approve_payroll():
     """
     Approve a payroll run and process it.
     This is the final step — money moves, payslips are generated.
+
+    Timing logs (issue #161): each step logs duration with run_id for Render log correlation.
+    The browser submits with `X-Approval-Outcome: json` so an explicit pre-commit
+    failure is distinguishable from a lost response. Absence of a response is
+    never reported as "not approved"; the page keeps checking the run status.
     """
+    import time
+
     from payroll_engine.services.payroll_service import apply_flag_overrides, process_payroll
+
+    logger = logging.getLogger('payroll_engine')
+    wants_json = request.headers.get('X-Approval-Outcome') == 'json'
+
+    def _fail(message, status_code=409, endpoint='payroll.payroll_confirm', **values):
+        if wants_json:
+            return jsonify({'ok': False, 'outcome': 'failed', 'message': message}), status_code
+        flash(message, 'danger')
+        return redirect(url_for(endpoint, **values))
+
+    def _approved(run, message=None, replay=False):
+        if wants_json:
+            payload = {
+                'ok': True,
+                'outcome': 'approved',
+                'run_id': run.id,
+                'redirect_url': url_for('payroll.payroll_run_detail', run_id=run.id),
+            }
+            if message:
+                payload['message'] = message
+            if replay:
+                payload['replay'] = True
+            return jsonify(payload)
+        if message:
+            flash(message, 'success')
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
     run_id = request.form.get('run_id')
     password = request.form.get('password', '')
     if not run_id:
-        flash('Invalid request.', 'danger')
-        return redirect(url_for('payroll.payroll_runs'))
+        return _fail('Invalid request.', 400, 'payroll.payroll_runs')
+
+    try:
+        run_id_int = int(run_id)
+    except (TypeError, ValueError):
+        return _fail('Invalid request.', 400, 'payroll.payroll_runs')
+
+    step_start = time.perf_counter()
+
+    def _log_step(step_name, start_time):
+        elapsed = time.perf_counter() - start_time
+        logger.info(f'approval_step run_id={run_id_int} step={step_name} duration_ms={elapsed * 1000:.0f}')
 
     # Password re-authentication
     if not password or not current_user.check_password(password):
-        flash('Incorrect password. Approval cancelled.', 'danger')
-        return redirect(url_for('payroll.payroll_confirm', run_id=int(run_id)))
+        return _fail(
+            'Incorrect password. Approval cancelled.',
+            401,
+            'payroll.payroll_confirm',
+            run_id=run_id_int,
+        )
+    _log_step('password_check', step_start)
+    step_start = time.perf_counter()
 
     # MFA verification (if enabled)
     if current_user.mfa_enabled:
         totp_code = request.form.get('totp_code', '').strip()
         if not totp_code or not current_user.verify_totp(totp_code):
-            flash('Invalid MFA code. Approval cancelled.', 'danger')
-            return redirect(url_for('payroll.payroll_confirm', run_id=int(run_id)))
+            return _fail(
+                'Invalid MFA code. Approval cancelled.',
+                401,
+                'payroll.payroll_confirm',
+                run_id=run_id_int,
+            )
+    _log_step('mfa_check', step_start)
+    step_start = time.perf_counter()
 
     from payroll_engine.approval_idempotency import approval_identity, approval_replay, claim_approval, find_approval
 
@@ -1056,27 +1113,40 @@ def approve_payroll():
         return jsonify({'ok': False, 'error': 'Idempotency key is too long'}), 400
     record = find_approval(identity, _company_id())
     if record is not None:
-        return approval_replay(record, identity, current_user.id)
+        return approval_replay(record, identity, current_user.id, as_json=wants_json)
+    _log_step('idempotency_check', step_start)
+    step_start = time.perf_counter()
 
     # SELECT ... FOR UPDATE — prevents double-approval on concurrent requests
-    run = PayrollRun.query.filter_by(id=int(run_id), company_id=_company_id()).with_for_update().first_or_404()
+    run = PayrollRun.query.filter_by(id=run_id_int, company_id=_company_id()).with_for_update().first_or_404()
 
     # A concurrent request may have committed while we waited for this run.
     record = find_approval(identity, _company_id())
     if record is not None:
-        return approval_replay(record, identity, current_user.id)
+        return approval_replay(record, identity, current_user.id, as_json=wants_json)
+    _log_step('row_lock', step_start)
+    step_start = time.perf_counter()
 
     if run.status not in ('review', 'pending_approval'):
         if run.status in ('completed', 'locked'):
-            flash('This payroll was already approved. Review the approved results below.', 'info')
-        else:
-            flash('This payroll run is not ready for approval.', 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+            return _approved(
+                run, message='This payroll was already approved. Review the approved results below.', replay=True
+            )
+        return _fail(
+            'This payroll run is not ready for approval.',
+            409,
+            'payroll.payroll_run_detail',
+            run_id=run.id,
+        )
 
     submitted_version = request.form.get('run_version')
     if submitted_version is not None and submitted_version != str(run.version_id):
-        flash('Payroll review changed. Review the current amounts before approving.', 'warning')
-        return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
+        return _fail(
+            'Payroll review changed. Review the current amounts before approving.',
+            409,
+            'payroll.payroll_confirm',
+            run_id=run.id,
+        )
 
     # Trust Architecture — check for blocking issues before approval
     from payroll_engine import models as trust_models
@@ -1085,17 +1155,29 @@ def approve_payroll():
     exception_report = classify_exceptions(run.id, _company_id(), db, trust_models)
     if exception_report.has_blocking:
         blocking_titles = [i.title for i in exception_report.blocking_issues]
-        flash(
-            f'Cannot approve: {len(blocking_titles)} blocking issue(s): {"; ".join(blocking_titles[:3])}. Resolve them in the Payroll Review first.',
-            'danger',
+        message = (
+            f'Cannot approve: {len(blocking_titles)} blocking issue(s): {"; ".join(blocking_titles[:3])}. '
+            'Resolve them in the Payroll Review first.'
         )
-        return redirect(url_for('payroll.payroll_review_workspace', run_id=run.id))
+        return _fail(message, 409, 'payroll.payroll_review_workspace', run_id=run.id)
+    _log_step('blocking_check', step_start)
+    step_start = time.perf_counter()
 
     # Accountant submits for owner approval
     effective_role = current_user.get_role_for_company(_company_id())
     if effective_role == 'accountant' and run.status == 'review':
         run.status = 'pending_approval'
         db.session.commit()
+        if wants_json:
+            return jsonify(
+                {
+                    'ok': True,
+                    'outcome': 'pending_approval',
+                    'run_id': run.id,
+                    'redirect_url': url_for('payroll.payroll_runs'),
+                    'message': 'Payroll submitted for owner approval.',
+                }
+            )
         flash('Payroll submitted for owner approval.', 'success')
         return redirect(url_for('payroll.payroll_runs'))
 
@@ -1111,18 +1193,21 @@ def approve_payroll():
     missing_tin = missing_tin_employees(draft.employee_data if draft else [])
     if missing_tin and not confirmation_matches(request.form, missing_tin):
         names = ', '.join(f'{employee["name"]} ({employee["employee_id"]})' for employee in missing_tin)
-        flash(
+        message = (
             f'Approval stopped: {len(missing_tin)} employee(s) have no TIN: {names}. '
             f'{MISSING_TIN_REQUIREMENT} Go back and add the TINs, or tick the confirmation to '
-            'proceed without them.',
-            'danger',
+            'proceed without them.'
         )
-        return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
+        return _fail(message, 409, 'payroll.payroll_confirm', run_id=run.id)
+    _log_step('tin_check', step_start)
+    step_start = time.perf_counter()
 
     # The unique reservation and all payroll effects commit or roll back together.
     record = claim_approval(identity, _company_id(), current_user.id, run.id, run.version_id)
     if record is not None:
-        return approval_replay(record, identity, current_user.id)
+        return approval_replay(record, identity, current_user.id, as_json=wants_json)
+    _log_step('claim_approval', step_start)
+    step_start = time.perf_counter()
 
     # Handle FLAG overrides and check BLOCKs
     form_data = dict(request.form)
@@ -1130,8 +1215,14 @@ def approve_payroll():
     blocks = apply_flag_overrides(run.id, form_data)
     if blocks:
         db.session.rollback()
-        flash('Cannot process: there are unresolved BLOCK issues.', 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+        return _fail(
+            'Cannot process: there are unresolved BLOCK issues.',
+            409,
+            'payroll.payroll_run_detail',
+            run_id=run.id,
+        )
+    _log_step('flag_overrides', step_start)
+    step_start = time.perf_counter()
 
     # Process payroll (single transaction) — with optimistic concurrency guard
     from sqlalchemy.orm.exc import StaleDataError
@@ -1150,36 +1241,42 @@ def approve_payroll():
         )
     except StaleDataError:
         db.session.rollback()
-        flash(
+        return _fail(
             'Concurrency Conflict: This payroll period was modified by another user. Please refresh and try again.',
-            'warning',
+            409,
+            'payroll.payroll_run_detail',
+            run_id=run_id_int,
         )
-        return redirect(url_for('payroll.payroll_run_detail', run_id=int(run_id)))
+    _log_step('process_payroll', step_start)
+    step_start = time.perf_counter()
 
     if result.success:
-        # Send notifications (in-app + WhatsApp)
+        # The approval is committed. Reading notification data is best-effort:
+        # a failure here must never turn an approved run into an error page.
+        employees_data = []
         try:
-            from payroll_engine.notifications import notify_payroll_approved
-
             payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).all()
-            employees_data = []
             for ps in payslips:
                 emp = ps.employee
                 employees_data.append(
                     {
+                        'employee_id': emp.employee_id if emp else None,
+                        'payslip_id': ps.id,
+                        'user_id': emp.user_id if emp else None,
                         'name': emp.name if emp else 'Employee',
                         'phone': emp.phone if emp else None,
-                        'net': float(ps.net_pay),
+                        'net': ps.net_pay,
                     }
                 )
-            notify_payroll_approved(_company_id(), employees_data, run.reference or f'Run #{run.id}')
-        except Exception as e:
-            # Don't fail approval if notifications fail
-            import logging
+        except Exception as exc:
+            logger.error(
+                'approval_notification_data_failed run_id=%s error_type=%s',
+                run.id,
+                type(exc).__name__,
+            )
+            db.session.rollback()
 
-            logging.getLogger('payroll_engine').error(f'Notification failed: {e}')
-
-        # Fire webhook
+        # Fire webhook (background thread, non-blocking)
         try:
             from payroll_engine.webhooks import fire_webhook
 
@@ -1190,27 +1287,112 @@ def approve_payroll():
                     'run_id': run.id,
                     'reference': run.reference,
                     'employee_count': len(employees_data),
-                    'total_net': sum(e.get('net', 0) for e in employees_data),
+                    'total_net': float(sum(e.get('net', 0) for e in employees_data)),
                 },
             )
         except Exception:
             pass
+        _log_step('fire_webhook', step_start)
+        step_start = time.perf_counter()
 
-        flash(result.message, 'success')
-        trust_cache.invalidate_trust_cache(_company_id())
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
-    else:
-        if result.error:
-            log_and_flash_error(
-                'Payroll approval failed. Please try again or contact support.',
-                Exception(result.error),
+        # ONE post-commit notification path. Employee WhatsApps are gated by
+        # the company opt-in and can never affect the approval outcome.
+        try:
+            from payroll_engine.notifications import notify_payroll_approved
+
+            notify_payroll_approved(
+                _company_id(),
+                employees_data,
+                run.reference or f'Run #{run.id}',
+                run_id=run.id,
             )
-        else:
-            flash(result.message, 'danger')
-        if result.redirect_to == 'confirm':
-            return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
-        session['approval_failed_run_id'] = run.id
-        return redirect(url_for('payroll.payroll_review_workspace', run_id=run.id))
+        except Exception as exc:
+            logger.error(
+                'approval_notification_start_failed run_id=%s error_type=%s',
+                run.id,
+                type(exc).__name__,
+            )
+        _log_step('notify_thread_spawn', step_start)
+        step_start = time.perf_counter()
+
+        # Enqueue payslip PDF generation as ONE recoverable batch for the whole
+        # run. The batch rows are committed before RQ is called; if Redis is
+        # down, approval still succeeds and the run keeps pdf_pending=True.
+        try:
+            from payroll_engine.tasks import enqueue_run_pdfs
+
+            dispatch = enqueue_run_pdfs(run, _company_id())
+            logger.info(
+                'approval_pdf_batch run_id=%s batch_id=%s state=%s jobs=%s',
+                run.id,
+                dispatch.batch_id,
+                dispatch.state,
+                dispatch.job_count,
+            )
+        except Exception as exc:
+            logger.error(
+                'approval_pdf_batch_failed run_id=%s error_type=%s',
+                run.id,
+                type(exc).__name__,
+            )
+            try:
+                db.session.rollback()
+                pending_run = PayrollRun.query.filter_by(id=run_id_int, company_id=_company_id()).first()
+                if pending_run is not None:
+                    pending_run.pdf_pending = True
+                    db.session.commit()
+            except Exception:
+                db.session.rollback()
+                logger.error('approval_pdf_pending_not_recorded run_id=%s', run_id_int)
+        _log_step('enqueue_batch', step_start)
+
+        trust_cache.invalidate_trust_cache(_company_id())
+        return _approved(run, result.message)
+
+    if result.error:
+        message = 'Payroll approval failed. Please try again or contact support.'
+        if wants_json:
+            logger.error('approval_failed run_id=%s', run.id)
+            return _fail(message, 500, 'payroll.payroll_review_workspace', run_id=run.id)
+        log_and_flash_error(message, Exception(result.error))
+    else:
+        message = result.message
+        if wants_json:
+            return _fail(
+                message,
+                422,
+                'payroll.payroll_confirm' if result.redirect_to == 'confirm' else 'payroll.payroll_review_workspace',
+                run_id=run.id,
+            )
+        flash(message, 'danger')
+    if result.redirect_to == 'confirm':
+        return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
+    session['approval_failed_run_id'] = run.id
+    return redirect(url_for('payroll.payroll_review_workspace', run_id=run.id))
+
+
+@payroll_bp.route('/payroll/<int:run_id>/status')
+@login_required
+@role_required('owner', 'accountant')
+def payroll_status(run_id):
+    """Lightweight JSON endpoint for post-timeout outcome checks.
+
+    Returns only status and approved_at — no money figures and no tenant
+    identifiers. The browser treats anything other than completed/locked as
+    pending or unknown; it never declares "not approved" from absence of a
+    confirmation (issue #161).
+    """
+    run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
+    approved_at = run.approved_at.isoformat() if run.approved_at else None
+    if approved_at and run.approved_at.tzinfo is None:
+        # Stored as naive UTC; tell the browser so it renders local time.
+        approved_at += 'Z'
+    return jsonify(
+        {
+            'status': run.status,
+            'approved_at': approved_at,
+        }
+    )
 
 
 # --- Undo Approval ---
@@ -2329,6 +2511,46 @@ def disbursement_progress(run_id):
     )
 
 
+@payroll_bp.route('/payroll/<int:run_id>/retry-pdfs', methods=['POST'])
+@login_required
+@role_required('owner', 'accountant')
+def retry_pdf_batch(run_id):
+    """Retry background payslip generation for an approved run (issue #161).
+
+    The run keeps ONE active batch. Repeating this action reuses the same batch
+    and job rows; it can never enqueue duplicate jobs. Nothing is lost when
+    Redis is unavailable: the batch stays pending and can be retried later.
+    """
+    run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
+
+    if run.status not in ('completed', 'locked'):
+        flash('Payslip generation can only be retried for an approved run.', 'danger')
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+    from payroll_engine.tasks import enqueue_run_pdfs
+
+    dispatch = enqueue_run_pdfs(run, _company_id())
+    if dispatch.batch_id is None:
+        flash('All payslips for this run already have PDFs.', 'info')
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+    if dispatch.state == 'unavailable':
+        flash(
+            'Payslip generation is unavailable right now. Nothing was lost; retry again shortly.',
+            'warning',
+        )
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+    flash(f'Generating {dispatch.job_count} payslip(s) in the background.', 'success')
+    return redirect(
+        url_for(
+            'payroll.batch_pdf_status',
+            batch_id=dispatch.batch_id,
+            run_id=run.id,
+        )
+    )
+
+
 @payroll_bp.route('/payroll/<int:run_id>/retry-pdf/<int:payslip_id>', methods=['POST'])
 @login_required
 @role_required('owner', 'accountant')
@@ -2608,7 +2830,7 @@ def batch_payslips():
     Download all payslips for the latest payroll run as a ZIP file.
     Tries RQ background generation first; falls back to inline.
     """
-    from payroll_engine.tasks import enqueue_batch
+    from payroll_engine.tasks import enqueue_run_pdfs
 
     # Get the latest completed payroll run
     run = (
@@ -2628,14 +2850,12 @@ def batch_payslips():
 
     uncached = sum(1 for ps in payslips if ps.pdf_status != 'generated')
 
-    # Try RQ background generation for uncached PDFs
+    # Try the run's single recoverable RQ batch for uncached PDFs
     if uncached > 0:
-        result = enqueue_batch(run.id, _company_id())
-        if result is not None:
-            batch_id, enqueued = result
-            if enqueued > 0:
-                return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id))
-            # enqueued == 0 means all already cached, fall through to ZIP
+        dispatch = enqueue_run_pdfs(run, _company_id())
+        if dispatch.state in ('enqueued', 'active') and dispatch.batch_id and dispatch.job_count > 0:
+            return redirect(url_for('payroll.batch_pdf_status', batch_id=dispatch.batch_id))
+        # unavailable/complete: fall through to the inline fallback
 
     # Inline fallback (RQ unavailable or all cached)
     # CAP: 50 payslips max for inline generation in this route.
@@ -2665,7 +2885,20 @@ def batch_payslips():
             arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
             zf.write(pdf_path, arcname)
 
-    db.session.commit()
+    # Inline generation recovered the queued work; keep the pending banner
+    # only when some payslips still could not be generated (issue #161).
+    remaining = sum(1 for ps in payslips if ps.pdf_status != 'generated')
+    if remaining:
+        run.pdf_pending = True
+        db.session.commit()
+    elif run.pdf_batch_id:
+        from payroll_engine.tasks import _reconcile_run_batch
+
+        batch_id = run.pdf_batch_id
+        _reconcile_run_batch(batch_id, run.company_id)
+    else:
+        run.pdf_pending = False
+        db.session.commit()
     zip_buffer.seek(0)
 
     if skipped:
@@ -3046,7 +3279,7 @@ def download_all_payslips(run_id):
 
     Tries RQ background generation first; falls back to inline.
     """
-    from payroll_engine.tasks import enqueue_batch
+    from payroll_engine.tasks import enqueue_run_pdfs
 
     run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
 
@@ -3057,14 +3290,12 @@ def download_all_payslips(run_id):
 
     uncached = sum(1 for p in payslips if p.pdf_status != 'generated')
 
-    # Try RQ background generation for uncached PDFs
+    # Try the run's single recoverable RQ batch for uncached PDFs
     if uncached > 0:
-        result = enqueue_batch(run.id, _company_id())
-        if result is not None:
-            batch_id, enqueued = result
-            if enqueued > 0:
-                return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id, run_id=run_id))
-            # enqueued == 0 means all already cached, fall through to ZIP
+        dispatch = enqueue_run_pdfs(run, _company_id())
+        if dispatch.state in ('enqueued', 'active') and dispatch.batch_id and dispatch.job_count > 0:
+            return redirect(url_for('payroll.batch_pdf_status', batch_id=dispatch.batch_id, run_id=run_id))
+        # unavailable/complete: fall through to the inline fallback
 
     # Inline fallback (RQ unavailable or all cached)
     # CAP: 100 payslips max for inline generation in this route.
@@ -3094,7 +3325,20 @@ def download_all_payslips(run_id):
             arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
             zf.write(pdf_path, arcname)
 
-    db.session.commit()
+    # Inline generation recovered the queued work; keep the pending banner
+    # only when some payslips still could not be generated (issue #161).
+    remaining = sum(1 for p in payslips if p.pdf_status != 'generated')
+    if remaining:
+        run.pdf_pending = True
+        db.session.commit()
+    elif run.pdf_batch_id:
+        from payroll_engine.tasks import _reconcile_run_batch
+
+        batch_id = run.pdf_batch_id
+        _reconcile_run_batch(batch_id, run.company_id)
+    else:
+        run.pdf_pending = False
+        db.session.commit()
     memory_file.seek(0)
 
     if skipped:

@@ -902,3 +902,136 @@ def test_removed_default_company_user_can_login_select_remaining_company_and_use
         assert UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['a']).count() == 0
         assert _audit_count(ids['a'], 'company_settings_change') == a_settings_before
         assert _audit_count(ids['b'], 'company_settings_change') == b_settings_before + 1
+
+
+def _login_with_csrf(client, phone):
+    page = client.get('/auth/login')
+    token = _csrf_token_from(page)
+    response = client.post(
+        '/auth/login',
+        data={'login_id': phone, 'password': PASSWORD, 'csrf_token': token},
+    )
+    assert response.status_code == 302
+    return response
+
+
+def _switch_form(html, company_id):
+    for match in re.finditer(r'<form\b[^>]*action="([^"]+)"[^>]*>(.*?)</form>', html, re.S):
+        action, body = match.group(1), match.group(2)
+        if action.endswith(f'/switch-company/{company_id}') or action.endswith(f'/companies/{company_id}/switch'):
+            token_match = re.search(r'name="csrf_token" value="([^"]+)"', body)
+            assert token_match, 'switch form is missing its CSRF token'
+            return action, token_match.group(1)
+    raise AssertionError(f'switch form for company {company_id} not found')
+
+
+def test_rendered_switch_form_with_csrf_keeps_removed_default_user_in_remaining_company(app, client):
+    app.config['WTF_CSRF_ENABLED'] = True
+    with app.app_context():
+        company_a = _make_company('SEC01 CSRF Flow Removed')
+        company_b = _make_company('SEC01 CSRF Flow Kept')
+        actor = _make_user(company_a.id, '911900400', 'owner')
+        target = _make_user(company_a.id, '911900401', 'employee')
+        _make_membership(target.id, company_b.id, 'owner')
+        b_employee = _make_employee(company_b.id, 'SEC01-CF1')
+        b_user = _make_user(company_b.id, '911900402', 'employee')
+        db.session.commit()
+        ids = {
+            'a': company_a.id,
+            'b': company_b.id,
+            'a_name': company_a.name,
+            'b_name': company_b.name,
+            'actor_phone': actor.phone,
+            'target': target.id,
+            'target_phone': target.phone,
+            'b_employee': b_employee.id,
+            'b_user': b_user.id,
+        }
+
+    _login_with_csrf(client, ids['actor_phone'])
+    team_page = client.get('/settings/team')
+    assert team_page.status_code == 200
+    remove_token = _csrf_token_from(team_page)
+    removed = client.post(
+        f'/settings/team/remove/{ids["target"]}',
+        data={'csrf_token': remove_token},
+    )
+    assert removed.status_code == 302
+    assert removed.headers['Location'].endswith('/settings/team')
+
+    with app.app_context():
+        db.session.expire_all()
+        target_user = db.session.get(User, ids['target'])
+        assert target_user.company_id is None
+        assert {company.id for company in target_user.companies} == {ids['b']}
+        assert UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['a']).count() == 0
+
+    assert client.get('/auth/logout').status_code == 302
+    login = _login_with_csrf(client, ids['target_phone'])
+    assert login.headers['Location'] == '/'
+
+    home = client.get('/')
+    assert home.status_code == 302
+    assert home.headers['Location'].endswith('/companies')
+
+    companies = client.get('/companies')
+    assert companies.status_code == 200
+    companies_html = companies.get_data(as_text=True)
+    assert ids['b_name'] in companies_html
+    assert ids['a_name'] not in companies_html
+    assert f'/switch-company/{ids["a"]}' not in companies_html
+    assert f'/companies/{ids["a"]}/switch' not in companies_html
+
+    action, switch_token = _switch_form(companies_html, ids['b'])
+    switch = client.post(action, data={'csrf_token': switch_token})
+    assert switch.status_code == 302
+    assert switch.headers['Location'] == '/'
+    with client.session_transaction() as session:
+        assert session.get('active_company_id') == ids['b']
+
+    dashboard = client.get('/')
+    assert dashboard.status_code == 200
+    assert ids['b_name'] in dashboard.get_data(as_text=True)
+
+    link_page = client.get('/settings/link-employee')
+    assert link_page.status_code == 200
+    link_token = _csrf_token_from(link_page)
+    linked = client.post(
+        '/settings/link-employee',
+        data={
+            'employee_id': ids['b_employee'],
+            'user_id': ids['b_user'],
+            'csrf_token': link_token,
+        },
+    )
+    assert linked.status_code == 302
+    assert linked.headers['Location'].endswith('/settings/team')
+
+    with app.app_context():
+        db.session.expire_all()
+        assert Employee.query.filter_by(company_id=ids['b'], id=ids['b_employee']).one().user_id == ids['b_user']
+        assert _audit_count(ids['b'], 'employee_user_linked') == 1
+        assert _audit_count(ids['a'], 'employee_user_linked') == 0
+        assert db.session.get(User, ids['target']).company_id is None
+        assert db.session.get(Company, ids['a']).name == ids['a_name']
+        assert db.session.get(Company, ids['b']).name == ids['b_name']
+
+    # The removed company stays inaccessible even with a valid CSRF token.
+    assert client.get(f'/switch-company/{ids["a"]}').status_code == 403
+    assert client.post(f'/switch-company/{ids["a"]}', data={'csrf_token': switch_token}).status_code == 403
+    assert client.get(f'/companies/{ids["a"]}/switch').status_code == 403
+
+    with client.session_transaction() as session:
+        session['active_company_id'] = ids['a']
+    assert client.get('/settings/team').status_code == 403
+    assert client.get('/settings/link-employee').status_code == 403
+    stale_home = client.get('/')
+    assert stale_home.status_code == 302
+    assert stale_home.headers['Location'].endswith('/companies')
+
+    with app.app_context():
+        db.session.expire_all()
+        target_user = db.session.get(User, ids['target'])
+        assert target_user.company_id is None
+        assert UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['b']).one().role == 'owner'
+        assert UserCompany.query.filter_by(user_id=ids['target'], company_id=ids['a']).count() == 0

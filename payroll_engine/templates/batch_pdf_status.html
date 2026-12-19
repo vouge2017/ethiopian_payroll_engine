@@ -11,8 +11,12 @@
                 <h3 class="mb-0">PDF Generation</h3>
                 {% if all_done %}
                     <span class="badge bg-success ms-2">Complete</span>
-                {% else %}
+                {% elif queue_state == 'unavailable' %}
+                    <span class="badge bg-secondary ms-2">Pending</span>
+                {% elif queue_state == 'active' %}
                     <span class="badge bg-warning ms-2">In Progress</span>
+                {% else %}
+                    <span class="badge bg-danger ms-2">Needs retry</span>
                 {% endif %}
             </div>
 
@@ -43,7 +47,7 @@
                     <div class="progress mt-3" style="height: 8px;">
                         <div class="progress-bar bg-success" style="width: {{ pct }}%"></div>
                     </div>
-                    <small class="text-muted mt-1 d-block">{{ pct }}% complete</small>
+                    <small class="text-muted mt-1 d-block">{{ status.generated|default(0) }} of {{ status.total }} generated</small>
                 </div>
             </div>
 
@@ -64,11 +68,43 @@
                     </div>
                 </div>
             {% else %}
-                <!-- Auto-refresh notice -->
-                <div class="alert alert-info mb-4">
-                    <i class="bi bi-arrow-clockwise me-2"></i>
-                    This page refreshes automatically every 2 seconds.
-                </div>
+                {% if queue_state == 'active' %}
+                    <!-- Auto-refresh notice -->
+                    <div class="alert alert-info mb-4">
+                        <i class="bi bi-arrow-clockwise me-2"></i>
+                        This page refreshes automatically every 2 seconds.
+                    </div>
+                {% elif queue_state == 'unavailable' %}
+                    <div class="alert alert-warning mb-4" role="alert" id="pdf-queue-unavailable">
+                        <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>
+                        <strong>Generation status cannot be verified right now.</strong>
+                        Nothing was lost; the batch stays pending. Retry once the service is reachable.
+                    </div>
+                {% else %}
+                    <div class="alert alert-danger mb-4" role="alert" id="pdf-batch-failed">
+                        <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>
+                        <strong>PDF generation stopped before every payslip was generated.</strong>
+                        Retry to reuse this batch and regenerate the missing payslips.
+                    </div>
+                {% endif %}
+                {% if can_retry %}
+                    <div class="card mb-4">
+                        <div class="card-body text-center">
+                            <form method="POST" action="{{ url_for('payroll.retry_pdf_batch', run_id=run_id) }}" class="d-inline">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-warning btn-lg">
+                                    <i class="bi bi-arrow-repeat me-1"></i>Retry
+                                </button>
+                            </form>
+                            {% if run_id %}
+                            <a href="{{ url_for('payroll.payroll_run_detail', run_id=run_id) }}"
+                               class="btn btn-outline-secondary btn-lg ms-2">
+                                Back to Run
+                            </a>
+                            {% endif %}
+                        </div>
+                    </div>
+                {% endif %}
             {% endif %}
 
             <!-- Individual jobs -->
@@ -122,7 +158,7 @@
     </div>
 </div>
 
-{% if not all_done %}
+{% if auto_refresh %}
 <!-- Auto-refresh script -->
 <script nonce="{{ csp_nonce }}">
     setTimeout(function() { location.reload(); }, 2000);

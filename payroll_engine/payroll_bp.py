@@ -53,7 +53,7 @@ from payroll_engine.models import (
 )
 from payroll_engine.narrative import generate_narrative
 from payroll_engine.payroll import calculate_payroll
-from payroll_engine.pdf import _ensure_pdf
+from payroll_engine.pdf import _ensure_pdf, pdf_file_is_readable
 from payroll_engine.security import log_and_flash_error, prevent_csv_injection
 from payroll_engine.services.payroll_workflow import (
     build_period_string,
@@ -2822,6 +2822,67 @@ def export_payslips():
     )
 
 
+def _payslip_archive_name(payslip, used_names):
+    emp = payslip.employee
+    if emp:
+        arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
+    else:
+        arcname = f'payslip_{payslip.id}.pdf'
+    if arcname in used_names:
+        arcname = f'payslip_{payslip.id}_{arcname}'
+    used_names.add(arcname)
+    return arcname
+
+
+def _build_complete_payslip_zip(payslips):
+    """Return (zip_bytes_io, []) only when every payslip has a readable PDF.
+
+    Missing or unreadable files (for example after a restart with an empty
+    upload folder) are regenerated from the stored payslip snapshot. If any
+    payslip cannot be generated or read, no partial ZIP is returned.
+    """
+    entries = []
+    failures = []
+    used_names = set()
+    for payslip in payslips:
+        emp = payslip.employee
+        if not emp:
+            payslip.pdf_status = 'failed'
+            failures.append((payslip, 'Employee not found for payslip'))
+            continue
+        try:
+            if pdf_file_is_readable(payslip.pdf_file_path):
+                pdf_path = payslip.pdf_file_path
+                if payslip.pdf_status != 'generated':
+                    payslip.pdf_status = 'generated'
+            else:
+                with db.session.begin_nested():
+                    pdf_path = _ensure_pdf(payslip, emp)
+            if not pdf_file_is_readable(pdf_path):
+                raise RuntimeError('Generated PDF file is missing or unreadable')
+            with open(pdf_path, 'rb') as handle:
+                data = handle.read()
+            if not data.startswith(b'%PDF-'):
+                raise RuntimeError('Generated PDF file is not a readable PDF')
+        except Exception as exc:
+            payslip.pdf_status = 'failed'
+            failures.append((payslip, str(exc)[:500]))
+            continue
+        entries.append((_payslip_archive_name(payslip, used_names), data))
+
+    if failures or len(entries) != len(payslips):
+        if not failures:
+            failures.append((None, 'Not every payslip produced a PDF'))
+        return None, failures
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for arcname, data in entries:
+            zf.writestr(arcname, data)
+    buffer.seek(0)
+    return buffer, []
+
+
 @payroll_bp.route('/payroll/payslips/batch')
 @login_required
 @role_required('owner', 'accountant')
@@ -2848,6 +2909,9 @@ def batch_payslips():
         flash('No payslips found for this run.', 'warning')
         return redirect(url_for('payroll.payroll_runs'))
 
+    # Status-only count: a missing file for a 'generated' payslip is a stale
+    # cache and is regenerated inline by the ZIP builder below, so a restart
+    # with an empty upload folder still returns the full ZIP directly.
     uncached = sum(1 for ps in payslips if ps.pdf_status != 'generated')
 
     # Try the run's single recoverable RQ batch for uncached PDFs
@@ -2870,28 +2934,35 @@ def batch_payslips():
         )
         return redirect(url_for('payroll.payroll_runs'))
 
-    zip_buffer = io.BytesIO()
-    skipped = 0
-    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for ps in payslips:
-            emp = ps.employee
-            if not emp:
-                continue
-            try:
-                pdf_path = _ensure_pdf(ps, emp)
-            except Exception:
-                skipped += 1
-                continue
-            arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
-            zf.write(pdf_path, arcname)
+    zip_buffer, failures = _build_complete_payslip_zip(payslips)
+
+    if failures:
+        from payroll_engine.tasks import _reconcile_run_batch
+
+        run.pdf_pending = True
+        if run.pdf_batch_id:
+            _reconcile_run_batch(run.pdf_batch_id, run.company_id)
+        else:
+            db.session.commit()
+        flash(
+            f'{len(failures)} of {len(payslips)} payslip PDF(s) could not be generated. '
+            f'No ZIP was downloaded; retry generation.',
+            'danger',
+        )
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
     # Inline generation recovered the queued work; keep the pending banner
     # only when some payslips still could not be generated (issue #161).
-    remaining = sum(1 for ps in payslips if ps.pdf_status != 'generated')
+    remaining = sum(1 for ps in payslips if not pdf_file_is_readable(ps.pdf_file_path))
     if remaining:
         run.pdf_pending = True
         db.session.commit()
-    elif run.pdf_batch_id:
+        flash(
+            f'{remaining} of {len(payslips)} payslip PDF(s) are not readable. No ZIP was downloaded; retry generation.',
+            'danger',
+        )
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+    if run.pdf_batch_id:
         from payroll_engine.tasks import _reconcile_run_batch
 
         batch_id = run.pdf_batch_id
@@ -2899,10 +2970,6 @@ def batch_payslips():
     else:
         run.pdf_pending = False
         db.session.commit()
-    zip_buffer.seek(0)
-
-    if skipped:
-        flash(f'{skipped} PDF(s) failed to generate and were excluded from the ZIP.', 'warning')
 
     company = db.session.get(Company, _company_id())
     filename = f'payslips_{company.name.replace(" ", "_")}_{run.run_date.strftime("%Y%m")}.zip'
@@ -3184,17 +3251,39 @@ def filing_workspace(run_id):
 def batch_pdf_status(batch_id):
     """Show PDF generation progress for a batch.
 
-    Returns HTML page with auto-refresh (polls itself every 2s).
-    Once all jobs are done, shows download link.
+    Returns HTML page with auto-refresh while the queue job is active.
+    Once every payslip is generated, shows download link; when the queue
+    reports failure/abandonment shows the existing Retry action.
     """
-    from payroll_engine.tasks import get_batch_jobs, get_batch_status
+    from payroll_engine.tasks import get_batch_jobs, get_batch_queue_state, get_batch_status
 
-    status = get_batch_status(batch_id, company_id=_company_id())
-    jobs = get_batch_jobs(batch_id, company_id=_company_id())
+    cid = _company_id()
+    status = get_batch_status(batch_id, company_id=cid)
+    jobs = get_batch_jobs(batch_id, company_id=cid)
 
-    run_id = request.args.get('run_id', type=int)
+    requested_run_id = request.args.get('run_id', type=int)
+    run = None
+    if requested_run_id is not None:
+        run = PayrollRun.query.filter_by(id=requested_run_id, company_id=cid).first()
+    if run is None:
+        run = PayrollRun.query.filter_by(company_id=cid, pdf_batch_id=batch_id).first()
+    if run is None and jobs:
+        run = (
+            PayrollRun.query.join(Payslip, Payslip.payroll_run_id == PayrollRun.id)
+            .filter(PayrollRun.company_id == cid, Payslip.id.in_([j['payslip_id'] for j in jobs]))
+            .first()
+        )
+    run_id = run.id if run else None
 
-    all_done = status.get('queued', 0) == 0 and status.get('running', 0) == 0
+    total = status.get('total', 0)
+    generated = status.get('generated', 0)
+    failed = status.get('failed', 0)
+    queued = status.get('queued', 0)
+    running = status.get('running', 0)
+    all_done = total > 0 and generated == total and failed == 0 and queued == 0 and running == 0
+    queue_state = get_batch_queue_state(batch_id)
+    can_retry = bool(run_id and not all_done and queue_state != 'active')
+    auto_refresh = bool(not all_done and queue_state == 'active')
 
     return render_template(
         'batch_pdf_status.html',
@@ -3203,55 +3292,86 @@ def batch_pdf_status(batch_id):
         jobs=jobs,
         all_done=all_done,
         run_id=run_id,
+        queue_state=queue_state,
+        can_retry=can_retry,
+        auto_refresh=auto_refresh,
     )
 
 
 @payroll_bp.route('/payroll/batch-pdf/<batch_id>/download')
 @login_required
 def batch_pdf_download(batch_id):
-    """Download the ZIP for a completed batch.
+    """Download the complete ZIP for a batch.
 
-    Assembles ZIP from all generated PDFs in the batch.
+    Missing or unreadable PDFs (for example after a restart with an empty
+    upload folder) are regenerated from the stored payslip snapshot. If any
+    payslip cannot be produced, no partial ZIP is sent.
     """
-    from payroll_engine.tasks import get_batch_jobs
+    from payroll_engine.models import PayslipGenerationJob
+    from payroll_engine.tasks import _reconcile_run_batch, get_batch_jobs
 
-    jobs = get_batch_jobs(batch_id, company_id=_company_id())
+    cid = _company_id()
+    jobs = get_batch_jobs(batch_id, company_id=cid)
     if not jobs:
         flash('Batch not found.', 'danger')
         return redirect(url_for('payroll.payroll_runs'))
 
-    # Only include successfully generated PDFs
-    generated_jobs = [j for j in jobs if j['status'] == 'generated']
-    if not generated_jobs:
-        flash('No PDFs were generated in this batch.', 'warning')
+    payslip_ids = [j['payslip_id'] for j in jobs]
+    rows = Payslip.query.filter(Payslip.company_id == cid, Payslip.id.in_(payslip_ids)).all()
+    payslips_by_id = {ps.id: ps for ps in rows}
+    payslips = [payslips_by_id[pid] for pid in payslip_ids if pid in payslips_by_id]
+    run = PayrollRun.query.filter_by(company_id=cid, pdf_batch_id=batch_id).first()
+    if run is None and payslips:
+        run = PayrollRun.query.filter_by(company_id=cid, id=payslips[0].payroll_run_id).first()
+
+    if len(payslips) != len(jobs) or not payslips:
+        flash(
+            'Some payslip records for this batch are missing. No ZIP was downloaded; retry generation.',
+            'danger',
+        )
+        if run is not None:
+            run.pdf_pending = True
+            db.session.commit()
+            return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id, run_id=run.id))
         return redirect(url_for('payroll.payroll_runs'))
 
-    memory_file = io.BytesIO()
-    skipped = 0
-    with zipfile.ZipFile(memory_file, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for j in generated_jobs:
-            payslip = Payslip.query.filter_by(id=j['payslip_id'], company_id=_company_id()).first()
-            if not payslip or not payslip.pdf_file_path or not os.path.exists(payslip.pdf_file_path):
-                skipped += 1
+    zip_buffer, failures = _build_complete_payslip_zip(payslips)
+    if failures:
+        for failed_payslip, message in failures:
+            if failed_payslip is None:
                 continue
-            emp = payslip.employee
-            arcname = (
-                f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf' if emp else f'payslip_{payslip.id}.pdf'
-            )
-            zf.write(payslip.pdf_file_path, arcname)
+            job = PayslipGenerationJob.query.filter_by(
+                company_id=cid, batch_id=batch_id, payslip_id=failed_payslip.id
+            ).first()
+            if job is not None:
+                job.status = 'failed'
+                job.error_message = str(message)[:500]
+        if run is not None:
+            run.pdf_pending = True
+            if run.pdf_batch_id == batch_id:
+                _reconcile_run_batch(batch_id, cid)
+            else:
+                db.session.commit()
+        else:
+            db.session.commit()
+        flash(
+            f'{len(failures)} of {len(payslips)} payslip PDF(s) could not be generated. '
+            f'No ZIP was downloaded; retry generation.',
+            'danger',
+        )
+        if run is not None:
+            return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id, run_id=run.id))
+        return redirect(url_for('payroll.payroll_runs'))
 
-    memory_file.seek(0)
-
-    failed_count = sum(1 for j in jobs if j['status'] == 'failed')
-    if failed_count:
-        flash(f'{failed_count} PDF(s) failed to generate and were excluded from the ZIP.', 'warning')
-    if skipped:
-        flash(f'{skipped} PDF file(s) missing from disk.', 'warning')
+    if run is not None and run.pdf_batch_id == batch_id:
+        _reconcile_run_batch(batch_id, cid)
+    else:
+        db.session.commit()
 
     filename = f'payslips_batch_{batch_id[:8]}.zip'
     return send_file(
-        memory_file,
-        mimetype='zip',
+        zip_buffer,
+        mimetype='application/zip',
         as_attachment=True,
         download_name=filename,
     )
@@ -3267,7 +3387,14 @@ def batch_pdf_status_json(batch_id):
     from payroll_engine.tasks import get_batch_status
 
     status = get_batch_status(batch_id, company_id=_company_id())
-    status['all_done'] = status.get('queued', 0) == 0 and status.get('running', 0) == 0
+    total = status.get('total', 0)
+    status['all_done'] = bool(
+        total > 0
+        and status.get('generated', 0) == total
+        and status.get('failed', 0) == 0
+        and status.get('queued', 0) == 0
+        and status.get('running', 0) == 0
+    )
     return jsonify(status)
 
 
@@ -3277,7 +3404,9 @@ def batch_pdf_status_json(batch_id):
 def download_all_payslips(run_id):
     """Download all payslips for a run as a ZIP file.
 
-    Tries RQ background generation first; falls back to inline.
+    Tries RQ background generation first; falls back to inline. Never sends a
+    partial ZIP: if any payslip PDF cannot be produced, the route refuses the
+    download and leaves the run pending for a retry.
     """
     from payroll_engine.tasks import enqueue_run_pdfs
 
@@ -3288,6 +3417,8 @@ def download_all_payslips(run_id):
         flash('No payslips found for this run.', 'warning')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
 
+    # Status-only count: missing files for 'generated' payslips are
+    # regenerated inline by the ZIP builder below.
     uncached = sum(1 for p in payslips if p.pdf_status != 'generated')
 
     # Try the run's single recoverable RQ batch for uncached PDFs
@@ -3308,30 +3439,36 @@ def download_all_payslips(run_id):
             'warning',
         )
 
-    memory_file = io.BytesIO()
-    generated = 0
-    skipped = 0
-    with zipfile.ZipFile(memory_file, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for p in payslips:
-            emp = p.employee
-            if not emp:
-                continue
-            try:
-                pdf_path = _ensure_pdf(p, emp)
-                generated += 1
-            except Exception:
-                skipped += 1
-                continue
-            arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
-            zf.write(pdf_path, arcname)
+    zip_buffer, failures = _build_complete_payslip_zip(payslips)
+    if failures:
+        from payroll_engine.tasks import _reconcile_run_batch
+
+        run.pdf_pending = True
+        if run.pdf_batch_id:
+            _reconcile_run_batch(run.pdf_batch_id, run.company_id)
+        else:
+            db.session.commit()
+        flash(
+            f'{len(failures)} of {len(payslips)} payslip PDF(s) could not be generated. '
+            f'No ZIP was downloaded; retry generation.',
+            'danger',
+        )
+        if run.pdf_batch_id:
+            return redirect(url_for('payroll.batch_pdf_status', batch_id=run.pdf_batch_id, run_id=run.id))
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
     # Inline generation recovered the queued work; keep the pending banner
     # only when some payslips still could not be generated (issue #161).
-    remaining = sum(1 for p in payslips if p.pdf_status != 'generated')
+    remaining = sum(1 for p in payslips if not pdf_file_is_readable(p.pdf_file_path))
     if remaining:
         run.pdf_pending = True
         db.session.commit()
-    elif run.pdf_batch_id:
+        flash(
+            f'{remaining} of {len(payslips)} payslip PDF(s) are not readable. No ZIP was downloaded; retry generation.',
+            'danger',
+        )
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+    if run.pdf_batch_id:
         from payroll_engine.tasks import _reconcile_run_batch
 
         batch_id = run.pdf_batch_id
@@ -3339,13 +3476,12 @@ def download_all_payslips(run_id):
     else:
         run.pdf_pending = False
         db.session.commit()
-    memory_file.seek(0)
-
-    if skipped:
-        flash(f'{skipped} PDF(s) failed to generate and were excluded from the ZIP.', 'warning')
 
     return send_file(
-        memory_file, mimetype='zip', as_attachment=True, download_name=f'payslips_run_{run_id}_{run.run_date}.zip'
+        zip_buffer,
+        mimetype='application/zip',
+        as_attachment=True,
+        download_name=f'payslips_run_{run_id}_{run.run_date}.zip',
     )
 
 

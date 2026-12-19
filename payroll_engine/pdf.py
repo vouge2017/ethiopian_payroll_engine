@@ -59,6 +59,19 @@ def _ensure_font():
 _ensure_font()
 
 
+def pdf_file_is_readable(path):
+    """Return True when *path* is a non-empty PDF file we can serve."""
+    if not path:
+        return False
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) < 5:
+            return False
+        with open(path, 'rb') as handle:
+            return handle.read(5) == b'%PDF-'
+    except OSError:
+        return False
+
+
 def _ensure_pdf(payslip, emp, company_info=None):
     """Ensure a payslip has a generated PDF. Returns the file path.
 
@@ -69,8 +82,8 @@ def _ensure_pdf(payslip, emp, company_info=None):
     """
     from payroll_engine import db
 
-    # Fast path: already generated and file exists
-    if payslip.pdf_status == 'generated' and payslip.pdf_file_path and os.path.exists(payslip.pdf_file_path):
+    # Fast path: already generated and the file is present and readable.
+    if payslip.pdf_status == 'generated' and pdf_file_is_readable(payslip.pdf_file_path):
         return payslip.pdf_file_path
 
     # Try to claim the 'generating' state (race-condition guard)
@@ -92,7 +105,7 @@ def _ensure_pdf(payslip, emp, company_info=None):
 
         for _ in range(50):  # Up to 5 seconds
             db.session.expire(payslip)
-            if payslip.pdf_status == 'generated' and payslip.pdf_file_path:
+            if payslip.pdf_status == 'generated' and pdf_file_is_readable(payslip.pdf_file_path):
                 return payslip.pdf_file_path
             if payslip.pdf_status == 'failed':
                 raise RuntimeError(f'PDF generation previously failed for payslip {payslip.id}')
@@ -155,6 +168,8 @@ def _ensure_pdf(payslip, emp, company_info=None):
             current_app.config['UPLOAD_FOLDER'], 'payslips', str(payslip.company_id), str(payslip.payroll_run_id)
         )
         pdf_path = generate_payslip(emp_data, company=company_info, output_dir=output_dir, file_key=str(payslip.id))
+        if not pdf_file_is_readable(pdf_path):
+            raise RuntimeError('Generated payslip PDF is missing or unreadable')
         payslip.pdf_file_path = pdf_path
         payslip.pdf_status = 'generated'
         db.session.flush()

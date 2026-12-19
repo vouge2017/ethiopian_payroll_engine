@@ -16,6 +16,7 @@ Two employees:
 
 import csv
 import io
+import os
 from datetime import date
 from decimal import Decimal
 
@@ -259,7 +260,11 @@ def _generate_everything(client, ctx):
         captured[emp_data['id']] = {
             k: emp_data.get(k) for k in ('basic', 'allowances', 'gross', 'tax', 'net', 'taxable')
         }
-        return '/tmp/fake.pdf'
+        os.makedirs(output_dir, exist_ok=True)
+        path = os.path.join(output_dir, f'fake_{file_key}.pdf')
+        with open(path, 'wb') as handle:
+            handle.write(b'%PDF-1.4\n% synthetic test payslip\n')
+        return path
 
     original = pdf_mod.generate_payslip
     pdf_mod.generate_payslip = _fake_generate
@@ -289,7 +294,8 @@ def _raise_salaries(ctx):
     db.session.commit()
 
 
-def test_locked_month_reports_unchanged_after_salary_change(client, locked_month):
+def test_locked_month_reports_unchanged_after_salary_change(client, locked_month, app, tmp_path):
+    app.config['UPLOAD_FOLDER'] = str(tmp_path)
     ctx = locked_month
     engine_ps, legacy_ps = _payslips(ctx)
     approved = {

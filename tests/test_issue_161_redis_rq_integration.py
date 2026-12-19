@@ -1,7 +1,7 @@
 """Issue #161 real Redis + RQ worker proof (opt-in, disposable services only).
 
 Run with:
-    TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/issue161_test \
+    TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:54329/issue161_test \
     ISSUE161_REDIS_URL=redis://127.0.0.1:6399/0 python -m pytest \
         tests/test_issue_161_redis_rq_integration.py -q
 
@@ -15,12 +15,24 @@ PostgreSQL database when TEST_DATABASE_URL is set):
   set of generated PDFs
 - an RQ job timeout propagates (not swallowed), leaves the batch pending, and
   a retry reuses the same batch and job rows and completes
+- a slow live job is not replaced while the queue reports it started, nor
+  while its queue state cannot be verified
+- an interrupted job is retried only after queue maintenance records it as
+  failed/abandoned; overlapping retries reuse the same batch and enqueue once
+- after a restart with an empty upload folder, both download endpoints return
+  all 10 readable PDFs (parsed with pypdf)
 """
 
+import io
 import os
+import shutil
+import subprocess
+import sys
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -532,3 +544,524 @@ def test_concurrent_retries_create_one_batch_one_rq_job_and_one_set_of_pdfs(proo
         assert len({ps.pdf_file_path for ps in payslips}) == len(CASES)
         assert all(ps.pdf_file_path and os.path.exists(ps.pdf_file_path) for ps in payslips)
     assert len(real_queue) == 0
+
+
+def _normalize_job_status(job):
+    status = job.get_status(refresh=True)
+    value = getattr(status, 'value', status)
+    return str(value).strip().lower()
+
+
+def _assert_ten_readable_pdfs_in_zip(response):
+    from pypdf import PdfReader
+
+    assert response.status_code == 200
+    assert response.mimetype == 'application/zip'
+    assert 'attachment' in response.headers.get('Content-Disposition', '')
+    with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+        names = archive.namelist()
+        assert len(names) == len(CASES) == 10
+        assert len(set(names)) == 10
+        assert all(name.endswith('.pdf') for name in names)
+        for name in names:
+            raw = archive.read(name)
+            assert raw.startswith(b'%PDF-')
+            reader = PdfReader(io.BytesIO(raw))
+            assert len(reader.pages) >= 1
+            text = reader.pages[0].extract_text() or ''
+            assert 'Payslip' in text
+            assert 'NET PAY' in text.upper()
+
+
+def test_real_redis_slow_live_job_is_not_replaced(proof_app, monkeypatch):
+    from rq import Queue, SimpleWorker
+
+    import payroll_engine.pdf as pdf_module
+    import payroll_engine.tasks as tasks
+
+    app, _uri, _upload, conn = proof_app
+    client, cid, uid, rid, approval = _review_month(app)
+    _approve(app, client, cid, approval)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        assert batch_id
+        rq_job_id = f'run-pdfs-{batch_id}'
+        rows = (
+            PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id)
+            .order_by(PayslipGenerationJob.id)
+            .all()
+        )
+        assert len(rows) == len(CASES)
+        original_job_ids = sorted(job.id for job in rows)
+
+    real_queue = Queue('pdf_generation', connection=conn)
+    enqueue_calls = []
+
+    class RecordingQueue:
+        def fetch_job(self, job_id):
+            return real_queue.fetch_job(job_id)
+
+        def enqueue(self, *args, **kwargs):
+            enqueue_calls.append((args, kwargs))
+            return real_queue.enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, '_rq_queue', RecordingQueue())
+
+    started = threading.Event()
+    release = threading.Event()
+    real_generate = pdf_module.generate_payslip
+
+    def blocked_generate(*args, **kwargs):
+        started.set()
+        if not release.wait(timeout=30):
+            raise RuntimeError('test did not release blocked PDF generation')
+        return real_generate(*args, **kwargs)
+
+    monkeypatch.setattr(pdf_module, 'generate_payslip', blocked_generate)
+
+    controller_errors = []
+    observations = {}
+
+    def controller():
+        try:
+            assert started.wait(timeout=30), 'worker never reached PDF generation'
+            with app.app_context():
+                run = db.session.get(PayrollRun, rid)
+                assert run.pdf_batch_id == batch_id
+                assert run.pdf_pending is True
+                rows = (
+                    PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id)
+                    .order_by(PayslipGenerationJob.id)
+                    .all()
+                )
+                assert sorted(job.id for job in rows) == original_job_ids
+                statuses = {job.id: job.status for job in rows}
+                assert list(statuses.values()).count('running') == 1
+                assert sum(1 for status in statuses.values() if status == 'queued') == len(CASES) - 1
+                snapshot = {
+                    'statuses': dict(statuses),
+                    'payslip_statuses': {
+                        ps.id: ps.pdf_status for ps in Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+                    },
+                }
+
+            live_queue = Queue('pdf_generation', connection=conn)
+            live_job = live_queue.fetch_job(rq_job_id)
+            assert live_job is not None
+            assert _normalize_job_status(live_job) in ('started', 'busy')
+
+            retry_client = client_for(app, cid, uid)
+            for _ in range(2):
+                response = retry_client.post(f'/payroll/{rid}/retry-pdfs')
+                assert response.status_code == 302
+                assert f'/payroll/batch-pdf/{batch_id}/status?run_id={rid}' in response.headers['Location']
+            assert enqueue_calls == []
+
+            progress = retry_client.get(f'/payroll/batch-pdf/{batch_id}/status')
+            assert progress.status_code == 200
+            html = progress.get_data(as_text=True)
+            assert 'In Progress' in html
+            assert 'Download ZIP' not in html
+            assert 'location.reload' in html
+            assert f'/payroll/{rid}/retry-pdfs' not in html
+
+            # Redis read failure: queue state cannot be verified. Keep the
+            # committed batch and the running rows exactly as the worker owns
+            # them; do not enqueue a replacement.
+            class UnreadableQueue:
+                def fetch_job(self, job_id):
+                    raise RuntimeError('synthetic redis read failure')
+
+                def enqueue(self, *args, **kwargs):
+                    enqueue_calls.append((args, kwargs))
+                    raise AssertionError('unverified queue state must not enqueue a replacement')
+
+            monkeypatch.setattr(tasks, '_rq_queue', UnreadableQueue())
+            response = retry_client.post(f'/payroll/{rid}/retry-pdfs')
+            assert response.status_code == 302
+            assert response.headers['Location'].endswith(f'/payroll/runs/{rid}')
+            assert enqueue_calls == []
+
+            with app.app_context():
+                run = db.session.get(PayrollRun, rid)
+                rows = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+                assert run.pdf_batch_id == batch_id
+                assert run.pdf_pending is True
+                assert sorted(job.id for job in rows) == original_job_ids
+                assert {job.id: job.status for job in rows} == snapshot['statuses']
+                assert {
+                    ps.id: ps.pdf_status for ps in Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+                } == snapshot['payslip_statuses']
+            observations['checked'] = True
+        except BaseException as exc:  # pragma: no cover - proof failure path
+            import traceback
+
+            controller_errors.append((exc, traceback.format_exc()))
+        finally:
+            release.set()
+
+    worker = SimpleWorker([real_queue], connection=conn)
+    controller_thread = threading.Thread(target=controller, daemon=True)
+    controller_thread.start()
+    try:
+        worked = worker.work(burst=True)
+    finally:
+        release.set()
+        controller_thread.join(timeout=60)
+    assert not controller_thread.is_alive(), 'controller thread did not finish'
+    if controller_errors:
+        exc, formatted = controller_errors[0]
+        raise AssertionError(f'controller assertions failed:\n{formatted}') from exc
+    assert observations.get('checked') is True
+    assert worked is True
+    assert enqueue_calls == []
+
+    from pypdf import PdfReader
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_pending is False
+        assert run.pdf_batch_id is None
+        rows = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(job.id for job in rows) == original_job_ids
+        assert {job.status for job in rows} == {'generated'}
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+        assert len(payslips) == len(CASES)
+        assert {ps.pdf_status for ps in payslips} == {'generated'}
+        for payslip in payslips:
+            assert payslip.pdf_file_path and os.path.exists(payslip.pdf_file_path)
+            assert len(PdfReader(payslip.pdf_file_path).pages) >= 1
+    assert len(real_queue) == 0
+
+
+def test_real_redis_interrupted_job_retried_after_queue_records_abandoned(proof_app, monkeypatch, tmp_path):
+    from pypdf import PdfReader
+    from rq import Queue, SimpleWorker
+    from rq.registry import StartedJobRegistry
+
+    import payroll_engine.tasks as tasks
+
+    app, uri, upload_dir, conn = proof_app
+    if not uri.startswith('postgresql'):
+        pytest.skip('Abandoned-job concurrent retry proof requires disposable PostgreSQL via TEST_DATABASE_URL')
+
+    redis_url = _redis_url()
+    client, cid, uid, rid, approval = _review_month(app)
+    _approve(app, client, cid, approval)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        assert batch_id
+        rq_job_id = f'run-pdfs-{batch_id}'
+        original_job_ids = sorted(
+            job.id for job in PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        )
+
+    real_queue = Queue('pdf_generation', connection=conn)
+    marker = tmp_path / 'stalled-worker.marker'
+    project_root = Path(__file__).resolve().parents[1]
+    child_script = """
+import os
+import pathlib
+import time
+
+import redis
+from rq import Queue, SimpleWorker
+
+import payroll_engine.pdf as pdf_module
+
+marker = pathlib.Path(os.environ['PROOF_STALL_MARKER'])
+
+
+def stalled_generate(*args, **kwargs):
+    marker.write_text('started', encoding='utf-8')
+    time.sleep(300)
+    raise RuntimeError('stalled worker should have been interrupted')
+
+
+pdf_module.generate_payslip = stalled_generate
+
+
+class ShortTtlWorker(SimpleWorker):
+    # Accelerate the started-job registry expiry without changing the app: the
+    # real RQ maintenance cleanup still marks the expired job failed/abandoned.
+    def get_heartbeat_ttl(self, job):
+        return 1
+
+
+conn = redis.from_url(os.environ['REDIS_URL'])
+queue = Queue('pdf_generation', connection=conn)
+ShortTtlWorker([queue], connection=conn).work(burst=True)
+"""
+    child_env = os.environ.copy()
+    child_env.update(
+        FLASK_ENV='testing',
+        DATABASE_URL=uri,
+        UPLOAD_FOLDER=str(upload_dir),
+        REDIS_URL=redis_url,
+        RQ_REDIS_URL=redis_url,
+        PROOF_STALL_MARKER=str(marker),
+    )
+    process = subprocess.Popen(
+        [sys.executable, '-c', child_script],
+        cwd=str(project_root),
+        env=child_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.time() + 30
+        while not marker.exists():
+            if process.poll() is not None:
+                stdout, stderr = process.communicate(timeout=5)
+                raise AssertionError(
+                    f'worker exited before stalling rc={process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}'
+                )
+            if time.time() > deadline:
+                raise AssertionError('worker never reached stalled PDF generation')
+            time.sleep(0.05)
+        process.kill()
+        process.communicate(timeout=10)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=10)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        rows = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(job.id for job in rows) == original_job_ids
+        statuses = {job.id: job.status for job in rows}
+        assert list(statuses.values()).count('running') == 1
+        assert sum(1 for status in statuses.values() if status == 'queued') == len(CASES) - 1
+
+    # The worker process is gone. Once its started-registry lease expires, the
+    # queue job still reports "started" until a worker runs maintenance, so an
+    # age/missing-heartbeat retry must not replace it.
+    deadline = time.time() + 10
+    while rq_job_id not in StartedJobRegistry(queue=real_queue).get_expired_job_ids():
+        assert time.time() < deadline, 'started-job registry entry did not expire'
+        time.sleep(0.1)
+    stuck_job = real_queue.fetch_job(rq_job_id)
+    assert stuck_job is not None
+    assert _normalize_job_status(stuck_job) in ('started', 'busy')
+
+    enqueue_calls = []
+    enqueue_lock = threading.Lock()
+
+    class RecordingQueue:
+        def fetch_job(self, job_id):
+            return real_queue.fetch_job(job_id)
+
+        def enqueue(self, *args, **kwargs):
+            with enqueue_lock:
+                enqueue_calls.append((args, kwargs))
+            return real_queue.enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, '_rq_queue', RecordingQueue())
+    retry_client = client_for(app, cid, uid)
+    still_started = retry_client.post(f'/payroll/{rid}/retry-pdfs')
+    assert still_started.status_code == 302
+    assert enqueue_calls == []
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        rows = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert {job.id: job.status for job in rows} == statuses
+    page = retry_client.get(f'/payroll/batch-pdf/{batch_id}/status')
+    html = page.get_data(as_text=True)
+    assert 'In Progress' in html
+    assert 'Download ZIP' not in html
+    assert f'/payroll/{rid}/retry-pdfs' not in html
+
+    # A fresh worker's startup maintenance records the expired job failed with
+    # AbandonedJobError.
+    reaper = SimpleWorker([real_queue], connection=conn)
+    assert reaper.work(burst=True) is False
+    failed_job = real_queue.fetch_job(rq_job_id)
+    assert failed_job is not None
+    assert _normalize_job_status(failed_job) == 'failed'
+    latest = failed_job.latest_result()
+    exc_text = (latest.exc_string or '') if latest is not None else ''
+    assert 'AbandonedJobError' in exc_text, exc_text
+
+    page = retry_client.get(f'/payroll/batch-pdf/{batch_id}/status')
+    html = page.get_data(as_text=True)
+    assert 'Needs retry' in html
+    assert f'/payroll/{rid}/retry-pdfs' in html
+    assert 'Download ZIP' not in html
+    assert 'location.reload' not in html
+
+    # Two simultaneous retries after queue-confirmed abandonment reuse the same
+    # batch/job rows and enqueue exactly one replacement job.
+    class SlowRecordingQueue:
+        def fetch_job(self, job_id):
+            return real_queue.fetch_job(job_id)
+
+        def enqueue(self, *args, **kwargs):
+            with enqueue_lock:
+                enqueue_calls.append((args, kwargs))
+            time.sleep(0.5)
+            return real_queue.enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(tasks, '_rq_queue', SlowRecordingQueue())
+    clients = (client, client_for(app, cid, uid))
+    barrier = threading.Barrier(2)
+
+    def retry_route(retry_api_client):
+        barrier.wait(timeout=15)
+        return retry_api_client.post(f'/payroll/{rid}/retry-pdfs')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(retry_route, each_client) for each_client in clients]
+        responses = [future.result(timeout=30) for future in futures]
+
+    expected_location = f'/payroll/batch-pdf/{batch_id}/status?run_id={rid}'
+    assert all(response.status_code == 302 for response in responses)
+    locations = [response.headers['Location'] for response in responses]
+    assert all(location.endswith(expected_location) for location in locations), (locations, enqueue_calls)
+    assert len(enqueue_calls) == 1, enqueue_calls
+    call_args, call_kwargs = enqueue_calls[0]
+    assert call_args == ('payroll_engine.tasks.generate_run_pdfs', batch_id, cid)
+    assert call_kwargs['job_id'] == rq_job_id
+    assert len(real_queue) == 1
+    retried_job = real_queue.fetch_job(rq_job_id)
+    assert retried_job is not None
+    assert _normalize_job_status(retried_job) == 'queued'
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        rows = (
+            PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id)
+            .order_by(PayslipGenerationJob.id)
+            .all()
+        )
+        assert sorted(job.id for job in rows) == original_job_ids
+        assert len(rows) == len(CASES)
+        assert {job.status for job in rows} == {'queued'}
+        assert {job.rq_job_id for job in rows} == {rq_job_id}
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+        assert len(payslips) == len(CASES)
+        assert {ps.pdf_status for ps in payslips} == {'not_generated'}
+
+    monkeypatch.setattr(tasks, '_rq_queue', real_queue)
+    worker = SimpleWorker([real_queue], connection=conn)
+    assert worker.work(burst=True) is True
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_pending is False
+        assert run.pdf_batch_id is None
+        rows = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(job.id for job in rows) == original_job_ids
+        assert {job.status for job in rows} == {'generated'}
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+        assert {ps.pdf_status for ps in payslips} == {'generated'}
+        assert len(list(upload_dir.rglob('*.pdf'))) == len(CASES)
+        for payslip in payslips:
+            assert payslip.pdf_file_path and os.path.exists(payslip.pdf_file_path)
+            reader = PdfReader(payslip.pdf_file_path)
+            assert len(reader.pages) >= 1
+            assert 'Payslip' in (reader.pages[0].extract_text() or '')
+    assert len(real_queue) == 0
+    page = retry_client.get(f'/payroll/batch-pdf/{batch_id}/status')
+    html = page.get_data(as_text=True)
+    assert 'Complete' in html
+    assert 'Download ZIP' in html
+
+
+def test_real_redis_restart_empty_uploads_both_downloads_return_ten_readable_pdfs(proof_app, monkeypatch):
+    from pypdf import PdfReader
+    from rq import Queue, SimpleWorker
+
+    import config
+    from payroll_engine import create_app
+
+    app, uri, upload_dir, conn = proof_app
+    client, cid, uid, rid, approval = _review_month(app)
+    _approve(app, client, cid, approval)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        assert batch_id
+
+    queue = Queue('pdf_generation', connection=conn)
+    worker = SimpleWorker([queue], connection=conn)
+    assert worker.work(burst=True) is True
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_pending is False
+        assert run.pdf_batch_id is None
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+        assert {ps.pdf_status for ps in payslips} == {'generated'}
+        assert all(ps.pdf_file_path and os.path.exists(ps.pdf_file_path) for ps in payslips)
+    assert len(list(upload_dir.rglob('*.pdf'))) == len(CASES)
+
+    def wipe_uploads():
+        if upload_dir.exists():
+            shutil.rmtree(upload_dir)
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        assert list(upload_dir.rglob('*.pdf')) == []
+
+    def fresh_restart_app():
+        monkeypatch.setattr(config.TestingConfig, 'SQLALCHEMY_DATABASE_URI', uri)
+        fresh_app = create_app()
+        fresh_app.config.update(
+            WTF_CSRF_ENABLED=False,
+            RATELIMIT_ENABLED=False,
+            UPLOAD_FOLDER=str(upload_dir),
+        )
+        return fresh_app
+
+    def dispose_app(fresh_app):
+        with fresh_app.app_context():
+            db.session.remove()
+            db.engine.dispose()
+
+    # Restart #1: database rows still say generated, uploads folder is empty.
+    wipe_uploads()
+    batch_app = fresh_restart_app()
+    try:
+        with batch_app.app_context():
+            payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+            assert {ps.pdf_status for ps in payslips} == {'generated'}
+            assert all(not os.path.exists(ps.pdf_file_path) for ps in payslips)
+        batch_client = client_for(batch_app, cid, uid)
+        progress = batch_client.get(f'/payroll/batch-pdf/{batch_id}/status')
+        assert progress.status_code == 200
+        progress_html = progress.get_data(as_text=True)
+        assert f'/payroll/batch-pdf/{batch_id}/download' in progress_html
+        batch_download = batch_client.get(f'/payroll/batch-pdf/{batch_id}/download')
+        _assert_ten_readable_pdfs_in_zip(batch_download)
+        assert len(list(upload_dir.rglob('*.pdf'))) == len(CASES)
+    finally:
+        dispose_app(batch_app)
+
+    # Restart #2: empty uploads again, download from the run page's button.
+    wipe_uploads()
+    run_app = fresh_restart_app()
+    try:
+        with run_app.app_context():
+            payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
+            assert all(not os.path.exists(ps.pdf_file_path) for ps in payslips)
+        run_client = client_for(run_app, cid, uid)
+        detail = run_client.get(f'/payroll/runs/{rid}')
+        assert detail.status_code == 200
+        assert f'/payroll/runs/{rid}/download' in detail.get_data(as_text=True)
+        run_download = run_client.get(f'/payroll/runs/{rid}/download')
+        _assert_ten_readable_pdfs_in_zip(run_download)
+        assert len(list(upload_dir.rglob('*.pdf'))) == len(CASES)
+        with run_app.app_context():
+            for payslip in Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all():
+                assert os.path.exists(payslip.pdf_file_path)
+                assert len(PdfReader(payslip.pdf_file_path).pages) >= 1
+    finally:
+        dispose_app(run_app)

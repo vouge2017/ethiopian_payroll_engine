@@ -173,6 +173,9 @@ def test_results_pdf_control_approved_label_and_no_worksheet_undo(worksheet, mon
     assert 'View approved payroll' in page and '> Approved' in page
     assert 'Ready for Approval' not in page and 'Issues Must Be Resolved' not in page
     assert 'Ready for approval.' not in page
+    from helpers import terminal_failed_queue
+
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: terminal_failed_queue())
     assert client.get(f'/payslips/{psid}/download').mimetype == 'application/pdf'
     assert 'Download PDF' in client.get(f'/payroll/runs/{rid}').get_data(as_text=True)
 

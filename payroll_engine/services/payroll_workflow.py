@@ -3,9 +3,9 @@
 Routes in main.py delegate to this module so they stay thin.
 """
 
-import math
 import os
 from datetime import date
+from decimal import Decimal, InvalidOperation
 
 from payroll_engine.payroll import calculate_payroll
 from payroll_engine.tax import calculate_tax_breakdown
@@ -107,19 +107,13 @@ def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
     try:
         for row_idx, row in reader_iter:
             try:
-                if is_excel:
-                    basic_raw = row.get('basic_salary', 0) or 0
-                    allow_raw = row.get('allowances', 0) or 0
-                    basic = float(parse_salary(basic_raw))
-                    allow = float(parse_salary(allow_raw))
-                else:
-                    basic_raw = row.get('basic_salary', '0') or '0'
-                    allow_raw = row.get('allowances', '0') or '0'
-                    basic = float(basic_raw)
-                    allow = float(allow_raw)
-                if not (math.isfinite(basic) and math.isfinite(allow)):
+                basic_raw = (row.get('basic_salary', 0) or 0) if is_excel else (row.get('basic_salary', '0') or '0')
+                allow_raw = (row.get('allowances', 0) or 0) if is_excel else (row.get('allowances', '0') or '0')
+                basic = parse_salary(basic_raw) if is_excel else Decimal(str(basic_raw).strip())
+                allow = parse_salary(allow_raw) if is_excel else Decimal(str(allow_raw).strip())
+                if not (basic.is_finite() and allow.is_finite()):
                     raise ValueError('NaN or Infinity')
-            except (ValueError, TypeError):
+            except (InvalidOperation, ValueError, TypeError):
                 row_errors.append(
                     f'Row {row_idx}: invalid numeric value '
                     f"(basic_salary='{row.get('basic_salary', '')}', "

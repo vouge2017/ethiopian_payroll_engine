@@ -577,6 +577,7 @@ def download_prefilled_csv():
 
 @payroll_bp.route('/payroll/cockpit')
 @login_required
+@role_required('owner', 'accountant')
 def cockpit():
     """Accountant Cockpit — landing page.
 
@@ -649,6 +650,7 @@ def api_dashboard():
 
 @payroll_bp.route('/payroll/api/cockpit')
 @login_required
+@role_required('owner', 'accountant')
 @limiter.limit('60 per minute')
 def api_cockpit():
     """Cockpit API — returns JSON for dynamic updates.
@@ -718,6 +720,7 @@ def api_cockpit():
 
 @payroll_bp.route('/payroll/api/cockpit/dismiss', methods=['POST'])
 @login_required
+@role_required('owner', 'accountant')
 def api_cockpit_dismiss():
     """Dismiss an attention item.
 
@@ -2282,6 +2285,7 @@ def payroll_spreadsheet_autosave():
 
 @payroll_bp.route('/payroll/runs')
 @login_required
+@role_required('owner', 'accountant')
 def payroll_runs():
     """List payroll runs for the company."""
     page = request.args.get('page', 1, type=int)
@@ -3154,6 +3158,7 @@ def payroll_review_workspace(run_id):
 
 @payroll_bp.route('/payroll/runs/<int:run_id>/filing')
 @login_required
+@role_required('owner', 'accountant')
 def filing_workspace(run_id):
     """Filing Workspace — guides month-end filing.
 
@@ -3181,6 +3186,7 @@ def filing_workspace(run_id):
 
 @payroll_bp.route('/payroll/batch-pdf/<batch_id>/status')
 @login_required
+@role_required('owner', 'accountant')
 def batch_pdf_status(batch_id):
     """Show PDF generation progress for a batch.
 
@@ -3208,6 +3214,7 @@ def batch_pdf_status(batch_id):
 
 @payroll_bp.route('/payroll/batch-pdf/<batch_id>/download')
 @login_required
+@role_required('owner', 'accountant')
 def batch_pdf_download(batch_id):
     """Download the ZIP for a completed batch.
 
@@ -3259,6 +3266,7 @@ def batch_pdf_download(batch_id):
 
 @payroll_bp.route('/payroll/batch-pdf/<batch_id>/status.json')
 @login_required
+@role_required('owner', 'accountant')
 def batch_pdf_status_json(batch_id):
     """JSON status endpoint for programmatic polling.
 

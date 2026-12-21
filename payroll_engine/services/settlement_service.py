@@ -58,7 +58,7 @@ class NegativeSettlementConfirmationError(ValueError):
     """The exact negative settlement value was not explicitly confirmed."""
 
     def __init__(self, amount: Decimal):
-        self.amount = amount.quantize(Q)
+        self.amount = amount.quantize(Q, rounding=ROUND_HALF_UP)
         super().__init__(
             f'This settlement pays a NEGATIVE final amount of ETB {self.amount:,.2f}. '
             'Explicit confirmation for this exact amount is required.'
@@ -96,8 +96,8 @@ def _outstanding_breakdown(employee: Employee, end_date: date) -> dict:
     days_worked = max(0, min(days_worked, 30))
 
     factor = Decimal(str(days_worked)) / Decimal('30')
-    total = (gross * factor).quantize(Q)
-    prorated_basic = (basic * factor).quantize(Q)
+    total = (gross * factor).quantize(Q, rounding=ROUND_HALF_UP)
+    prorated_basic = (basic * factor).quantize(Q, rounding=ROUND_HALF_UP)
     return {
         'basic': prorated_basic,
         'allowances': total - prorated_basic,
@@ -630,12 +630,14 @@ def create_settlement_record(
         unused_leave_days=unused_leave_days,
         notice_pay=notice_pay,
     )
-    net_final = Decimal(str(calc['net_final_payment'])).quantize(Q)
+    net_final = Decimal(str(calc['net_final_payment'])).quantize(Q, rounding=ROUND_HALF_UP)
     negative_confirmed = False
     if net_final < 0:
         try:
             confirmed_amount = (
-                Decimal(str(confirmed_negative_net)).quantize(Q) if confirmed_negative_net is not None else None
+                Decimal(str(confirmed_negative_net)).quantize(Q, rounding=ROUND_HALF_UP)
+                if confirmed_negative_net is not None
+                else None
             )
         except (InvalidOperation, ValueError):
             confirmed_amount = None

@@ -4,7 +4,7 @@ import secrets
 import sys
 import threading
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from flask_login import UserMixin
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -1537,7 +1537,7 @@ class EmployeeDeduction(db.Model):
             return Decimal('0')
 
         if self.amount_mode == self.MODE_PERCENTAGE:
-            raw = (net_pay * self.amount / Decimal('100')).quantize(Decimal('0.01'))
+            raw = (net_pay * self.amount / Decimal('100')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         else:
             raw = self.amount
 

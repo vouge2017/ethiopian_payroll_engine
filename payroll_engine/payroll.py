@@ -500,7 +500,7 @@ def generate_calculation_flow(result: dict) -> dict:
     )
 
     # Effective tax rate
-    effective_rate = (tax / gross * 100).quantize(Q) if gross > 0 else Decimal('0')
+    effective_rate = (tax / gross * 100).quantize(Q, rounding=ROUND_HALF_UP) if gross > 0 else Decimal('0')
 
     # Plain-language summary
     summary = (

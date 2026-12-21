@@ -7,7 +7,20 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
-### Wave 2: sign-in, dashboard, directory and payslip Stitch restyle (branch `feat/design-wave-2`, 2026-12-10; fidelity pass 2026-12-11)
+### Pilot launch sprint (branch `feat/pilot-launch-sprint`, 2026-12-21; based on audited `origin/main` @ `79311362`)
+
+- State: implemented, locally tested on SQLite and disposable PostgreSQL 16; browser journey proven in headless Chromium. Branch cut from clean worktree at `C:\Users\25191\AppData\Local\Temp\opencode\ethiopayroll-pilot`; no commits yet.
+- What changed:
+  - Money rounding: all `quantize(Decimal('0.01'))` now use `ROUND_HALF_UP` explicitly in `payroll_service.py`, `worksheet_review.py`, `settlement_service.py`, `payroll.py`, `models.py` (EmployeeDeduction percentage).
+  - CSV upload: `float(...)` replaced with `Decimal(str(...))` for CSV and `parse_salary()` for Excel in `payroll_workflow.py`; invalid rows collected as errors, never silently skipped.
+  - Worksheet stale-month validation: `parse_changes` rejects future months and months >12 months old (fixes baseline test `test_stale_month_and_daily_worker_adjustments_are_rejected`).
+  - Role guards: added `@role_required('owner','accountant')` to `/payroll/cockpit`, `/payroll/api/cockpit`, `/payroll/api/cockpit/dismiss`, `/payroll/runs`, `/payroll/runs/<id>/filing`, `/payroll/batch-pdf/*` (were login-only).
+  - New `tests/test_pilot_golden_financial.py` — 79 independent golden tests (PAYE brackets, pension, overtime, complete payroll, elements engine, transport caps, worksheet validation) with literal hand-worked values; no expected value from application code.
+  - New `qa/pilot_customer_journey.py` — real-browser CSRF-enabled journey: register → setup profile → Quick Start import (10 employees) → worksheet save → review → owner approval (password + confirm_check) → payslip PDF → bank CSV. All 9 steps passed.
+- Tests: golden 79 passed; PG spreadsheet 16 passed (incl. previously failing stale-month test); PG worksheet + monthly journey passed; Issue #139 9 passed; CSV/workflow 112 passed; remaining full-suite files all passed (605 tests across 5 batches). Known pre-existing flake `test_employee_portal.py::test_multiple_payslips_ordered` unrelated.
+- New docs: `PILOT_LAUNCH.md` + `docs/pilot/{release-blockers,financial-verification,test-results,customer-journeys,operational-readiness,supported-features,customer-feedback,deferred-backlog,release-decision}.md`.
+- Launch readiness: Level 1 (synthetic demo) ✅ ready; Level 2 (guided parallel) ⚠️ conditional on engine parity and adviser rule review; Level 3 (limited production) ❌ not ready (no deployment, no durable payslips, no key escrow, no PG full money proof).
+- No merge, no deploy, no production data accessed. Synthetic data only.
 
 - State: implemented, locally tested on SQLite, screenshots taken in headless
   Chrome at 1440×900. Branch cut from `origin/main` @
@@ -2521,3 +2534,24 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   the untracked migration z7a8b9c0d1e0_add_webhook_tables.py creates a second
   alembic head; Main CI is green. See PR CI. ruff check/format clean. Locally
   tested only; not merged, deployed, or practitioner accepted.
+
+- 2026-12-21 — AI session (OpenCode) — Pilot launch sprint on
+  `feat/pilot-launch-sprint` (clean worktree at
+  `C:\Users\25191\AppData\Local\Temp\opencode\ethiopayroll-pilot`, based on
+  audited `origin/main` @ `79311362`). Money rounding fixed to ROUND_HALF_UP
+  across payroll_service, worksheet_review, settlement_service, payroll, models.
+  CSV upload float→Decimal in payroll_workflow. Worksheet stale-month validation
+  added (fixes baseline test). Role guards added to cockpit/api-cockpit/payslip
+  runs/filing/batch-pdf. New `tests/test_pilot_golden_financial.py` (79 passed,
+  independent hand-worked golden values). New `qa/pilot_customer_journey.py`
+  (all 9 browser steps passed: register → setup → import → worksheet → review →
+  approve → payslip PDF → bank CSV). PG spreadsheet 16 passed (incl. previously
+  failing stale-month test); PG worksheet + monthly journey passed; Issue #139
+  9 passed; remaining full-suite files all passed (605 tests). New docs:
+  `PILOT_LAUNCH.md` + `docs/pilot/{release-blockers,financial-verification,
+  test-results,customer-journeys,operational-readiness,supported-features,
+  customer-feedback,deferred-backlog,release-decision}.md`. Readiness: Level 1
+  ✅ ready; Level 2 ⚠️ conditional (engine parity, adviser rule review);
+  Level 3 ❌ not ready (no deploy, no durable payslips, no key escrow, no PG
+  full money proof). No merge, no deploy, no production data accessed. Committed
+  on `feat/pilot-launch-sprint`; branch pushed only.

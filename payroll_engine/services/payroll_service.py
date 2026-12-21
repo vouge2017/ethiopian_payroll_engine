@@ -5,7 +5,7 @@ The route handler handles auth/flash/redirects; this service handles the data.
 """
 
 from datetime import UTC, date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from payroll_engine import db
 from payroll_engine.compliance import compute_compliance_score, period_bounds
@@ -548,8 +548,8 @@ def process_payroll(
                     sick_reduction += daily_rate * Decimal(str(days_unpaid))  # unpaid portion
 
             leave_reductions[emp.id] = (
-                sick_reduction.quantize(Decimal('0.01')),
-                unpaid_reduction.quantize(Decimal('0.01')),
+                sick_reduction.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP),
+                unpaid_reduction.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP),
             )
 
         # Pre-compute active deductions (advances, loans, etc.) per employee
@@ -719,7 +719,9 @@ def process_payroll(
                 total_deductions = Decimal('0')
                 for ded in active_deductions.get(emp.id, []):
                     if ded.amount_mode == 'percentage':
-                        ded_amount = (net_before_deductions * ded.amount / Decimal('100')).quantize(Decimal('0.01'))
+                        ded_amount = (net_before_deductions * ded.amount / Decimal('100')).quantize(
+                            Decimal('0.01'), rounding=ROUND_HALF_UP
+                        )
                     else:
                         ded_amount = ded.amount
                     if ded.tracking_mode == 'declining' and ded.remaining_balance is not None:
@@ -763,7 +765,7 @@ def process_payroll(
                 tax,
                 pension_employee,
                 pension_employer,
-                final_net.quantize(Decimal('0.01')),
+                final_net.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP),
             )
 
             payslip = Payslip(
@@ -775,7 +777,7 @@ def process_payroll(
                 tax=tax,
                 employee_pension=pension_employee,
                 employer_pension=pension_employer,
-                net_pay=final_net.quantize(Decimal('0.01')),
+                net_pay=final_net.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP),
                 sick_leave_reduction=sick_red,
                 unpaid_leave_reduction=unpaid_red,
                 deduction_details=deduction_details,

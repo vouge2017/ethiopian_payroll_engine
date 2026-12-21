@@ -156,7 +156,7 @@ def _leave_reductions(employee, start, end):
             full = min(max(0, DEFAULT_SICK_TIER_1_DAYS - before), days)
             half = min(max(0, days - full), max(0, 2 * DEFAULT_SICK_TIER_1_DAYS - before - full))
             sick += daily * (Decimal(half) / 2 + days - full - half)
-    return sick.quantize(Q), unpaid.quantize(Q)
+    return sick.quantize(Q, rounding=ROUND_HALF_UP), unpaid.quantize(Q, rounding=ROUND_HALF_UP)
 
 
 def _balance_state(row):
@@ -257,7 +257,9 @@ def calculate_rows(company_id, start, *, lock=False):
             and (ded.end_date is None or ded.end_date >= end)
         ]
         sick, unpaid = _leave_reductions(employee, start, end)
-        unpaid += ((employee.basic_salary + employee.allowances) / 30 * absence_days).quantize(Q)
+        unpaid += ((employee.basic_salary + employee.allowances) / 30 * absence_days).quantize(
+            Q, rounding=ROUND_HALF_UP
+        )
         result = calculate_payroll_from_assignments(
             employee,
             company_id,
@@ -331,7 +333,7 @@ def calculate_rows(company_id, start, *, lock=False):
                     },
                     'sick_leave_reduction': sick,
                     'unpaid_leave_reduction': unpaid,
-                    'worksheet_inputs': {'bonus': str(bonus.quantize(Q)), 'absence_days': absence_days, 'overtime': ot},
+                    'worksheet_inputs': {'bonus': str(bonus.quantize(Q, rounding=ROUND_HALF_UP)), 'absence_days': absence_days, 'overtime': ot},
                     'worksheet_period_start': start.isoformat(),
                     'calculation_date': end.isoformat(),
                     'calculation_context': freeze_context(

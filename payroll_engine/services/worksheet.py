@@ -20,6 +20,18 @@ def parse_changes(form, company_id):
         period_start = date.fromisoformat(period_start_str)
     except ValueError as err:
         raise ValueError('Invalid period_start format.') from err
+
+    # Stale-month guard: worksheet inputs may only be saved for the current
+    # month or a recent past month (within 12 months). Future months and
+    # months more than a year old are rejected so inputs cannot fragment
+    # across arbitrary periods.
+    today = date.today()
+    current_month_start = today.replace(day=1)
+    if period_start > current_month_start:
+        raise ValueError('Cannot save worksheet inputs for a future month. No changes were saved.')
+    twelve_months_ago = date(today.year - 1, today.month, 1)
+    if period_start < twelve_months_ago:
+        raise ValueError('The payroll month is too old. Reload the worksheet before saving. No changes were saved.')
     try:
         ids = [int(value) for value in form.getlist('emp_id')]
     except ValueError:

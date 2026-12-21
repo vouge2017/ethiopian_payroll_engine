@@ -193,6 +193,7 @@ def test_approval_with_redis_down_keeps_one_recoverable_batch_pending(approval_a
         payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).all()
         assert len(jobs) == len(payslips) == len(CASES)
         assert {job.status for job in jobs} == {'queued'}
+        assert {job.rq_job_id for job in jobs} == {'never-sent'}
         batch_id = run.pdf_batch_id
 
     html = client_for(app, cid, uid).get(f'/payroll/runs/{rid}').get_data(as_text=True)
@@ -265,14 +266,19 @@ def test_retry_reuses_same_batch_and_never_creates_duplicate_jobs(approval_app):
             == original_job_ids
         )
 
-    # 3) Redis up, but the queue has no record of the committed batch. A
-    # missing queue record is not proof the job was never sent, so the batch
-    # stays pending and nothing is re-enqueued.
+    # 3) Redis is reachable and has no record of the committed batch. The
+    # durable never-sent marker proves no send was ever attempted, so Retry
+    # queues this same batch exactly once.
     queue = _fake_queue(active=False, enqueue_id='rq-retry-1')
     with patch('payroll_engine.tasks._get_queue', return_value=queue):
         response = client.post(f'/payroll/{rid}/retry-pdfs')
         assert response.status_code == 302
-    queue.enqueue.assert_not_called()
+        assert f'/payroll/batch-pdf/{batch_id}/status?run_id={rid}' in response.headers['Location']
+    queue.enqueue.assert_called_once()
+    args, kwargs = queue.enqueue.call_args
+    assert args == ('payroll_engine.tasks.generate_run_pdfs', batch_id, cid)
+    assert kwargs['job_id'] == f'run-pdfs-{batch_id}'
+    assert kwargs['job_timeout'] == '15m'
     with app.app_context():
         run = db.session.get(PayrollRun, rid)
         assert run.pdf_batch_id == batch_id
@@ -280,6 +286,7 @@ def test_retry_reuses_same_batch_and_never_creates_duplicate_jobs(approval_app):
         jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
         assert sorted(j.id for j in jobs) == original_job_ids
         assert {j.status for j in jobs} == {'queued'}
+        assert {j.rq_job_id for j in jobs} == {'rq-retry-1'}
 
     # 4) Repeating the retry while the job is active still queues nothing new.
     again = _fake_queue(active=True)
@@ -290,6 +297,124 @@ def test_retry_reuses_same_batch_and_never_creates_duplicate_jobs(approval_app):
     with app.app_context():
         jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
         assert sorted(j.id for j in jobs) == original_job_ids
+        assert {j.rq_job_id for j in jobs} == {'rq-retry-1'}
+
+
+@pytest.mark.parametrize('marker', ['null', 'attempted-send'])
+def test_ambiguous_missing_queue_record_queues_nothing_and_stays_pending(approval_app, marker):
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        app, cid, uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    upload_root = os.path.join(app.config['UPLOAD_FOLDER'], 'payslips', str(cid), str(rid))
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        run.status = 'completed'
+        batch_id = run.pdf_batch_id
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).order_by(Payslip.id).all()
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        jobs_by_payslip = {job.payslip_id: job for job in jobs}
+        for payslip in payslips[:-1]:
+            payslip.pdf_status = 'generated'
+            payslip.pdf_file_path = write_synthetic_pdf(
+                os.path.join(upload_root, f'{payslip.id}.pdf'),
+                f'Payslip {payslip.employee_id} Synthetic NET PAY',
+            )
+            jobs_by_payslip[payslip.id].status = 'generated'
+        damaged = payslips[-1]
+        damaged_path = os.path.join(upload_root, f'{damaged.id}.pdf')
+        os.makedirs(upload_root, exist_ok=True)
+        with open(damaged_path, 'wb') as handle:
+            handle.write(b'%PDF-1.4 truncated synthetic')
+        damaged.pdf_status = 'failed'
+        damaged.pdf_file_path = damaged_path
+        damaged_id = damaged.id
+        jobs_by_payslip[damaged.id].status = 'queued'
+        jobs_by_payslip[damaged.id].error_message = None
+        # Older/uncertain batch whose job may have been sent: either a NULL
+        # legacy marker or a deterministic RQ id left by a failed send attempt.
+        for job in jobs:
+            job.rq_job_id = None if marker == 'null' else f'run-pdfs-{batch_id}'
+        job_statuses = {job.id: job.status for job in jobs}
+        job_markers = {job.id: job.rq_job_id for job in jobs}
+        original_job_ids = sorted(job.id for job in jobs)
+        db.session.commit()
+
+    client = client_for(app, cid, uid)
+    missing_queue = _fake_queue(active=False)
+    with (
+        patch('payroll_engine.tasks._get_queue', return_value=missing_queue),
+        patch('payroll_engine.pdf.generate_payslip') as generate,
+    ):
+        responses = [
+            client.post(f'/payroll/{rid}/retry-pdfs'),
+            client.get(f'/payroll/batch-pdf/{batch_id}/download'),
+            client.get(f'/payroll/runs/{rid}/download'),
+            client.get(f'/payslips/{damaged_id}/download'),
+            client.post(f'/payroll/{rid}/retry-pdf/{damaged_id}'),
+        ]
+        assert all(response.status_code == 302 for response in responses)
+        assert all('application/zip' not in response.headers.get('Content-Type', '') for response in responses)
+        generate.assert_not_called()
+        missing_queue.enqueue.assert_not_called()
+
+        page = client.get(f'/payroll/batch-pdf/{batch_id}/status')
+    assert page.status_code == 200
+    html = page.get_data(as_text=True)
+    assert 'cannot be verified' in html
+    assert 'Pending' in html
+    assert 'Needs retry' not in html
+    assert f'/payroll/{rid}/retry-pdfs' not in html
+
+    with app.app_context():
+        db.session.expire_all()
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(job.id for job in jobs) == original_job_ids
+        assert {job.id: job.status for job in jobs} == job_statuses
+        assert {job.id: job.rq_job_id for job in jobs} == job_markers
+        assert open(damaged_path, 'rb').read() == b'%PDF-1.4 truncated synthetic'
+
+
+def test_failed_send_attempt_is_not_recorded_as_known_never_sent(approval_app):
+    failed_attempt = MagicMock()
+    failed_attempt.fetch_job.return_value = None
+    failed_attempt.enqueue.side_effect = RuntimeError('synthetic enqueue failure')
+    with patch('payroll_engine.tasks._get_queue', return_value=failed_attempt):
+        app, cid, uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    failed_attempt.enqueue.assert_called_once()
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        assert run.pdf_pending is True
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert jobs
+        # Once the send is attempted the positive never-sent marker is gone
+        # and the rows carry the deterministic send id.
+        assert {job.rq_job_id for job in jobs} == {f'run-pdfs-{batch_id}'}
+        original_job_ids = sorted(job.id for job in jobs)
+        original_statuses = {job.id: job.status for job in jobs}
+
+    client = client_for(app, cid, uid)
+    restored_missing = _fake_queue(active=False)
+    with (
+        patch('payroll_engine.tasks._get_queue', return_value=restored_missing),
+        patch('payroll_engine.pdf.generate_payslip') as generate,
+    ):
+        response = client.post(f'/payroll/{rid}/retry-pdfs')
+        assert response.status_code == 302
+        generate.assert_not_called()
+        restored_missing.enqueue.assert_not_called()
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id == batch_id
+        assert run.pdf_pending is True
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert sorted(job.id for job in jobs) == original_job_ids
+        assert {job.id: job.status for job in jobs} == original_statuses
+        assert {job.rq_job_id for job in jobs} == {f'run-pdfs-{batch_id}'}
 
 
 def test_worker_generation_clears_pending_only_after_every_payslip_succeeds(approval_app):
@@ -795,7 +920,6 @@ def test_downloads_and_retries_never_start_generation_while_queue_is_unverifiabl
     client = client_for(app, cid, uid)
     queue_cases = [
         ('redis-none', lambda: None),
-        ('missing', lambda: _fake_queue(active=False)),
         ('active', lambda: _fake_queue(active=True)),
         ('unknown', lambda: _queue_with_job_status('bogus-status')),
         ('read-error', lambda: unreadable_queue),

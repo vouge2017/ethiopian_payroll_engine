@@ -44,11 +44,20 @@ PDF_QUEUE_NAME = 'pdf_generation'
 _ACTIVE_RQ_STATUSES = {'created', 'queued', 'started', 'deferred', 'scheduled', 'busy'}
 _FAILED_RQ_STATUSES = {'failed', 'stopped', 'canceled'}
 
+# Durable marker in PayslipGenerationJob.rq_job_id for a batch whose rows were
+# committed to the database but no RQ send was ever attempted. Before calling
+# queue.enqueue() the marker is replaced with the deterministic RQ job id and
+# committed, so after that point a missing queue record is ambiguous (may have
+# been sent) and is never treated as proof the job was never sent. Older rows
+# with a NULL/other value are uncertain and keep their batch pending.
+PDF_BATCH_NEVER_SENT = 'never-sent'
+
 # Dedicated PostgreSQL advisory-lock namespace for serializing one run's PDF
-# batch creation and dispatch across requests/processes.
+# batch creation, dispatch and inline regeneration across requests/processes.
 PDF_ENQUEUE_LOCK_NAMESPACE = 161001
 _LOCAL_ENQUEUE_LOCKS = {}
 _LOCAL_ENQUEUE_LOCKS_GUARD = threading.Lock()
+_RUN_PDF_LOCK_STATE = threading.local()
 
 
 def _payslip_pdf_ready(payslip):
@@ -262,6 +271,17 @@ def _batch_jobs(batch_id, company_id=None):
     return query.order_by(PayslipGenerationJob.id).all()
 
 
+def _batch_is_positively_never_sent(batch_id, company_id):
+    """True only for a saved batch durably marked as never sent to the queue.
+
+    Every job row in the batch must carry the explicit never-sent marker and
+    the batch must have at least one row. Older rows (NULL or a real RQ id),
+    empty batches and mixed rows are uncertain and return False.
+    """
+    jobs = _batch_jobs(batch_id, company_id)
+    return bool(jobs) and all(job.rq_job_id == PDF_BATCH_NEVER_SENT for job in jobs)
+
+
 def _company_for_batch(batch_id):
     """Resolve the owning company for a batch when the caller did not pass it.
 
@@ -442,6 +462,23 @@ def _discard_terminal_rq_job(job):
     job.delete(remove_from_queue=True)
 
 
+def _batch_queue_state_raw(batch_id):
+    """Return the queue state without collapsing 'missing'.
+
+    Values: active | failed | finished | missing | unknown | unavailable.
+    Never raises; an unreachable/erroring queue is 'unavailable'.
+    """
+    queue = _get_queue()
+    if queue is None:
+        return 'unavailable'
+    try:
+        state, _existing = _rq_job_state(queue, batch_id)
+    except Exception:
+        logger.warning('PDF batch queue state unavailable batch_id=%s', batch_id, exc_info=True)
+        return 'unavailable'
+    return state
+
+
 def get_batch_queue_state(batch_id):
     """Return the verified queue state for the progress page.
 
@@ -451,13 +488,24 @@ def get_batch_queue_state(batch_id):
     replace committed work. This is read-only and never infers abandonment
     from age or worker heartbeats.
     """
-    queue = _get_queue()
-    if queue is None:
+    state = _batch_queue_state_raw(batch_id)
+    return state if state in ('active', 'failed', 'finished') else 'unavailable'
+
+
+def get_batch_queue_state_for_run(run, batch_id=None):
+    """Progress-page queue state including the positively never-sent case.
+
+    Values: active | failed | finished | not_sent | unavailable. 'not_sent'
+    requires both a reachable queue reporting no record of the job and the
+    durable positive never-sent marker on every batch job row.
+    """
+    pending_batch_id = batch_id or getattr(run, 'pdf_batch_id', None)
+    if not pending_batch_id:
         return 'unavailable'
-    try:
-        state, _existing = _rq_job_state(queue, batch_id)
-    except Exception:
-        logger.warning('PDF batch queue state unavailable batch_id=%s', batch_id, exc_info=True)
+    state = _batch_queue_state_raw(pending_batch_id)
+    if state == 'missing':
+        if run is not None and _batch_is_positively_never_sent(pending_batch_id, run.company_id):
+            return 'not_sent'
         return 'unavailable'
     return state if state in ('active', 'failed', 'finished') else 'unavailable'
 
@@ -468,33 +516,54 @@ def inline_regeneration_allowed(run, batch_id=None):
     - A run with no committed pending batch (`pdf_batch_id` is None) has no
       batch job that could still be running or waiting, so regenerating from
       the stored payslip snapshot is safe.
-    - With a committed pending batch, only queue-verified terminal states
-      (`failed`/`finished`) are safe. Active, missing, unknown and unavailable
-      states return False: leave the batch pending and start no replacement
-      work. A missing queue record alone is not proof that the job was never
-      sent.
+    - With a committed pending batch, queue-verified terminal states
+      (`failed`/`finished`) are safe.
+    - A missing queue record is safe only when the batch is positively marked
+      never-sent. Older/uncertain batches whose job may have been sent stay
+      pending and start no inline regeneration.
+    - Active, unknown, Redis-unavailable and error states return False.
     """
     pending_batch_id = getattr(run, 'pdf_batch_id', None) if run is not None else None
     if not pending_batch_id:
         return True
     if batch_id is not None and pending_batch_id != batch_id:
         return False
-    return get_batch_queue_state(pending_batch_id) in ('failed', 'finished')
+    state = _batch_queue_state_raw(pending_batch_id)
+    if state in ('failed', 'finished'):
+        return True
+    return bool(state == 'missing' and _batch_is_positively_never_sent(pending_batch_id, run.company_id))
 
 
 @contextlib.contextmanager
-def _serialize_run_batch_enqueue(run_id):
-    """Serialize one run's PDF batch creation, commit and RQ dispatch.
+def run_pdf_lock(run_id):
+    """Serialize one run's PDF batch creation, dispatch and inline recovery.
 
-    Requests and processes must agree who creates the batch and who enqueues
-    it: a deterministic RQ job id alone cannot stop two requests from both
-    deciding to call `enqueue`. On PostgreSQL a transaction-scoped advisory
-    lock on a dedicated connection covers the whole decision, including the
-    gap between the database commit and RQ enqueue. That lock stays open while
-    the batch rows commit on another connection, so the worker cannot see the
-    job before the database records are durable.
+    Requests and processes must agree who creates/sends the batch and who
+    regenerates files inline: a deterministic RQ job id alone cannot stop two
+    requests (Retry and a download that can regenerate) from both starting
+    work. On PostgreSQL a transaction-scoped advisory lock on a dedicated
+    connection covers the whole decision, including the gap between the
+    database commit and RQ enqueue. That lock stays open while the batch rows
+    commit on another connection, so the worker cannot see the job before the
+    database records are durable.
+
+    Re-entrant on the same thread/run (for example a download route holding
+    the lock while calling `enqueue_run_pdfs`).
     """
     from payroll_engine import db
+
+    held = getattr(_RUN_PDF_LOCK_STATE, 'held', None)
+    if held is None:
+        held = {}
+        _RUN_PDF_LOCK_STATE.held = held
+    key = int(run_id)
+    if held.get(key):
+        held[key] += 1
+        try:
+            yield
+        finally:
+            held[key] -= 1
+        return
 
     if db.engine.dialect.name == 'postgresql':
         from sqlalchemy import text
@@ -503,9 +572,13 @@ def _serialize_run_batch_enqueue(run_id):
         try:
             lock_connection.execute(
                 text('SELECT pg_advisory_xact_lock(:namespace, :run_id)'),
-                {'namespace': PDF_ENQUEUE_LOCK_NAMESPACE, 'run_id': int(run_id)},
+                {'namespace': PDF_ENQUEUE_LOCK_NAMESPACE, 'run_id': key},
             )
-            yield
+            held[key] = 1
+            try:
+                yield
+            finally:
+                held[key] = 0
         finally:
             lock_connection.rollback()
             lock_connection.close()
@@ -513,13 +586,35 @@ def _serialize_run_batch_enqueue(run_id):
 
     # SQLite/local tests: serialize overlapping threads in this process.
     with _LOCAL_ENQUEUE_LOCKS_GUARD:
-        lock = _LOCAL_ENQUEUE_LOCKS.setdefault(int(run_id), threading.Lock())
-    with lock:
+        lock = _LOCAL_ENQUEUE_LOCKS.setdefault(key, threading.Lock())
+    lock.acquire()
+    held[key] = 1
+    try:
         yield
+    finally:
+        held[key] = 0
+        lock.release()
 
 
-def _prepare_batch_rows(run, company_id, batch_id, rq_job_id, outstanding, *, reset_existing):
+# Backwards-compatible name used by existing callers/tests.
+_serialize_run_batch_enqueue = run_pdf_lock
+
+
+def _prepare_batch_rows(
+    run,
+    company_id,
+    batch_id,
+    outstanding,
+    *,
+    reset_existing,
+    never_sent=False,
+):
     """Create missing job rows and optionally reset outstanding ones for retry.
+
+    With `never_sent=True` new rows carry the durable positive never-sent
+    marker and no send attempt is recorded. Otherwise rows receive the
+    deterministic RQ job id; any row still carrying the never-sent marker is
+    transitioned off it before the caller commits and attempts to send.
 
     When the queue state cannot be verified, existing rows are left untouched
     (`reset_existing=False`) so a live worker's running/failed state is never
@@ -528,6 +623,7 @@ def _prepare_batch_rows(run, company_id, batch_id, rq_job_id, outstanding, *, re
     from payroll_engine import db
     from payroll_engine.models import PayslipGenerationJob
 
+    marker = PDF_BATCH_NEVER_SENT if never_sent else _rq_job_id(batch_id)
     jobs = _batch_jobs(batch_id, company_id)
     jobs_by_payslip = {job.payslip_id: job for job in jobs}
     job_ids = []
@@ -539,20 +635,28 @@ def _prepare_batch_rows(run, company_id, batch_id, rq_job_id, outstanding, *, re
                 company_id=company_id,
                 batch_id=batch_id,
                 status='queued',
-                rq_job_id=rq_job_id,
+                rq_job_id=marker,
             )
             db.session.add(job)
             jobs.append(job)
             jobs_by_payslip[ps.id] = job
-            if reset_existing:
+            if reset_existing and not never_sent:
                 ps.pdf_status = 'not_generated'
             job_ids.append(job)
         elif reset_existing:
             job.status = 'queued'
             job.error_message = None
-            job.rq_job_id = rq_job_id
-            ps.pdf_status = 'not_generated'
+            job.rq_job_id = marker
+            if not never_sent:
+                ps.pdf_status = 'not_generated'
             job_ids.append(job)
+
+    if not never_sent:
+        # A send is about to be attempted: every row in the batch leaves the
+        # positive never-sent state durably before RQ is called.
+        for job in jobs:
+            if job.rq_job_id == PDF_BATCH_NEVER_SENT:
+                job.rq_job_id = marker
 
     run.pdf_batch_id = batch_id
     run.pdf_pending = True
@@ -563,11 +667,14 @@ def enqueue_run_pdfs(run, company_id):
     """Create or resume the run's ONE recoverable PDF batch, then dispatch it.
 
     The database rows and `run.pdf_batch_id` / `run.pdf_pending` are committed
-    before RQ is called. If the process dies after that commit, or Redis is
-    down, a retry reuses the same batch and the same job rows. Overlapping
-    retries for the same run are serialized across the full commit-and-enqueue
-    decision, so they resolve to the same active batch; failed/abandoned jobs
-    remain retryable without duplicate work.
+    before RQ is called. A new batch is first durably marked positively
+    never-sent (`PDF_BATCH_NEVER_SENT` in every row's `rq_job_id`). Only when a
+    send is actually about to be attempted is that marker replaced with the
+    deterministic RQ job id and committed, so after that point a missing queue
+    record is ambiguous and never authorizes a replacement from a missing
+    record. Overlapping retries for the same run are serialized across the
+    full commit-and-enqueue decision, so they resolve to the same active batch;
+    failed/abandoned jobs remain retryable without duplicate work.
 
     Queue semantics:
     - If the queue reports the job queued/running/deferred/scheduled, the batch
@@ -575,13 +682,15 @@ def enqueue_run_pdfs(run, company_id):
       heartbeat is never used to infer abandonment.
     - If the queue state cannot be verified (Redis down/error), existing job
       rows are preserved and the batch stays pending; a retry returns
-      `unavailable` without starting a replacement.
+      `unavailable` without attempting a send. A brand-new batch is still
+      durably recorded as never-sent so a later retry can queue it.
     - Once the queue reports failed/abandoned/finished with outstanding work,
       the same batch and rows are reused and the deterministic job id is
       enqueued once under the per-run serialization lock.
-    - `missing` is accepted only for a brand-new batch. For an existing
-      committed batch a missing queue record is unverified (not proof the job
-      was never sent): the batch stays pending and nothing is re-enqueued.
+    - `missing` is accepted only for a brand-new batch or an existing batch
+      whose rows still carry the durable positive never-sent marker. Older,
+      legacy or uncertain batches whose job may have been sent stay pending and
+      nothing is re-enqueued.
 
     This function never raises: approval must succeed even when delivery is
     unavailable. The caller can show "Payslips pending, retry".
@@ -598,7 +707,7 @@ def enqueue_run_pdfs(run, company_id):
     if run_id is None:
         return BatchDispatch(None, 0, 'invalid')
 
-    with _serialize_run_batch_enqueue(run_id):
+    with run_pdf_lock(run_id):
         # The caller may have read the run before another request committed.
         # Reload under the lock so the committed batch state is authoritative.
         db.session.expire_all()
@@ -619,58 +728,54 @@ def enqueue_run_pdfs(run, company_id):
         batch_id = existing_batch_id or str(uuid.uuid4())
         rq_job_id = _rq_job_id(batch_id)
 
-        # Read Redis first. If the batch's job is already active, do not reset
-        # running rows or touch the queue: a repeated retry is a no-op.
+        # Query the queue before any send attempt. A brand-new batch must be
+        # saved with the positive never-sent marker before we even consider
+        # calling queue.enqueue, so the durable distinction exists first.
         queue = _get_queue()
-        if queue is None:
-            # The queue state cannot be verified. A brand-new batch may record
-            # its recoverable queued rows; an existing batch keeps its exact
-            # rows and stays pending until a later retry can verify the queue.
+        queue_state = None
+        existing_job = None
+        queue_unverified = queue is None
+        if queue is not None:
+            try:
+                queue_state, existing_job = _rq_job_state(queue, batch_id)
+            except Exception:
+                logger.error('PDF batch state unavailable batch_id=%s run_id=%s', batch_id, run.id)
+                queue_unverified = True
+
+        if existing_batch_id is None:
             _prepare_batch_rows(
                 run,
                 company_id,
                 batch_id,
-                rq_job_id,
                 outstanding,
-                reset_existing=existing_batch_id is None,
+                reset_existing=True,
+                never_sent=True,
             )
             db.session.commit()
-            logger.warning('PDF batch stored but Redis unavailable batch_id=%s run_id=%s', batch_id, run.id)
-            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
-
-        existing_job = None
-        try:
-            queue_state, existing_job = _rq_job_state(queue, batch_id)
-        except Exception:
-            logger.error('PDF batch state unavailable batch_id=%s run_id=%s', batch_id, run.id)
-            try:
-                _prepare_batch_rows(
-                    run,
-                    company_id,
-                    batch_id,
-                    rq_job_id,
-                    outstanding,
-                    reset_existing=existing_batch_id is None,
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-                logger.exception('Could not record pending batch batch_id=%s run_id=%s', batch_id, run.id)
-            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
-
-        if queue_state == 'active':
-            # The enqueuer committed this batch before the job became visible.
-            # Do not rewrite the run row or job rows here: the worker owns them.
-            return BatchDispatch(batch_id, len(outstanding), 'active')
-        if queue_state == 'missing' and existing_batch_id is not None:
-            # A committed batch with no queue record is not proof the job was
-            # never sent. Leave the batch/rows untouched and pending.
-            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
-        if queue_state not in ('failed', 'finished', 'missing'):
-            # The queue state cannot be verified as terminal (for example an
-            # unknown status or a read error). Keep the committed batch pending
-            # and do not start a replacement job.
-            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+            logger.warning('PDF batch saved as never-sent batch_id=%s run_id=%s', batch_id, run.id)
+            if queue_unverified:
+                return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+            if queue_state == 'active':
+                return BatchDispatch(batch_id, len(outstanding), 'active')
+            if queue_state not in ('missing', 'failed', 'finished'):
+                return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+        else:
+            if queue_unverified:
+                # Existing rows are left untouched so a live worker's state is
+                # never overwritten while the queue cannot be verified.
+                return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+            if queue_state == 'active':
+                # The enqueuer committed this batch before the job became
+                # visible. Do not rewrite run/job rows: the worker owns them.
+                return BatchDispatch(batch_id, len(outstanding), 'active')
+            if queue_state == 'missing':
+                if not _batch_is_positively_never_sent(batch_id, company_id):
+                    # Older/uncertain batch whose job may have been sent. A
+                    # missing queue record alone is not proof of no-send.
+                    return BatchDispatch(batch_id, len(outstanding), 'unavailable')
+            elif queue_state not in ('failed', 'finished'):
+                # Unknown status or unreadable queue state: stay pending.
+                return BatchDispatch(batch_id, len(outstanding), 'unavailable')
 
         # The worker may have committed completion/failure after our first
         # read but before the RQ status check. Now that no job is active,
@@ -693,12 +798,14 @@ def enqueue_run_pdfs(run, company_id):
             run,
             company_id,
             batch_id,
-            rq_job_id,
             outstanding,
             reset_existing=True,
+            never_sent=False,
         )
 
-        # Enqueue-before-commit is forbidden: commit the recoverable batch first.
+        # Enqueue-before-commit is forbidden. This commit both persists the
+        # recoverable batch and records that a send is now being attempted
+        # (every row leaves the positive never-sent state) before RQ is called.
         db.session.commit()
 
         # Remove a finished/failed/abandoned job with the same deterministic id
@@ -720,8 +827,10 @@ def enqueue_run_pdfs(run, company_id):
                 result_ttl=PDF_RESULT_TTL,
             )
         except Exception:
-            # The batch and its rows are already committed. A later retry will
-            # dispatch them again; approval is unaffected.
+            # The batch and its rows are already committed and marked as a
+            # send attempt. A later retry from a verified terminal state (or a
+            # still-visible queue job) can reuse them; an ambiguous missing
+            # record stays pending. Approval is unaffected.
             logger.error('RQ enqueue failed batch_id=%s run_id=%s', batch_id, run.id)
             return BatchDispatch(batch_id, len(outstanding), 'unavailable')
 

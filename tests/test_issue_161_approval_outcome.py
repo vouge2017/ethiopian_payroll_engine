@@ -19,6 +19,7 @@ from datetime import UTC, date, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
+from helpers import write_synthetic_pdf
 from helpers_synthetic_month import (
     CASES,
     PASSWORD,
@@ -168,11 +169,10 @@ def _fake_pdf_writer(fail_employee_id=None):
     def fake_generate(emp_data, company=None, output_dir=None, file_key=None):
         if fail_employee_id and emp_data.get('id') == fail_employee_id:
             raise RuntimeError(f'synthetic PDF failure for {fail_employee_id}')
-        os.makedirs(output_dir, exist_ok=True)
-        path = os.path.join(output_dir, f'{file_key}.pdf')
-        with open(path, 'wb') as handle:
-            handle.write(b'%PDF-1.4 synthetic ' + str(emp_data.get('id')).encode())
-        return path
+        return write_synthetic_pdf(
+            os.path.join(output_dir, f'{file_key}.pdf'),
+            f'Payslip {emp_data.get("id")} Synthetic NET PAY',
+        )
 
     return fake_generate
 
@@ -265,16 +265,14 @@ def test_retry_reuses_same_batch_and_never_creates_duplicate_jobs(approval_app):
             == original_job_ids
         )
 
-    # 3) Redis up, no active RQ job (previous dispatch was lost): reuse the
-    # same deterministic RQ id and the same job rows.
+    # 3) Redis up, but the queue has no record of the committed batch. A
+    # missing queue record is not proof the job was never sent, so the batch
+    # stays pending and nothing is re-enqueued.
     queue = _fake_queue(active=False, enqueue_id='rq-retry-1')
     with patch('payroll_engine.tasks._get_queue', return_value=queue):
         response = client.post(f'/payroll/{rid}/retry-pdfs')
         assert response.status_code == 302
-    assert queue.enqueue.call_count == 1
-    args, kwargs = queue.enqueue.call_args
-    assert args == ('payroll_engine.tasks.generate_run_pdfs', batch_id, cid)
-    assert kwargs['job_id'] == f'run-pdfs-{batch_id}'
+    queue.enqueue.assert_not_called()
     with app.app_context():
         run = db.session.get(PayrollRun, rid)
         assert run.pdf_batch_id == batch_id
@@ -304,11 +302,7 @@ def test_worker_generation_clears_pending_only_after_every_payslip_succeeds(appr
         assert run.pdf_pending is True
 
     def fake_generate(emp_data, company, output_dir, file_key):
-        os.makedirs(output_dir, exist_ok=True)
-        path = os.path.join(output_dir, f'{file_key}.pdf')
-        with open(path, 'wb') as handle:
-            handle.write(b'%PDF-1.4 synthetic')
-        return path
+        return write_synthetic_pdf(os.path.join(output_dir, f'{file_key}.pdf'))
 
     with (
         patch('payroll_engine.create_app', return_value=app),
@@ -365,7 +359,7 @@ def test_batch_timeout_propagates_leaves_pending_and_retry_reuses_rows(approval_
         jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
         assert sorted(j.id for j in jobs) == original_job_ids
 
-    queue = _fake_queue(active=False, enqueue_id='rq-after-timeout')
+    queue = _queue_with_job_status('failed')
     with patch('payroll_engine.tasks._get_queue', return_value=queue):
         response = client_for(app, cid, uid).post(f'/payroll/{rid}/retry-pdfs')
         assert response.status_code == 302
@@ -527,7 +521,9 @@ def test_progress_page_shows_retry_and_never_marks_failed_batch_complete(approva
     assert page.status_code == 200
     html = page.get_data(as_text=True)
     assert 'cannot be verified' in html
-    assert f'/payroll/{rid}/retry-pdfs' in html
+    assert 'Pending' in html
+    assert 'Needs retry' not in html
+    assert f'/payroll/{rid}/retry-pdfs' not in html
     assert 'Download ZIP' not in html
     assert 'location.reload' not in html
 
@@ -638,6 +634,200 @@ def test_download_routes_regenerate_all_missing_pdfs_after_upload_loss(approval_
 
 
 # ─── Status endpoint, no-JS page and JSON outcomes ───
+
+
+def _archive_pdfs_are_readable(response):
+    from payroll_engine.pdf import pdf_bytes_are_readable
+
+    assert response.status_code == 200
+    assert response.mimetype == 'application/zip'
+    with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+        names = archive.namelist()
+        assert len(names) == len(CASES)
+        assert len(set(names)) == len(CASES)
+        for name in names:
+            assert name.endswith('.pdf')
+            assert pdf_bytes_are_readable(archive.read(name)), name
+    return names
+
+
+def test_both_zip_downloads_return_all_ten_readable_pdfs_when_one_needs_retry(approval_app):
+    from payroll_engine.pdf import pdf_file_is_readable
+
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        app, cid, uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    upload_root = os.path.join(app.config['UPLOAD_FOLDER'], 'payslips', str(cid), str(rid))
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        batch_id = run.pdf_batch_id
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).order_by(Payslip.id).all()
+        jobs = (
+            PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id)
+            .order_by(PayslipGenerationJob.id)
+            .all()
+        )
+        assert len(payslips) == len(jobs) == len(CASES)
+        jobs_by_payslip = {job.payslip_id: job for job in jobs}
+        for payslip in payslips[:-1]:
+            payslip.pdf_status = 'generated'
+            payslip.pdf_file_path = write_synthetic_pdf(
+                os.path.join(upload_root, f'{payslip.id}.pdf'),
+                f'Payslip {payslip.employee_id} Synthetic NET PAY',
+            )
+            jobs_by_payslip[payslip.id].status = 'generated'
+        damaged = payslips[-1]
+        damaged_path = os.path.join(upload_root, f'{damaged.id}.pdf')
+        os.makedirs(upload_root, exist_ok=True)
+        with open(damaged_path, 'wb') as handle:
+            handle.write(b'%PDF-1.4 truncated synthetic')
+        damaged.pdf_status = 'failed'
+        damaged.pdf_file_path = damaged_path
+        jobs_by_payslip[damaged.id].status = 'failed'
+        jobs_by_payslip[damaged.id].error_message = 'interrupted'
+        damaged_id = damaged.id
+        # Batch job rows cover only the outstanding retry payslip.
+        for payslip in payslips[:-1]:
+            db.session.delete(jobs_by_payslip[payslip.id])
+        db.session.commit()
+
+    generated_calls = []
+
+    def fake_generate(emp_data, company=None, output_dir=None, file_key=None):
+        generated_calls.append(emp_data.get('id'))
+        return write_synthetic_pdf(
+            os.path.join(output_dir, f'{file_key}.pdf'),
+            f'Payslip {emp_data.get("id")} Synthetic NET PAY',
+        )
+
+    client = client_for(app, cid, uid)
+    failed_queue = _queue_with_job_status('failed')
+    with (
+        patch('payroll_engine.tasks._get_queue', return_value=failed_queue),
+        patch('payroll_engine.pdf.generate_payslip', side_effect=fake_generate),
+    ):
+        batch_download = client.get(f'/payroll/batch-pdf/{batch_id}/download')
+    _archive_pdfs_are_readable(batch_download)
+    assert len(generated_calls) == 1
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        assert run.pdf_batch_id is None
+        assert run.pdf_pending is False
+        damaged = db.session.get(Payslip, damaged_id)
+        assert pdf_file_is_readable(damaged.pdf_file_path)
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        assert [job.status for job in jobs] == ['generated']
+
+    # Run download: one readable cached PDF vanished; regenerate only it.
+    with app.app_context():
+        victim = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).order_by(Payslip.id).first()
+        victim_path = victim.pdf_file_path
+        os.unlink(victim_path)
+
+    generated_calls.clear()
+    with (
+        patch('payroll_engine.tasks._get_queue', return_value=None),
+        patch('payroll_engine.pdf.generate_payslip', side_effect=fake_generate),
+    ):
+        run_download = client.get(f'/payroll/runs/{rid}/download')
+    _archive_pdfs_are_readable(run_download)
+    assert len(generated_calls) == 1
+    with app.app_context():
+        assert pdf_file_is_readable(victim_path)
+
+
+def test_damaged_pdf_bytes_do_not_pass_as_readable(tmp_path):
+    from helpers import synthetic_pdf_bytes
+
+    from payroll_engine.pdf import pdf_bytes_are_readable, pdf_file_is_readable
+
+    valid = synthetic_pdf_bytes('Payslip Damaged Synthetic NET PAY')
+    assert pdf_bytes_are_readable(valid)
+    damaged_variants = [
+        b'%PDF-1.4 test',
+        valid[: len(valid) // 2],
+        valid.replace(b'%%EOF', b''),
+        valid.replace(b'startxref', b'startxxxx'),
+        valid[:-1] + b'X',
+    ]
+    for raw in damaged_variants:
+        assert not pdf_bytes_are_readable(raw)
+    path = tmp_path / 'damaged.pdf'
+    path.write_bytes(valid[: len(valid) // 2])
+    assert not pdf_file_is_readable(str(path))
+
+
+def test_downloads_and_retries_never_start_generation_while_queue_is_unverifiable(approval_app):
+    with patch('payroll_engine.tasks._get_queue', return_value=None):
+        app, cid, uid, rid, _totals = approval_app, *_complete(approval_app)
+
+    upload_root = os.path.join(app.config['UPLOAD_FOLDER'], 'payslips', str(cid), str(rid))
+    with app.app_context():
+        run = db.session.get(PayrollRun, rid)
+        # Single-payslip retry only applies to an approved (completed) run.
+        run.status = 'completed'
+        batch_id = run.pdf_batch_id
+        payslips = Payslip.query.filter_by(company_id=cid, payroll_run_id=rid).order_by(Payslip.id).all()
+        jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+        jobs_by_payslip = {job.payslip_id: job for job in jobs}
+        for payslip in payslips[:-1]:
+            payslip.pdf_status = 'generated'
+            payslip.pdf_file_path = write_synthetic_pdf(
+                os.path.join(upload_root, f'{payslip.id}.pdf'),
+                f'Payslip {payslip.employee_id} Synthetic NET PAY',
+            )
+            jobs_by_payslip[payslip.id].status = 'generated'
+        damaged = payslips[-1]
+        damaged_path = os.path.join(upload_root, f'{damaged.id}.pdf')
+        os.makedirs(upload_root, exist_ok=True)
+        with open(damaged_path, 'wb') as handle:
+            handle.write(b'%PDF-1.4 truncated synthetic')
+        damaged.pdf_status = 'failed'
+        damaged.pdf_file_path = damaged_path
+        jobs_by_payslip[damaged.id].status = 'queued'
+        jobs_by_payslip[damaged.id].error_message = None
+        damaged_id = damaged.id
+        job_statuses = {job.id: job.status for job in jobs}
+        db.session.commit()
+
+    unreadable_queue = MagicMock()
+    unreadable_queue.fetch_job.side_effect = RuntimeError('synthetic queue read failure')
+    client = client_for(app, cid, uid)
+    queue_cases = [
+        ('redis-none', lambda: None),
+        ('missing', lambda: _fake_queue(active=False)),
+        ('active', lambda: _fake_queue(active=True)),
+        ('unknown', lambda: _queue_with_job_status('bogus-status')),
+        ('read-error', lambda: unreadable_queue),
+    ]
+    for label, queue_factory in queue_cases:
+        queue = queue_factory()
+        with (
+            patch('payroll_engine.tasks._get_queue', return_value=queue),
+            patch('payroll_engine.pdf.generate_payslip') as generate,
+        ):
+            responses = [
+                client.get(f'/payroll/batch-pdf/{batch_id}/download'),
+                client.get(f'/payroll/runs/{rid}/download'),
+                client.get(f'/payslips/{damaged_id}/download'),
+                client.post(f'/payroll/{rid}/retry-pdfs'),
+                client.post(f'/payroll/{rid}/retry-pdf/{damaged_id}'),
+            ]
+            assert all(response.status_code == 302 for response in responses), label
+            assert all('application/zip' not in response.headers.get('Content-Type', '') for response in responses), (
+                label
+            )
+            generate.assert_not_called()
+            if queue is not None:
+                queue.enqueue.assert_not_called()
+        with app.app_context():
+            db.session.expire_all()
+            run = db.session.get(PayrollRun, rid)
+            assert run.pdf_batch_id == batch_id, label
+            assert run.pdf_pending is True, label
+            jobs = PayslipGenerationJob.query.filter_by(company_id=cid, batch_id=batch_id).all()
+            assert {job.id: job.status for job in jobs} == job_statuses, label
+            assert open(damaged_path, 'rb').read() == b'%PDF-1.4 truncated synthetic', label
 
 
 def test_status_endpoint_returns_only_status_and_approved_at(approval_app):

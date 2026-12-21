@@ -8,8 +8,10 @@ deductions, and net pay summary.
 Fonts: Helvetica for Latin and digits; embedded NotoSansEthiopic for Amharic.
 """
 
+import base64
 import os
 import re
+import zlib
 from datetime import date
 from xml.sax.saxutils import escape
 
@@ -59,17 +61,292 @@ def _ensure_font():
 _ensure_font()
 
 
+_PDF_HEADER_RE = re.compile(rb'^%PDF-(\d+\.\d+)(?:\r\n|\r|\n)')
+_PDF_OBJ_RE = re.compile(rb'^(\d+)\s+(\d+)\s+obj\b')
+_PDF_STREAM_RE = re.compile(rb'(?<![A-Za-z0-9])stream[ \t]*(?:\r\n|\r|\n)')
+_PDF_ENDSTREAM_RE = re.compile(rb'\s*endstream\b')
+_PDF_ENDOBJ_RE = re.compile(rb'\s*endobj\b')
+_PDF_LENGTH_RE = re.compile(rb'/Length\s+(?:(\d+)\s+(\d+)\s+R\b|(\d+))')
+_PDF_ROOT_RE = re.compile(rb'/Root\s+(\d+)\s+(\d+)\s+R\b')
+_PDF_PAGES_RE = re.compile(rb'/Pages\s+(\d+)\s+(\d+)\s+R\b')
+_PDF_KIDS_RE = re.compile(rb'/Kids\s*\[([^\]]*)\]', re.S)
+_PDF_REF_RE = re.compile(rb'(\d+)\s+(\d+)\s+R\b')
+_PDF_FILTER_RE = re.compile(rb'/Filter\s*(?:\[([^\]]*)\]|(/[A-Za-z0-9._-]+))')
+
+
+class _InvalidPdfError(ValueError):
+    """Internal signal that PDF bytes fail structural validation."""
+
+
+def _pdf_object_header(data, offset):
+    if offset < 0 or offset >= len(data):
+        raise _InvalidPdfError('object offset out of range')
+    match = _PDF_OBJ_RE.match(data[offset : offset + 64])
+    if match is None:
+        raise _InvalidPdfError('object header missing')
+    return int(match.group(1)), int(match.group(2)), offset + match.end()
+
+
+def _decode_pdf_stream(raw, dictionary):
+    filter_match = _PDF_FILTER_RE.search(dictionary)
+    if filter_match is None:
+        return raw
+    group = filter_match.group(1) or filter_match.group(2) or b''
+    names = re.findall(rb'/([A-Za-z0-9._-]+)', group)
+    decoded = raw
+    for name in names:
+        try:
+            if name == b'ASCIIHexDecode':
+                stripped = re.sub(rb'\s+', b'', decoded)
+                if not stripped.endswith(b'>'):
+                    raise _InvalidPdfError('unterminated ASCIIHex stream')
+                hex_data = stripped[:-1]
+                if len(hex_data) % 2:
+                    hex_data += b'0'
+                decoded = bytes.fromhex(hex_data.decode('ascii'))
+            elif name == b'ASCII85Decode':
+                stripped = re.sub(rb'\s+', b'', decoded)
+                if not stripped.endswith(b'~>'):
+                    raise _InvalidPdfError('unterminated ASCII85 stream')
+                stripped = stripped[:-2]
+                if stripped.startswith(b'<~'):
+                    stripped = stripped[2:]
+                decoded = base64.a85decode(stripped, adobe=False)
+            elif name == b'FlateDecode':
+                decoded = zlib.decompress(decoded)
+            else:
+                # An unsupported image/font filter still has a verified
+                # stream boundary and /Length; its payload is not interpreted.
+                return None
+        except (ValueError, zlib.error, UnicodeDecodeError) as exc:
+            raise _InvalidPdfError('stream payload cannot be decoded') from exc
+    return decoded
+
+
+def _parse_pdf_xref(data):
+    eof_pos = data.rfind(b'%%EOF')
+    if eof_pos < 0 or len(data) - (eof_pos + 5) > 1024:
+        raise _InvalidPdfError('missing %%EOF')
+    if data[eof_pos + 5 :].strip():
+        raise _InvalidPdfError('data after %%EOF')
+    startxref_pos = data.rfind(b'startxref', 0, eof_pos)
+    if startxref_pos < 0 or eof_pos - startxref_pos > 128:
+        raise _InvalidPdfError('missing startxref')
+    sx_match = re.fullmatch(rb'startxref[ \t\r\n]+(\d+)[ \t\r\n]+', data[startxref_pos:eof_pos])
+    if sx_match is None:
+        raise _InvalidPdfError('malformed startxref')
+    xref_offset = int(sx_match.group(1))
+    if not data.startswith(b'xref', xref_offset):
+        # ReportLab writes payslips with a classic xref table. Rejecting
+        # unknown layouts fails closed instead of guessing at damaged bytes.
+        raise _InvalidPdfError('classic xref table missing')
+    pos = xref_offset + 4
+    if pos >= len(data) or data[pos : pos + 1] not in b' \t\r\n\f\x00':
+        raise _InvalidPdfError('xref header malformed')
+
+    entries = {}
+    trailer_pos = None
+    while pos < len(data):
+        while pos < len(data) and data[pos : pos + 1] in b' \t\r\n\f\x00':
+            pos += 1
+        if data.startswith(b'trailer', pos):
+            trailer_pos = pos + len(b'trailer')
+            break
+        header = re.match(rb'(\d+)[ \t]+(\d+)[ \t]*(?:\r\n|\r|\n)', data[pos : pos + 64])
+        if header is None:
+            raise _InvalidPdfError('xref subsection malformed')
+        start = int(header.group(1))
+        count = int(header.group(2))
+        if count <= 0 or count > 1_000_000:
+            raise _InvalidPdfError('xref subsection count invalid')
+        pos += header.end()
+        for index in range(count):
+            entry = re.match(rb'(\d+)[ \t]+(\d+)[ \t]+([nf])[ \t]*(?:\r\n|\r|\n)?', data[pos : pos + 64])
+            if entry is None:
+                raise _InvalidPdfError('xref entry malformed')
+            obj_offset = int(entry.group(1))
+            generation = int(entry.group(2))
+            in_use = entry.group(3) == b'n'
+            pos += entry.end()
+            if in_use:
+                entries[start + index] = (obj_offset, generation)
+    if trailer_pos is None:
+        raise _InvalidPdfError('trailer missing')
+    trailer_end = data.find(b'startxref', trailer_pos, eof_pos)
+    if trailer_end < 0:
+        raise _InvalidPdfError('trailer not terminated')
+    trailer = data[trailer_pos:trailer_end].strip()
+    if not trailer.startswith(b'<<') or not trailer.endswith(b'>>'):
+        raise _InvalidPdfError('trailer dictionary malformed')
+    return entries, trailer
+
+
+def _pdf_read_object(data, offset, entries):
+    obj_num, generation, body_start = _pdf_object_header(data, offset)
+    stream_match = _PDF_STREAM_RE.search(data, body_start)
+    endobj_match = re.search(rb'(?<![A-Za-z0-9])endobj\b', data[body_start:])
+    endobj_abs = body_start + endobj_match.start() if endobj_match else -1
+    if stream_match is not None and (endobj_abs < 0 or stream_match.start() < endobj_abs):
+        dictionary = data[body_start : stream_match.start()]
+        length_match = _PDF_LENGTH_RE.search(dictionary)
+        if length_match is None:
+            raise _InvalidPdfError('stream /Length missing')
+        if length_match.group(1) is not None:
+            ref_num = int(length_match.group(1))
+            ref_gen = int(length_match.group(2))
+            ref = entries.get(ref_num)
+            if ref is None or ref[1] != ref_gen:
+                raise _InvalidPdfError('indirect stream /Length missing')
+            ref_num_found, ref_gen_found, ref_body_start = _pdf_object_header(data, ref[0])
+            if ref_num_found != ref_num or ref_gen_found != ref_gen:
+                raise _InvalidPdfError('indirect /Length object mismatch')
+            ref_end = re.search(rb'(?<![A-Za-z0-9])endobj\b', data[ref_body_start:])
+            if ref_end is None:
+                raise _InvalidPdfError('indirect /Length object unterminated')
+            length_value = data[ref_body_start : ref_body_start + ref_end.start()].strip()
+            if not length_value.isdigit():
+                raise _InvalidPdfError('indirect /Length is not an integer')
+            stream_length = int(length_value)
+        else:
+            stream_length = int(length_match.group(3))
+        stream_start = stream_match.end()
+        stream_end = stream_start + stream_length
+        if stream_end > len(data):
+            raise _InvalidPdfError('stream /Length exceeds file')
+        raw_stream = data[stream_start:stream_end]
+        endstream_match = _PDF_ENDSTREAM_RE.match(data, stream_end)
+        if endstream_match is None:
+            raise _InvalidPdfError('endstream missing or misaligned')
+        endobj_after = _PDF_ENDOBJ_RE.match(data, endstream_match.end())
+        if endobj_after is None:
+            raise _InvalidPdfError('endobj missing after stream')
+        decoded = _decode_pdf_stream(raw_stream, dictionary)
+        body = dictionary
+        has_stream = True
+    else:
+        if endobj_abs < 0:
+            raise _InvalidPdfError('endobj missing')
+        if endobj_match is not None:
+            # endobj_abs already anchored relative to body_start
+            pass
+        body = data[body_start:endobj_abs]
+        decoded = None
+        has_stream = False
+    return {
+        'num': obj_num,
+        'gen': generation,
+        'body': body,
+        'has_stream': has_stream,
+        'decoded': decoded,
+    }
+
+
+def _pdf_object(data, obj_num, entries, cache):
+    if obj_num in cache:
+        return cache[obj_num]
+    if obj_num not in entries:
+        raise _InvalidPdfError(f'object {obj_num} not in xref')
+    obj_offset, expected_gen = entries[obj_num]
+    parsed = _pdf_read_object(data, obj_offset, entries)
+    if parsed['num'] != obj_num or parsed['gen'] != expected_gen:
+        raise _InvalidPdfError('object header does not match xref')
+    cache[obj_num] = parsed
+    return parsed
+
+
+def _pdf_bytes_readable(data):
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        return False
+    data = bytes(data)
+    header = _PDF_HEADER_RE.match(data[:32])
+    if header is None or len(data) < 64:
+        return False
+    try:
+        entries, trailer = _parse_pdf_xref(data)
+        root_match = _PDF_ROOT_RE.search(trailer)
+        size_match = re.search(rb'/Size\s+(\d+)\b', trailer)
+        if root_match is None or size_match is None:
+            raise _InvalidPdfError('trailer missing /Root or /Size')
+        root_num = int(root_match.group(1))
+        if root_num not in entries:
+            raise _InvalidPdfError('catalog not in xref')
+        if entries and max(entries) >= int(size_match.group(1)):
+            raise _InvalidPdfError('/Size smaller than xref object count')
+        cache = {}
+        for obj_num in entries:
+            _pdf_object(data, obj_num, entries, cache)
+        catalog = _pdf_object(data, root_num, entries, cache)
+        if not re.search(rb'/Type\s*/Catalog\b', catalog['body']):
+            raise _InvalidPdfError('catalog /Type missing')
+        pages_match = _PDF_PAGES_RE.search(catalog['body'])
+        if pages_match is None:
+            raise _InvalidPdfError('catalog /Pages missing')
+        pages_num = int(pages_match.group(1))
+        if pages_num not in entries:
+            raise _InvalidPdfError('page tree not in xref')
+        seen = set()
+        page_count = 0
+
+        def walk_pages(tree_num, depth):
+            nonlocal page_count
+            if depth > 64 or tree_num in seen or tree_num not in entries:
+                raise _InvalidPdfError('invalid page tree')
+            seen.add(tree_num)
+            node = _pdf_object(data, tree_num, entries, cache)['body']
+            if re.search(rb'/Type\s*/Pages\b', node):
+                kids_match = _PDF_KIDS_RE.search(node)
+                if kids_match is None:
+                    raise _InvalidPdfError('/Kids missing')
+                refs = _PDF_REF_RE.findall(kids_match.group(1))
+                if not refs:
+                    raise _InvalidPdfError('/Kids empty')
+                subtotal = 0
+                for ref in refs:
+                    subtotal += walk_pages(int(ref[0]), depth + 1)
+                count_match = re.search(rb'/Count\s+(\d+)\b', node)
+                if count_match is not None and int(count_match.group(1)) != subtotal:
+                    raise _InvalidPdfError('/Count mismatch')
+                return subtotal
+            if re.search(rb'/Type\s*/Page\b', node):
+                page_count += 1
+                return 1
+            raise _InvalidPdfError('page tree node has unknown /Type')
+
+        walk_pages(pages_num, 0)
+        if page_count < 1:
+            raise _InvalidPdfError('PDF has no pages')
+        return True
+    except (_InvalidPdfError, ValueError, KeyError, IndexError, TypeError, OverflowError):
+        return False
+
+
+def pdf_bytes_are_readable(data):
+    """Return True only for structurally complete PDF bytes.
+
+    Validates the header, xref table, every in-use object, stream boundaries
+    and known filters, trailer /Root and /Size, and a non-empty page tree.
+    This is deliberately stricter than checking for a ``%PDF-`` prefix so a
+    truncated or damaged payslip file cannot be served as readable.
+    """
+    try:
+        return bool(_pdf_bytes_readable(data))
+    except Exception:
+        # Validation must never turn a damaged file into a server error.
+        return False
+
+
 def pdf_file_is_readable(path):
-    """Return True when *path* is a non-empty PDF file we can serve."""
+    """Return True when *path* holds structurally complete PDF bytes."""
     if not path:
         return False
     try:
-        if not os.path.isfile(path) or os.path.getsize(path) < 5:
+        if not os.path.isfile(path):
             return False
         with open(path, 'rb') as handle:
-            return handle.read(5) == b'%PDF-'
+            data = handle.read()
     except OSError:
         return False
+    return pdf_bytes_are_readable(data)
 
 
 def _ensure_pdf(payslip, emp, company_info=None):

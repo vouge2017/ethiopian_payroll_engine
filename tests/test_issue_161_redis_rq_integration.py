@@ -162,14 +162,15 @@ def _approve(app, client, company_id, approval):
 
 
 def _fake_fast_generate(*args, **kwargs):
+    from helpers import write_synthetic_pdf
+
     emp_data = args[0]
     output_dir = kwargs['output_dir']
     file_key = kwargs['file_key']
-    os.makedirs(output_dir, exist_ok=True)
-    path = os.path.join(output_dir, f'{file_key}.pdf')
-    with open(path, 'wb') as handle:
-        handle.write(b'%PDF-1.4 synthetic ' + str(emp_data.get('id')).encode())
-    return path
+    return write_synthetic_pdf(
+        os.path.join(output_dir, f'{file_key}.pdf'),
+        f'Payslip {emp_data.get("id")} Synthetic NET PAY',
+    )
 
 
 def test_real_redis_worker_visibility_repeated_retries_and_no_duplicates(proof_app, monkeypatch):

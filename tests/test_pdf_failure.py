@@ -268,11 +268,13 @@ class TestRetryPdf:
                 salary_credentials=salary_change_credentials('OwnerPass1!'),
             )
 
-            # Simulate a previously generated PDF (file must exist on disk)
+            # Simulate a previously generated PDF (file must exist and be valid)
+            from helpers import write_synthetic_pdf
+
             payslip = Payslip.query.filter_by(payroll_run_id=rid, company_id=cid).first()
             tmp = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False)
-            tmp.write(b'%PDF-1.4 test')
             tmp.close()
+            write_synthetic_pdf(tmp.name)
             payslip.pdf_status = 'generated'
             payslip.pdf_file_path = tmp.name
             db.session.commit()

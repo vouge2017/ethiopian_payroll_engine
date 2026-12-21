@@ -254,17 +254,15 @@ def _generate_everything(client, ctx):
     out['payslip_export'] = list(csv.reader(io.StringIO(resp.data.decode())))
 
     # Payslip PDF regeneration: capture the data the PDF would render.
+    from helpers import write_synthetic_pdf
+
     captured = {}
 
     def _fake_generate(emp_data, company=None, output_dir=None, file_key=None):
         captured[emp_data['id']] = {
             k: emp_data.get(k) for k in ('basic', 'allowances', 'gross', 'tax', 'net', 'taxable')
         }
-        os.makedirs(output_dir, exist_ok=True)
-        path = os.path.join(output_dir, f'fake_{file_key}.pdf')
-        with open(path, 'wb') as handle:
-            handle.write(b'%PDF-1.4\n% synthetic test payslip\n')
-        return path
+        return write_synthetic_pdf(os.path.join(output_dir, f'fake_{file_key}.pdf'))
 
     original = pdf_mod.generate_payslip
     pdf_mod.generate_payslip = _fake_generate

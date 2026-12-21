@@ -443,20 +443,43 @@ def _discard_terminal_rq_job(job):
 
 
 def get_batch_queue_state(batch_id):
-    """Return the queue-reported state for the progress page.
+    """Return the verified queue state for the progress page.
 
-    Values: active | failed | finished | missing | unavailable. This is
-    read-only and never infers abandonment from age or worker heartbeats.
+    Values: active | failed | finished | unavailable. A missing queue record,
+    an unknown status or a Redis read error all mean the queue state cannot be
+    verified, so they are reported as unavailable — never as permission to
+    replace committed work. This is read-only and never infers abandonment
+    from age or worker heartbeats.
     """
     queue = _get_queue()
     if queue is None:
         return 'unavailable'
     try:
         state, _existing = _rq_job_state(queue, batch_id)
-        return state if state in ('active', 'failed', 'finished', 'missing') else 'unavailable'
     except Exception:
         logger.warning('PDF batch queue state unavailable batch_id=%s', batch_id, exc_info=True)
         return 'unavailable'
+    return state if state in ('active', 'failed', 'finished') else 'unavailable'
+
+
+def inline_regeneration_allowed(run, batch_id=None):
+    """Return True only when inline PDF regeneration cannot race a batch job.
+
+    - A run with no committed pending batch (`pdf_batch_id` is None) has no
+      batch job that could still be running or waiting, so regenerating from
+      the stored payslip snapshot is safe.
+    - With a committed pending batch, only queue-verified terminal states
+      (`failed`/`finished`) are safe. Active, missing, unknown and unavailable
+      states return False: leave the batch pending and start no replacement
+      work. A missing queue record alone is not proof that the job was never
+      sent.
+    """
+    pending_batch_id = getattr(run, 'pdf_batch_id', None) if run is not None else None
+    if not pending_batch_id:
+        return True
+    if batch_id is not None and pending_batch_id != batch_id:
+        return False
+    return get_batch_queue_state(pending_batch_id) in ('failed', 'finished')
 
 
 @contextlib.contextmanager
@@ -553,9 +576,12 @@ def enqueue_run_pdfs(run, company_id):
     - If the queue state cannot be verified (Redis down/error), existing job
       rows are preserved and the batch stays pending; a retry returns
       `unavailable` without starting a replacement.
-    - Once the queue reports failed/abandoned/missing/finished with outstanding
-      work, the same batch and rows are reused and the deterministic job id is
+    - Once the queue reports failed/abandoned/finished with outstanding work,
+      the same batch and rows are reused and the deterministic job id is
       enqueued once under the per-run serialization lock.
+    - `missing` is accepted only for a brand-new batch. For an existing
+      committed batch a missing queue record is unverified (not proof the job
+      was never sent): the batch stays pending and nothing is re-enqueued.
 
     This function never raises: approval must succeed even when delivery is
     unavailable. The caller can show "Payslips pending, retry".
@@ -636,6 +662,10 @@ def enqueue_run_pdfs(run, company_id):
             # The enqueuer committed this batch before the job became visible.
             # Do not rewrite the run row or job rows here: the worker owns them.
             return BatchDispatch(batch_id, len(outstanding), 'active')
+        if queue_state == 'missing' and existing_batch_id is not None:
+            # A committed batch with no queue record is not proof the job was
+            # never sent. Leave the batch/rows untouched and pending.
+            return BatchDispatch(batch_id, len(outstanding), 'unavailable')
         if queue_state not in ('failed', 'finished', 'missing'):
             # The queue state cannot be verified as terminal (for example an
             # unknown status or a read error). Keep the committed batch pending

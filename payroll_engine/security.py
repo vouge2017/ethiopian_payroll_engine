@@ -66,12 +66,12 @@ def prevent_csv_injection(value: str) -> str:
     """Prefix dangerous leading characters that spreadsheet software would interpret as formulas.
 
     Prefixes with a tab character so the cell renders as text instead of
-    executing =CMD(...), +FORMULA, -FORMULA, @LINK, or leading tab.
+    executing =CMD(...), +FORMULA, -FORMULA, @LINK, leading tab or leading CR.
     """
     if not value:
         return value
     leading = value[:1]
-    if leading in ('=', '+', '-', '@', '\t'):
+    if leading in ('=', '+', '-', '@', '\t', '\r'):
         return '\t' + value
     return value
 

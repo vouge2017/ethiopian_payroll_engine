@@ -14,6 +14,15 @@ from datetime import date
 from decimal import Decimal
 
 from payroll_engine.frozen_payslip import UNFROZEN_BASIC_NOTE, frozen_figures, unfrozen_basic_count
+from payroll_engine.security import prevent_csv_injection
+
+
+def _csv_safe(value):
+    """Escape formula-leading text cells; keep numbers and other types intact."""
+    if isinstance(value, str):
+        return prevent_csv_injection(value)
+    return value
+
 
 UNKNOWN_ALLOWANCE_NOTE = (
     'Allowance breakdown unavailable for some cells: the saved run settings, earning lines, or '
@@ -142,12 +151,12 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
 
     # Merge title cells to span all columns
     ws.merge_cells(f'A1:{col_letter_last}1')
-    ws['A1'] = company_name
+    ws['A1'] = _csv_safe(company_name)
     ws['A1'].font = title_font
     ws['A1'].alignment = Alignment(horizontal='left', vertical='center')
 
     ws.merge_cells(f'A2:{col_letter_last}2')
-    ws['A2'] = f'ERCA Monthly Tax Filing Report — {period}'
+    ws['A2'] = _csv_safe(f'ERCA Monthly Tax Filing Report — {period}')
     ws['A2'].font = subtitle_font
 
     ws.merge_cells(f'A3:{col_letter_last}3')
@@ -158,7 +167,7 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
     for col_idx, col_cfg in enumerate(columns, 1):
         width = max(len(col_cfg['label']) + 2, 10)
         width = min(width, 30)  # cap at 30
-        cell = ws.cell(row=5, column=col_idx, value=col_cfg['label'])
+        cell = ws.cell(row=5, column=col_idx, value=_csv_safe(col_cfg['label']))
         cell.font = header_font
         cell.fill = header_fill
         cell.alignment = header_align
@@ -203,6 +212,8 @@ def generate_erca_report(payslips: list, company_name: str, period: str | None =
 
             if val is None:
                 val = ''
+            if isinstance(val, str):
+                val = prevent_csv_injection(val)
 
             cell = ws.cell(row=row, column=col_idx, value=val)
             cell.border = thin_border
@@ -315,12 +326,12 @@ def generate_pension_report(payslips: list, company_name: str, period: str | Non
 
     # --- Title block ---
     ws.merge_cells('A1:G1')
-    ws['A1'] = company_name
+    ws['A1'] = _csv_safe(company_name)
     ws['A1'].font = title_font
     ws['A1'].alignment = Alignment(horizontal='left', vertical='center')
 
     ws.merge_cells('A2:G2')
-    ws['A2'] = f'Pension Contribution Report — {period}'
+    ws['A2'] = _csv_safe(f'Pension Contribution Report — {period}')
     ws['A2'].font = subtitle_font
 
     ws.merge_cells('A3:G3')
@@ -350,8 +361,8 @@ def generate_pension_report(payslips: list, company_name: str, period: str | Non
         row = 5 + i
 
         ws.cell(row=row, column=1, value=i).alignment = Alignment(horizontal='center')
-        ws.cell(row=row, column=2, value=emp.employee_id).alignment = name_align
-        ws.cell(row=row, column=3, value=emp.name).alignment = name_align
+        ws.cell(row=row, column=2, value=prevent_csv_injection(emp.employee_id)).alignment = name_align
+        ws.cell(row=row, column=3, value=prevent_csv_injection(emp.name)).alignment = name_align
 
         for col_idx, val in [(4, basic), (5, fig['pension_employee']), (6, fig['pension_employer']), (7, total)]:
             cell = ws.cell(row=row, column=col_idx, value=val)
@@ -433,11 +444,11 @@ def generate_yearly_summary(payslips: list, company_name: str, year: int) -> byt
     data_align = Alignment(horizontal='right', vertical='center')
 
     ws.merge_cells('A1:H1')
-    ws['A1'] = f'{company_name}'
+    ws['A1'] = _csv_safe(f'{company_name}')
     ws['A1'].font = title_font
 
     ws.merge_cells('A2:H2')
-    ws['A2'] = f'Year-End Summary — {year}'
+    ws['A2'] = _csv_safe(f'Year-End Summary — {year}')
     ws['A2'].font = subtitle_font
 
     ws.merge_cells('A3:H3')
@@ -482,8 +493,8 @@ def generate_yearly_summary(payslips: list, company_name: str, year: int) -> byt
     for i, (eid, agg) in enumerate(sorted(emp_agg.items()), 1):
         row = 5 + i
         ws.cell(row=row, column=1, value=i).alignment = Alignment(horizontal='center')
-        ws.cell(row=row, column=2, value=agg.get('emp_id', eid)).alignment = name_align
-        ws.cell(row=row, column=3, value=agg.get('name', '')).alignment = name_align
+        ws.cell(row=row, column=2, value=_csv_safe(agg.get('emp_id', eid))).alignment = name_align
+        ws.cell(row=row, column=3, value=_csv_safe(agg.get('name', ''))).alignment = name_align
         for col_idx, val in [(4, agg['gross']), (5, agg['pension']), (6, agg['tax']), (7, agg['net'])]:
             cell = ws.cell(row=row, column=col_idx, value=val)
             cell.number_format = etb_format
@@ -524,7 +535,7 @@ def _generate_yearly_csv(payslips, company_name, year):
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(['Year-End Summary', company_name, str(year)])
+    writer.writerow(['Year-End Summary', _csv_safe(company_name), str(year)])
     writer.writerow(
         ['No.', 'Employee ID', 'Name', 'Total Gross', 'Total Pension', 'Total Tax', 'Total Net', 'Periods Paid']
     )
@@ -543,8 +554,6 @@ def _generate_yearly_csv(payslips, company_name, year):
             emp_agg[eid]['name'] = p.employee.name if p.employee else f'Employee {eid}'
         if not emp_agg[eid].get('emp_id'):
             emp_agg[eid]['emp_id'] = p.employee.employee_id if p.employee else str(eid)
-
-    from payroll_engine.security import prevent_csv_injection
 
     for i, (eid, agg) in enumerate(sorted(emp_agg.items()), 1):
         writer.writerow(
@@ -576,10 +585,10 @@ def _generate_erca_csv(payslips, company_name, period):
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(['ERCA Tax Filing Report', company_name, period or ''])
-    writer.writerow([c['label'] for c in columns])
-
-    from payroll_engine.security import prevent_csv_injection
+    writer.writerow(
+        ['ERCA Tax Filing Report', prevent_csv_injection(company_name), prevent_csv_injection(period or '')]
+    )
+    writer.writerow([prevent_csv_injection(c['label']) for c in columns])
 
     unknown_allowance = False
     unknown_item = False
@@ -602,7 +611,7 @@ def _generate_erca_csv(payslips, company_name, period):
                 val = _i
             if data_path == '_end_date':
                 val = ''
-            if data_path == 'employee.name':
+            if isinstance(val, str):
                 val = prevent_csv_injection(val)
             row.append(val if val is not None else '')
         writer.writerow(row)
@@ -625,9 +634,10 @@ def _generate_pension_csv(payslips, company_name, period):
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(['Pension Contribution Report', company_name, period or ''])
+    writer.writerow(
+        ['Pension Contribution Report', prevent_csv_injection(company_name), prevent_csv_injection(period or '')]
+    )
     writer.writerow(['No.', 'Employee ID', 'Name', 'Basic Salary', 'Employee 7%', 'Employer 11%', 'Total'])
-    from payroll_engine.security import prevent_csv_injection
 
     for i, p in enumerate(payslips, 1):
         emp = p.employee

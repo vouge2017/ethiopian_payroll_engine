@@ -27,9 +27,17 @@ from flask import Blueprint, Response, abort, flash, redirect, render_template, 
 from flask_login import login_required
 
 from payroll_engine.models import Company, Employee, PayrollRun, Payslip
+from payroll_engine.security import prevent_csv_injection
 from payroll_engine.shared import _company_id, role_required, tenant_get
 
 accounting_bp = Blueprint('accounting', __name__)
+
+
+def _csv_safe(value):
+    """Escape formula-leading text cells; keep numbers and other types intact."""
+    if isinstance(value, str):
+        return prevent_csv_injection(value)
+    return value
 
 
 def _journal_money(value):
@@ -291,11 +299,11 @@ def _export_generic_csv(journal):
         if line['debit'] > 0 or line['credit'] > 0:
             writer.writerow(
                 [
-                    journal['date'],
-                    journal['reference'],
-                    line['account'],
-                    line['name'],
-                    f'Payroll {journal["period"]}',
+                    _csv_safe(journal['date']),
+                    _csv_safe(journal['reference']),
+                    _csv_safe(line['account']),
+                    _csv_safe(line['name']),
+                    _csv_safe(f'Payroll {journal["period"]}'),
                     f'{line["debit"]:.2f}' if line['debit'] > 0 else '',
                     f'{line["credit"]:.2f}' if line['credit'] > 0 else '',
                     '',
@@ -312,9 +320,9 @@ def _export_generic_csv(journal):
     for entry in journal['entries']:
         writer.writerow(
             [
-                entry['employee_id'],
-                entry['employee_name'],
-                entry['department'],
+                _csv_safe(entry['employee_id']),
+                _csv_safe(entry['employee_name']),
+                _csv_safe(entry['department']),
                 f'{entry["gross"]:.2f}',
                 f'{entry["tax"]:.2f}',
                 f'{entry["pension_employee"]:.2f}',
@@ -347,7 +355,12 @@ def _export_generic_csv(journal):
 
 
 def _export_quickbooks_iif(journal):
-    """Export as QuickBooks IIF format."""
+    """Export as QuickBooks IIF format.
+
+    IIF is tab-delimited plain text, not CSV; prefixing cells with a tab would
+    inject extra field delimiters and corrupt the record structure, so the raw
+    tab-delimited values are deliberately left untouched.
+    """
     _require_balanced_journal(journal)
     output = io.StringIO()
 
@@ -389,10 +402,10 @@ def _export_peachtree(journal):
         if line['debit'] > 0 or line['credit'] > 0:
             writer.writerow(
                 [
-                    journal['date'],
-                    journal['reference'],
-                    line['account'],
-                    line['name'],
+                    _csv_safe(journal['date']),
+                    _csv_safe(journal['reference']),
+                    _csv_safe(line['account']),
+                    _csv_safe(line['name']),
                     f'{line["debit"]:.2f}' if line['debit'] > 0 else '0.00',
                     f'{line["credit"]:.2f}' if line['credit'] > 0 else '0.00',
                 ]
@@ -436,11 +449,11 @@ def _export_xero(journal):
         if line['debit'] > 0 or line['credit'] > 0:
             writer.writerow(
                 [
-                    journal['date'],
-                    journal['reference'],
-                    line['account'],
-                    line['name'],
-                    f'Payroll {journal["period"]} — {journal["company"]}',
+                    _csv_safe(journal['date']),
+                    _csv_safe(journal['reference']),
+                    _csv_safe(line['account']),
+                    _csv_safe(line['name']),
+                    _csv_safe(f'Payroll {journal["period"]} — {journal["company"]}'),
                     f'{line["debit"]:.2f}' if line['debit'] > 0 else '',
                     f'{line["credit"]:.2f}' if line['credit'] > 0 else '',
                     'Tax Exempt' if line['type'] in ('expense', 'asset') else 'No Tax',

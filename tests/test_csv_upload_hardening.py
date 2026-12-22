@@ -48,6 +48,11 @@ class TestPreventCsvInjection:
         assert result.startswith('\t')
         assert result == '\t\tvalue'
 
+    def test_cr_prefix_gets_tab(self):
+        result = prevent_csv_injection('\r=CMD()')
+        assert result.startswith('\t')
+        assert result == '\t\r=CMD()'
+
     def test_empty_string(self):
         assert prevent_csv_injection('') == ''
 

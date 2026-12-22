@@ -1753,15 +1753,28 @@ def historical_import():
                     flash(f'... and {len(errors) - 10} more errors.', 'warning')
                 return redirect(request.url)
 
-            # Guard: never mutate payslips on LOCKED runs — abort before any write
-            locked_periods = sorted(
-                {buf['period_str'] for buf in rows_buffer if buf['existing'] and buf['existing'].status == 'locked'}
-            )
-            if locked_periods:
+            # Guard: never mutate or replace historical payroll facts. Abort
+            # before any write when a matching period already has a completed
+            # OR locked run, not only a locked one.
+            periods = sorted({buf['period_str'] for buf in rows_buffer})
+            blocked_periods = []
+            if periods:
+                blocked_periods = sorted(
+                    period
+                    for (period,) in db.session.query(PayrollRun.period)
+                    .filter(
+                        PayrollRun.company_id == _company_id(),
+                        PayrollRun.period.in_(periods),
+                        PayrollRun.status.in_(('completed', 'locked')),
+                    )
+                    .distinct()
+                    .all()
+                )
+            if blocked_periods:
                 db.session.rollback()
                 flash(
-                    f'Import aborted: period(s) {", ".join(locked_periods)} are LOCKED. '
-                    'Ask the owner to unlock them first.',
+                    f'Import aborted: period(s) {", ".join(blocked_periods)} already have a COMPLETED or LOCKED run. '
+                    'Historical payroll cannot be overwritten.',
                     'danger',
                 )
                 return redirect(request.url)
@@ -2731,10 +2744,10 @@ def export_payroll_history():
         approver = db.session.get(User, run.approved_by) if run.approved_by else None
         writer.writerow(
             [
-                run.reference or '',
-                run.period or '',
-                run.run_date.isoformat() if run.run_date else '',
-                run.status,
+                prevent_csv_injection(run.reference or ''),
+                prevent_csv_injection(run.period or ''),
+                prevent_csv_injection(run.run_date.isoformat() if run.run_date else ''),
+                prevent_csv_injection(run.status),
                 len(payslips),
                 str(total_gross),
                 str(total_tax),
@@ -2742,7 +2755,7 @@ def export_payroll_history():
                 str(total_pension_empr),
                 str(total_net),
                 run.approved_at.isoformat() if run.approved_at else '',
-                approver.email if approver else '',
+                prevent_csv_injection(approver.email if approver else ''),
             ]
         )
 
@@ -2811,11 +2824,11 @@ def export_payslips():
                 basic = snapshot['basic']
             writer.writerow(
                 [
-                    run.period or '',
-                    run.reference or '',
-                    snapshot['id'] if snapshot else (emp.employee_id if emp else ''),
-                    snapshot['name'] if snapshot else (emp.name if emp else ''),
-                    snapshot['department'] if snapshot else (emp.department if emp else ''),
+                    prevent_csv_injection(run.period or ''),
+                    prevent_csv_injection(run.reference or ''),
+                    prevent_csv_injection(snapshot['id'] if snapshot else (emp.employee_id if emp else '')),
+                    prevent_csv_injection(snapshot['name'] if snapshot else (emp.name if emp else '')),
+                    prevent_csv_injection(snapshot['department'] if snapshot else (emp.department if emp else '')),
                     str(basic),
                     str(ps.gross_salary),
                     str(ps.employee_pension),
@@ -2824,9 +2837,9 @@ def export_payslips():
                     str(ps.tax),
                     str(total_deductions),
                     str(ps.net_pay),
-                    snapshot['bank'] if snapshot else (emp.bank_or_telebirr if emp else ''),
-                    ps.payslip_type or 'regular',
-                    run.status,
+                    prevent_csv_injection(snapshot['bank'] if snapshot else (emp.bank_or_telebirr if emp else '')),
+                    prevent_csv_injection(ps.payslip_type or 'regular'),
+                    prevent_csv_injection(run.status),
                 ]
             )
 

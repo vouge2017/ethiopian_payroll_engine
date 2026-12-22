@@ -12,7 +12,12 @@ def init_db():
     """Initialize the database."""
     db.create_all()
     upgrade()
+    from payroll_engine.tax_rules_seed import seed_tax_rules
+
+    _, created = seed_tax_rules()
     print("Database initialized.")
+    if created:
+        print("Seeded tax rule 2025-v1.")
 
 @app.cli.command("seed-db")
 def seed_db():

@@ -618,6 +618,17 @@ def create_app():
 
     app.before_request(enforce_billing_gate)
 
+    @app.cli.command('seed-tax-rules')
+    def seed_tax_rules_cmd() -> None:
+        """Seed the baseline 2025-v1 tax rule (idempotent)."""
+        from payroll_engine.tax_rules_seed import seed_tax_rules
+
+        rule, created = seed_tax_rules()
+        if created:
+            print(f'Seeded tax rule: {rule.version_name} (effective {rule.effective_date})')
+        else:
+            print("Tax rule '2025-v1' already exists. Skipping.")
+
     @app.cli.command('seed-holidays')
     def seed_holidays_cmd() -> None:
         """Seed Ethiopian national holidays."""
@@ -1203,5 +1214,20 @@ def create_app():
     from payroll_engine.inprocess_worker import maybe_start_inprocess_worker
 
     maybe_start_inprocess_worker(app)
+
+    # Seed the baseline 2025-v1 rule when the schema already exists. Fresh
+    # databases are seeded by the Alembic data migration and `flask init-db`;
+    # before `create_all()` (as in some tests) the table is absent and skipped.
+    with app.app_context():
+        try:
+            from sqlalchemy import inspect as sa_inspect
+
+            if sa_inspect(db.engine).has_table('tax_rule'):
+                from payroll_engine.tax_rules_seed import seed_tax_rules
+
+                seed_tax_rules()
+        except Exception:
+            db.session.rollback()
+            app.logger.warning('Skipped baseline tax-rule seed check during startup.', exc_info=True)
 
     return app

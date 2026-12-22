@@ -205,19 +205,18 @@ def test_clean_import_and_check_page_totals(app, company_user, client):
     assert b'99999' not in page
 
 
-def test_bad_phone_still_imports_with_warning(app, company_user, client):
+def test_bad_phone_blocks_import_as_row_error(app, company_user, client):
     login(client)
     resp = _import(client, [{'name': 'Bad Phone', 'phone': '12345', 'salary': 8000}])
 
-    assert resp.status_code == 200
+    assert resp.status_code == 422
     data = resp.get_json()
-    assert data['status'] == 'ok'
-    assert data['imported'] == 1
-    assert data['total_warnings'] == 1
-    assert 'phone' in data['warnings'][0]
-    with app.app_context():
-        employee = Employee.query.filter_by(company_id=company_user[0]).one()
-        assert employee.phone is None
+    assert data['status'] == 'error'
+    assert data['imported'] == 0
+    assert data['total_errors'] == 1
+    assert data['row_errors'][0]['column'] == 'phone'
+    assert 'phone' in data['errors'][0].lower()
+    assert _employees(app, company_user[0]) == []
 
 
 def test_check_page_is_company_scoped(app, company_user, second_company_user, client):
@@ -295,15 +294,16 @@ def test_all_bad_rows_with_skip_still_saves_nothing(app, company_user, client):
     assert _employees(app, company_user[0]) == []
 
 
-def test_error_list_is_capped_at_200(app, company_user, client):
+def test_error_list_is_not_truncated(app, company_user, client):
     login(client)
-    resp = _import(client, [{'name': '', 'salary': 5000} for _ in range(205)])
+    resp = _import(client, [{'name': '', 'salary': 5000} for _ in range(250)])
 
     assert resp.status_code == 422
     data = resp.get_json()
-    assert data['total_errors'] == 205
-    assert len(data['errors']) == 200
-    assert data['errors_truncated'] is True
-    assert data['errors_omitted'] == 5
-    assert '5' in data['errors_note']
+    assert data['total_errors'] == 250
+    assert len(data['errors']) == 250
+    assert len(data['row_errors']) == 250
+    assert data['errors_truncated'] is False
+    assert data['errors_omitted'] == 0
+    assert data['errors_note'] is None
     assert _employees(app, company_user[0]) == []

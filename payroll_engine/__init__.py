@@ -7,10 +7,12 @@ import click
 
 logger = logging.getLogger('payroll_engine')
 
-from flask import Flask, current_app, flash, g, redirect, request, url_for
+from flask import Flask, current_app, flash, g, redirect, request, session, url_for
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from flask_login import LoginManager
+from flask_login.signals import user_loaded_from_cookie
+from flask_login.utils import decode_cookie
 from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from flask_wtf.csrf import CSRFProtect
@@ -19,7 +21,54 @@ from .schema_health import HEALTH_ENDPOINTS
 
 db = SQLAlchemy()
 migrate = Migrate()
-login_manager = LoginManager()
+
+
+class VersionedLoginManager(LoginManager):
+    """Bind remember-me cookies to the user's session_version.
+
+    The session cookie carries ``_session_version`` directly. Remember-me
+    cookies only carry the user id, so encode the version alongside it and
+    reject cookies issued before a password change.
+    """
+
+    def _set_cookie(self, response):
+        user_id = session.get('_user_id')
+        if user_id is None:
+            return super()._set_cookie(response)
+        session_version = session.get('_session_version', 0)
+        session['_user_id'] = f'{user_id}|{session_version}'
+        try:
+            return super()._set_cookie(response)
+        finally:
+            session['_user_id'] = user_id
+
+    def _load_user_from_remember_cookie(self, cookie):
+        token = decode_cookie(cookie)
+        if not token or '|' not in token:
+            session['_remember'] = 'clear'
+            return None
+        user_id, _, raw_version = token.rpartition('|')
+        try:
+            version = int(raw_version)
+        except (TypeError, ValueError):
+            session['_remember'] = 'clear'
+            return None
+        # Make the token version visible to load_user so it can validate the row.
+        session['_session_version'] = version
+        user = self._user_callback(user_id) if self._user_callback else None
+        if user is None or (user.session_version or 0) != version:
+            session.pop('_user_id', None)
+            session.pop('_fresh', None)
+            session.pop('_session_version', None)
+            session['_remember'] = 'clear'
+            return None
+        session['_user_id'] = user_id
+        session['_fresh'] = False
+        user_loaded_from_cookie.send(current_app._get_current_object(), user=user)
+        return user
+
+
+login_manager = VersionedLoginManager()
 csrf = CSRFProtect()
 limiter = Limiter(
     key_func=get_remote_address,
@@ -35,7 +84,22 @@ limiter = Limiter(
 def load_user(user_id):
     from .models import User
 
-    return db.session.get(User, int(user_id))
+    try:
+        user_pk = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    user = db.session.get(User, user_pk)
+    if user is None:
+        return None
+    stored_version = session.get('_session_version')
+    if stored_version is not None and stored_version != (user.session_version or 0):
+        session.pop('_user_id', None)
+        session.pop('_fresh', None)
+        session.pop('_id', None)
+        session.pop('_session_version', None)
+        session['_remember'] = 'clear'
+        return None
+    return user
 
 
 def _json_serializer(obj):

@@ -72,7 +72,8 @@ def test_mfa_setup_page_loads(client, ctx):
     resp = client.get('/auth/mfa/setup')
     assert resp.status_code == 200
     assert b'Two-Factor' in resp.data
-    assert b'qrserver.com' in resp.data
+    assert b'qrserver.com' not in resp.data
+    assert b'data:image/svg+xml;base64,' in resp.data
 
 
 def test_mfa_enable_with_valid_code(client, ctx):

@@ -1,7 +1,7 @@
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 from flask import g as flask_g
 from flask_login import current_user
 from sqlalchemy.exc import IntegrityError
@@ -622,8 +622,9 @@ def impact_salary_raise():
             employee_name=data.get('employee_name', 'Employee'),
         )
         return jsonify(_convert(result))
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+    except Exception:
+        current_app.logger.exception('Impact salary-raise preview failed')
+        return jsonify({'error': 'Unable to calculate impact. Please check your inputs and try again.'}), 400
 
 
 @api.route('/impact/new-hire', methods=['POST'])
@@ -645,8 +646,9 @@ def impact_new_hire():
             employee_name=data.get('employee_name', 'New Employee'),
         )
         return jsonify(_convert(result))
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+    except Exception:
+        current_app.logger.exception('Impact new-hire preview failed')
+        return jsonify({'error': 'Unable to calculate impact. Please check your inputs and try again.'}), 400
 
 
 @api.route('/impact/termination', methods=['POST'])
@@ -674,8 +676,9 @@ def impact_termination():
             employee_name=data.get('employee_name', 'Employee'),
         )
         return jsonify(_convert(result))
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+    except Exception:
+        current_app.logger.exception('Impact termination preview failed')
+        return jsonify({'error': 'Unable to calculate impact. Please check your inputs and try again.'}), 400
 
 
 @api.route('/impact/allowance-change', methods=['POST'])
@@ -697,8 +700,9 @@ def impact_allowance_change():
             allowance_type=data.get('allowance_type', 'transport'),
         )
         return jsonify(_convert(result))
-    except Exception as e:
-        return jsonify({'error': str(e)}), 400
+    except Exception:
+        current_app.logger.exception('Impact allowance-change preview failed')
+        return jsonify({'error': 'Unable to calculate impact. Please check your inputs and try again.'}), 400
 
 
 # --- API Key management ---

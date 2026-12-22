@@ -37,7 +37,7 @@
 
     <div style="text-align: center; margin-bottom: var(--space-6);">
         <div style="display: inline-block; padding: var(--space-4); background: var(--bg-primary); border: 2px solid var(--border-light); border-radius: var(--radius-xl);">
-            <img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data={{ uri | urlencode }}"
+            <img src="{{ qr_data_uri }}"
                  alt="QR Code for MFA setup" width="180" height="180" style="display: block; border-radius: var(--radius-md);">
         </div>
     </div>

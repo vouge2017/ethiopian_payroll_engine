@@ -507,6 +507,9 @@ class User(UserMixin, db.Model):
     email = db.Column(db.String(120), unique=True, nullable=True)  # Optional — phone is primary
     phone = db.Column(db.String(20), unique=True, nullable=True)  # 9XXXXXXXX format
     password_hash = db.Column(db.String(255), nullable=False)
+    # Bumped whenever the password changes so load_user can reject sessions
+    # (and remember-me cookies) issued before the change.
+    session_version = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     role = db.Column(db.String(20), nullable=False, default='owner')  # owner, accountant, employee
     # Platform operator flag (2026-08): grants access to /platform/* routes
     # (payment reconciliation across tenants). Never set from public signup.
@@ -536,6 +539,7 @@ class User(UserMixin, db.Model):
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
+        self.session_version = (self.session_version or 0) + 1
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)

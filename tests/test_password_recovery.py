@@ -6,7 +6,7 @@ Verifies that:
 - The 3-step flow correctly transitions through forgot → verify → new
 - Auto-login happens after successful password reset
 - Legacy /reset-password URL redirects to the new flow
-- change_password no longer requires current_password
+- change_password requires current_password
 """
 
 import logging
@@ -283,26 +283,67 @@ def test_legacy_reset_password_url_redirects(client):
     assert '/forgot-password' in r.headers.get('Location', '')
 
 
-# --- change_password no longer requires current_password ---
+# --- change_password requires current_password ---
 
 
-def test_change_password_does_not_require_current_password(client, app):
-    """Authenticated user changing password only needs new + confirm."""
+def test_change_password_requires_current_password(client, app):
+    """An authenticated user must re-enter their current password."""
+    login_resp = client.post(
+        '/auth/login',
+        data={'login_id': '911234567', 'password': 'OldPass1!'},
+        follow_redirects=False,
+    )
+    assert login_resp.status_code == 302
+
+    resp = client.post(
+        '/auth/change-password',
+        data={
+            'new_password': 'NewPass1!',
+            'new_password2': 'NewPass1!',
+        },
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b'current password' in resp.data.lower()
+
     with app.app_context():
-        _user = User.query.filter_by(phone='911234567').first()
-        # We can't easily login via test client without going through login route,
-        # so just verify the route doesn't read 'current_password' anymore.
-        # The template check is the simpler verification.
-    pass  # Covered by template assertion test below
+        user = User.query.filter_by(phone='911234567').first()
+        assert user.check_password('OldPass1!')
+        assert not user.check_password('NewPass1!')
 
 
-def test_change_password_template_no_current_field(app):
-    """Verify the template doesn't include a current_password field anymore."""
+def test_change_password_rejects_wrong_current_password(client, app):
+    """A wrong current password must not change the stored hash."""
+    client.post(
+        '/auth/login',
+        data={'login_id': '911234567', 'password': 'OldPass1!'},
+        follow_redirects=False,
+    )
+    resp = client.post(
+        '/auth/change-password',
+        data={
+            'current_password': 'WrongPass1!',
+            'new_password': 'NewPass1!',
+            'new_password2': 'NewPass1!',
+        },
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert b'current password is incorrect' in resp.data.lower()
+
+    with app.app_context():
+        user = User.query.filter_by(phone='911234567').first()
+        assert user.check_password('OldPass1!')
+        assert not user.check_password('NewPass1!')
+
+
+def test_change_password_template_includes_current_field(app):
+    """The change-password form includes the current password input."""
     from pathlib import Path
 
-    tpl = Path('payroll_engine/templates/auth/change_password.html').read_text()
-    assert 'id="current_password"' not in tpl
-    assert 'name="current_password"' not in tpl
+    tpl = Path('payroll_engine/templates/auth/change_password.html').read_text(encoding='utf-8')
+    assert 'id="current_password"' in tpl
+    assert 'name="current_password"' in tpl
 
 
 # --- Identity preservation across navigation ---

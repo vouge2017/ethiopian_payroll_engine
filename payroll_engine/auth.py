@@ -36,6 +36,66 @@ def _get_google_oauth():
     return None
 
 
+_PENDING_MFA_KEY = '_pending_mfa'
+_SKIP_CURRENT_PASSWORD_KEY = '_skip_current_password_setup'
+
+
+def _establish_session(user, *, remember=False):
+    """Log in a user and bind the session to the current password version."""
+    login_user(user, remember=remember)
+    session['_session_version'] = user.session_version or 0
+    session['_login_time'] = datetime.now(UTC).timestamp()
+    session['_last_active'] = session['_login_time']
+    session.permanent = True
+
+
+def _record_login_success(user, method):
+    """Record the successful login audit event (skip tenantless accounts)."""
+    if user.company_id:
+        from payroll_engine.shared import create_audit_log
+
+        create_audit_log(
+            company_id=user.company_id,
+            user_id=user.id,
+            action='login_success',
+            details={'method': method},
+        )
+    db.session.commit()
+
+
+def _queue_login_mfa(user, *, remember=False, next_page='', audit_method=None):
+    """Hold login in a pending state until the user proves possession of TOTP."""
+    session[_PENDING_MFA_KEY] = {
+        'user_id': user.id,
+        'session_version': user.session_version or 0,
+        'remember': bool(remember),
+        'next': next_page,
+        'audit_method': audit_method,
+    }
+
+
+def _totp_qr_data_uri(uri):
+    """Render a TOTP provisioning URI as a local SVG data URI (no external calls)."""
+    import base64
+    import io
+
+    import qrcode
+    import qrcode.image.svg
+
+    qr = qrcode.QRCode(
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
+        box_size=10,
+        border=2,
+    )
+    qr.add_data(uri)
+    qr.make(fit=True)
+    image = qr.make_image(image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    image.save(buf)
+    encoded = base64.b64encode(buf.getvalue()).decode('ascii')
+    return f'data:image/svg+xml;base64,{encoded}'
+
+
 # Endpoints allowed while must_change_password is True
 _PASSWORD_CHANGE_ALLOWED = frozenset(
     {
@@ -130,29 +190,21 @@ def login():
                 flash('Invalid credentials.', 'danger')
             return redirect(url_for('auth.login'))
 
-        # Successful login — clear lockout counter
+        # Successful password check — clear lockout counter
         LoginAttempt.record_success(identifier)
-        login_user(user, remember=remember)
-        from datetime import datetime
+        method = 'phone' if looks_like_phone else 'email'
+        next_page = safe_redirect_target(request.args.get('next'))
+        if user.mfa_enabled:
+            _queue_login_mfa(user, remember=remember, next_page=next_page, audit_method=method)
+            db.session.commit()
+            flash('Enter the 6-digit code from your authenticator app to finish signing in.', 'info')
+            return redirect(url_for('auth.mfa_verify'))
 
-        session['_login_time'] = datetime.now(UTC).timestamp()
-        session['_last_active'] = session['_login_time']
-        session.permanent = True
-        # Audit: successful login (skip for platform-operator accounts with no tenant)
-        if user.company_id:
-            from payroll_engine.shared import create_audit_log
-
-            create_audit_log(
-                company_id=user.company_id,
-                user_id=user.id,
-                action='login_success',
-                details={'method': 'phone' if looks_like_phone else 'email'},
-            )
-        db.session.commit()
+        _establish_session(user, remember=remember)
+        _record_login_success(user, method)
         if user.must_change_password:
             flash('Please set a new password to continue. Your temporary password needs to be changed.', 'warning')
             return redirect(url_for('auth.change_password'))
-        next_page = safe_redirect_target(request.args.get('next'))
         flash(f'Welcome back! Logged in as {user.phone or user.email}.', 'success')
         return redirect(next_page)
     return render_template(
@@ -173,6 +225,7 @@ def logout():
         create_audit_log(company_id=current_user.company_id, user_id=current_user.id, action='logout')
         db.session.commit()
     logout_user()
+    session.pop(_SKIP_CURRENT_PASSWORD_KEY, None)
     flash('You have been logged out.', 'info')
     return redirect(url_for('auth.login'))
 
@@ -181,11 +234,24 @@ def logout():
 @login_required
 @limiter.limit('10 per minute')
 def change_password():
-    """Force or allow password change. User is already authenticated, so
-    we don't re-verify identity — only the new password is required."""
+    """Allow a logged-in user to change password after re-verifying the
+    current password. Forced Google setup and the unauthenticated recovery
+    flow are the only exceptions."""
+    forced = bool(current_user.must_change_password)
+    skip_current = forced and bool(session.get(_SKIP_CURRENT_PASSWORD_KEY))
+
     if request.method == 'POST':
+        current_password = request.form.get('current_password', '')
         new_password = request.form.get('new_password', '')
         new_password2 = request.form.get('new_password2', '')
+
+        if not skip_current:
+            if not current_password:
+                flash('Please enter your current password.', 'danger')
+                return redirect(url_for('auth.change_password'))
+            if not current_user.check_password(current_password):
+                flash('Current password is incorrect.', 'danger')
+                return redirect(url_for('auth.change_password'))
 
         if not new_password:
             flash('Please enter a new password.', 'danger')
@@ -216,8 +282,7 @@ def change_password():
             return redirect(url_for('auth.change_password'))
 
         # Invalidate current session and log out, forcing re-authentication
-        from flask_login import logout_user
-
+        session.pop(_SKIP_CURRENT_PASSWORD_KEY, None)
         logout_user()
         session.clear()
 
@@ -226,7 +291,8 @@ def change_password():
 
     return render_template(
         'auth/change_password.html',
-        forced=bool(current_user.must_change_password),
+        forced=forced,
+        require_current_password=not skip_current,
     )
 
 
@@ -406,12 +472,7 @@ def register():
             ), 400
 
         # Auto-login the new user and route to profile setup
-        login_user(user)
-        from datetime import datetime
-
-        session['_login_time'] = datetime.now(UTC).timestamp()
-        session['_last_active'] = session['_login_time']
-        session.permanent = True
+        _establish_session(user)
 
         flash('Account created! Let&apos;s set up your profile.', 'success')
         return redirect(url_for('auth.setup_profile'))
@@ -607,15 +668,15 @@ def google_callback():
     user = User.query.filter_by(email=email).first()
 
     if user:
-        # Existing user — log them in
-        login_user(user)
-        from datetime import datetime
-
-        session['_login_time'] = datetime.now(UTC).timestamp()
-        session['_last_active'] = session['_login_time']
-        session.permanent = True
-        flash('Welcome back!', 'success')
         next_page = safe_redirect_target(request.args.get('next'))
+        if user.mfa_enabled:
+            _queue_login_mfa(user, next_page=next_page)
+            db.session.commit()
+            flash('Enter the 6-digit code from your authenticator app to finish signing in.', 'info')
+            return redirect(url_for('auth.mfa_verify'))
+        # Existing user — log them in
+        _establish_session(user)
+        flash('Welcome back!', 'success')
         return redirect(next_page)
 
     # New user — store Google info in session and redirect to complete registration
@@ -686,12 +747,8 @@ def google_register():
         session.pop('google_email', None)
         session.pop('google_name', None)
 
-        login_user(user)
-        from datetime import datetime
-
-        session['_login_time'] = datetime.now(UTC).timestamp()
-        session['_last_active'] = session['_login_time']
-        session.permanent = True
+        _establish_session(user)
+        session[_SKIP_CURRENT_PASSWORD_KEY] = True
         flash('Account created with Google! Please set your password.', 'success')
         return redirect(url_for('auth.change_password'))
 
@@ -756,7 +813,8 @@ def reset_password_verify():
             return redirect(url_for('auth.reset_password_verify'))
 
         # Code accepted — mark verified, proceed to password step
-        session['reset_identity']['verified'] = True
+        identity['verified'] = True
+        session['reset_identity'] = identity
         flash('Code verified. Now set your new password.', 'success')
         return redirect(url_for('auth.reset_password_new'))
 
@@ -822,13 +880,15 @@ def reset_password_new():
             return redirect(url_for('auth.reset_password_new'))
 
         # Auto-login the user with the new password
-        login_user(user)
-        from datetime import datetime
-
-        session['_login_time'] = datetime.now(UTC).timestamp()
-        session['_last_active'] = session['_login_time']
-        session.permanent = True
         session.pop('reset_identity', None)
+        if user.mfa_enabled:
+            _queue_login_mfa(user)
+            flash(
+                'Password reset successfully. Enter the 6-digit code from your authenticator app to sign in.',
+                'success',
+            )
+            return redirect(url_for('auth.mfa_verify'))
+        _establish_session(user)
 
         flash('Password reset successfully. You are now signed in.', 'success')
         return redirect(url_for('main.index'))
@@ -900,25 +960,67 @@ def mfa_setup():
         db.session.commit()
 
     uri = current_user.get_totp_uri()
-    return render_template('auth/mfa_setup.html', uri=uri, secret=current_user.totp_secret)
+    return render_template(
+        'auth/mfa_setup.html',
+        uri=uri,
+        secret=current_user.totp_secret,
+        qr_data_uri=_totp_qr_data_uri(uri),
+    )
+
+
+def _verify_pending_login_mfa(pending):
+    """Complete a password login that is waiting on a second factor."""
+    try:
+        user_id = int(pending.get('user_id'))
+        version = int(pending.get('session_version', 0))
+    except (TypeError, ValueError):
+        session.pop(_PENDING_MFA_KEY, None)
+        flash('Sign-in session expired. Please log in again.', 'danger')
+        return redirect(url_for('auth.login'))
+
+    user = db.session.get(User, user_id)
+    if not user or not user.mfa_enabled or (user.session_version or 0) != version:
+        session.pop(_PENDING_MFA_KEY, None)
+        flash('Sign-in session expired. Please log in again.', 'danger')
+        return redirect(url_for('auth.login'))
+
+    if request.method == 'POST':
+        code = request.form.get('code', '').strip()
+        if code and user.verify_totp(code):
+            session.pop(_PENDING_MFA_KEY, None)
+            _establish_session(user, remember=bool(pending.get('remember')))
+            audit_method = pending.get('audit_method')
+            if audit_method:
+                _record_login_success(user, audit_method)
+            if user.must_change_password:
+                flash('Please set a new password to continue. Your temporary password needs to be changed.', 'warning')
+                return redirect(url_for('auth.change_password'))
+            next_page = safe_redirect_target(pending.get('next'))
+            flash(f'Welcome back! Logged in as {user.phone or user.email}.', 'success')
+            return redirect(next_page)
+        flash('Invalid authentication code. Please check your authenticator app and try again.', 'danger')
+
+    return render_template('auth/mfa_verify.html', next_url=pending.get('next', ''))
 
 
 @auth.route('/mfa/verify', methods=['GET', 'POST'])
-@login_required
 def mfa_verify():
-    """Verify TOTP code before sensitive action (e.g., payroll approval)."""
+    """Verify TOTP code for a pending login or before a sensitive action."""
+    pending = session.get(_PENDING_MFA_KEY)
+    if pending and not current_user.is_authenticated:
+        return _verify_pending_login_mfa(pending)
+    if not current_user.is_authenticated:
+        flash('Please log in to continue.', 'danger')
+        return redirect(url_for('auth.login'))
+
     next_url = request.args.get('next', '') or request.form.get('next', '')
 
     if request.method == 'POST':
         code = request.form.get('code', '').strip()
         if current_user.verify_totp(code):
             # Mark MFA as verified for this session
-            from flask import session
-
             session['mfa_verified'] = True
             if next_url:
-                from payroll_engine.security import safe_redirect_target
-
                 return redirect(safe_redirect_target(next_url))
             return redirect(url_for('main.index'))
         else:

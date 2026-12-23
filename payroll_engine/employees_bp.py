@@ -438,6 +438,188 @@ def add_employee():
     return render_add(cap=cap_status)
 
 
+@employees_bp.route('/employees/bulk-fix-missing', methods=['GET', 'POST'])
+@role_required('owner', 'accountant')
+def bulk_fix_missing():
+    """Bulk fix missing TIN and bank details for incomplete employees."""
+    from payroll_engine import shared
+    from payroll_engine.models import Company
+    from payroll_engine.services.readiness import (
+        employee_bank_value,
+        format_bank_account,
+        get_incomplete_employees,
+        is_valid_bank_format,
+        parse_stored_bank,
+        validate_bank_input,
+    )
+
+    company_id = _company_id()
+    company = db.session.get(Company, company_id)
+
+    def build_employee_rows(incomplete_employees):
+        rows = []
+        for emp in incomplete_employees:
+            bank_raw = employee_bank_value(emp)
+            provider, account = parse_stored_bank(bank_raw)
+            rows.append(
+                {
+                    'id': emp.id,
+                    'employee_id': emp.employee_id,
+                    'name': emp.name,
+                    'tin': emp.tin or '',
+                    'missing_tin': not str(emp.tin or '').strip(),
+                    'missing_bank': not bank_raw,
+                    'invalid_bank': bool(bank_raw) and not is_valid_bank_format(bank_raw),
+                    'bank_provider': (provider or '').lower(),
+                    'bank_account_number': account or '',
+                    'bank_raw': bank_raw,
+                }
+            )
+        return rows
+
+    if request.method == 'POST':
+        # Validate every submitted row before mutating any employee so a bad
+        # row never leaves a partially applied bulk fix.
+        errors = []
+        requested_ids = []
+        seen_ids = set()
+        for raw_id in request.form.getlist('emp_id'):
+            try:
+                emp_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            if emp_id not in seen_ids:
+                seen_ids.add(emp_id)
+                requested_ids.append(emp_id)
+
+        employees_by_id = {}
+        if requested_ids:
+            locked = (
+                Employee.query.filter_by(company_id=company_id, is_deleted=False)
+                .filter(Employee.id.in_(requested_ids))
+                .with_for_update()
+                .all()
+            )
+            employees_by_id = {emp.id: emp for emp in locked}
+
+        pending_updates = []
+        for emp_id in requested_ids:
+            emp = employees_by_id.get(emp_id)
+            if emp is None:
+                # Unknown or another tenant's employee id is ignored.
+                continue
+
+            tin = (request.form.get(f'tin_{emp_id}', '') or '').strip() or None
+            bank_provider = (request.form.get(f'bank_provider_{emp_id}', '') or '').strip().lower()
+            bank_account_number = (request.form.get(f'bank_account_number_{emp_id}', '') or '').strip()
+            legacy_bank_account = (request.form.get(f'bank_account_{emp_id}', '') or '').strip()
+            existing_bank = employee_bank_value(emp)
+            existing_tin = str(emp.tin or '').strip() or None
+
+            row_errors = []
+            if not existing_tin and not tin:
+                row_errors.append('TIN is required.')
+
+            new_bank = None
+            if bank_provider or bank_account_number:
+                if not bank_provider:
+                    row_errors.append('Please select a bank or payment provider.')
+                elif not bank_account_number:
+                    row_errors.append('Account number or phone number is required.')
+                else:
+                    is_valid, error = validate_bank_input(bank_provider, bank_account_number)
+                    if not is_valid:
+                        row_errors.append(error)
+                    else:
+                        new_bank = format_bank_account(bank_provider, bank_account_number)
+            elif legacy_bank_account:
+                new_bank = legacy_bank_account
+            else:
+                if not existing_bank:
+                    row_errors.append('Bank or payment provider is required.')
+                elif not is_valid_bank_format(existing_bank):
+                    row_errors.append(
+                        'Select a supported bank or payment provider to fix the invalid bank format.'
+                    )
+
+            if row_errors:
+                errors.extend(f'{emp.name}: {message}' for message in row_errors)
+                continue
+
+            changes = {}
+            if tin is not None and tin != existing_tin:
+                changes['tin_changed'] = {'old': existing_tin or '', 'new': tin}
+            bank_changed = new_bank is not None and new_bank != existing_bank
+            if bank_changed:
+                changes['bank_account_changed'] = {'old': existing_bank or 'Cash', 'new': new_bank}
+            if changes:
+                pending_updates.append(
+                    (
+                        emp,
+                        tin if 'tin_changed' in changes else None,
+                        new_bank if bank_changed else None,
+                        changes,
+                    )
+                )
+
+        if errors:
+            for error in errors:
+                flash(error, 'danger')
+            incomplete = get_incomplete_employees(company_id)
+            return (
+                render_template(
+                    'bulk_fix_missing.html',
+                    employee_rows=build_employee_rows(incomplete),
+                    year=date.today().year,
+                    company=company,
+                ),
+                400,
+            )
+
+        updated_count = len(pending_updates)
+        if pending_updates:
+            try:
+                for emp, new_tin, new_bank, _changes in pending_updates:
+                    if new_tin is not None:
+                        emp.tin = new_tin
+                    if new_bank is not None:
+                        emp.bank_account = new_bank
+                        emp.bank_or_telebirr = new_bank
+                for emp, _new_tin, _new_bank, changes in pending_updates:
+                    for change_type, details in changes.items():
+                        shared.create_audit_log(
+                            company_id=company_id,
+                            user_id=current_user.id,
+                            action=change_type,
+                            details={
+                                'employee_id': emp.employee_id,
+                                'employee_name': emp.name,
+                                **details,
+                            },
+                        )
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                raise
+            from payroll_engine import trust_cache
+
+            trust_cache.invalidate_trust_cache(company_id)
+            flash(f'Updated {updated_count} employee(s).', 'success')
+        else:
+            flash('No changes made.', 'info')
+
+        return redirect(url_for('employees.bulk_fix_missing'))
+
+    # GET: show incomplete employees
+    incomplete = get_incomplete_employees(company_id)
+    return render_template(
+        'bulk_fix_missing.html',
+        employee_rows=build_employee_rows(incomplete),
+        year=date.today().year,
+        company=company,
+    )
+
+
 @employees_bp.route('/employees/<int:emp_id>/edit', methods=['GET', 'POST'])
 @role_required('owner', 'accountant')
 def edit_employee(emp_id):
@@ -448,9 +630,35 @@ def edit_employee(emp_id):
         query = query.with_for_update()
     emp = query.first_or_404()
 
+    from payroll_engine.services.readiness import employee_bank_value, parse_stored_bank
+
     def render_edit(status=200):
+        existing_bank = employee_bank_value(emp)
+        stored_provider, stored_account = parse_stored_bank(existing_bank)
+        provider_value = (stored_provider or '').strip().lower()
+        account_value = stored_account or ''
+        if request.method == 'POST':
+            bank_fields_submitted = any(
+                key in request.form for key in ('bank_provider', 'bank_account_number', 'bank_account')
+            )
+            if bank_fields_submitted:
+                submitted_provider = (request.form.get('bank_provider') or '').strip().lower()
+                submitted_account = (request.form.get('bank_account_number') or '').strip()
+                submitted_legacy = (request.form.get('bank_account') or '').strip()
+                if not submitted_provider and not submitted_account and submitted_legacy:
+                    parsed_provider, parsed_account = parse_stored_bank(submitted_legacy)
+                    submitted_provider = (parsed_provider or '').strip().lower()
+                    submitted_account = parsed_account or ''
+                provider_value = submitted_provider
+                account_value = submitted_account
         return render_template(
-            'edit_employee.html', employee=emp, year=date.today().year, salary_reasons=SALARY_REASONS
+            'edit_employee.html',
+            employee=emp,
+            year=date.today().year,
+            salary_reasons=SALARY_REASONS,
+            existing_bank=existing_bank,
+            bank_prefill_provider=provider_value,
+            bank_prefill_account=account_value,
         ), status
 
     if request.method == 'POST':
@@ -475,10 +683,18 @@ def edit_employee(emp_id):
         position = request.form.get('position', '').strip() or None
         tin = request.form.get('tin', '').strip() or None
         fayda_fin = request.form.get('fayda_fin', '').strip() or None
-        bank_account = request.form.get('bank_account', '').strip() or None
+
+        # Bank fields: new structured (bank_provider + bank_account_number) or legacy (bank_account)
+        bank_provider = request.form.get('bank_provider', '').strip()
+        bank_account_number = request.form.get('bank_account_number', '').strip()
+        legacy_bank_account = request.form.get('bank_account', '').strip()
+        bank_fields_submitted = any(
+            key in request.form for key in ('bank_provider', 'bank_account_number', 'bank_account')
+        )
 
         # Validate and normalize phone
         from payroll_engine.models import validate_ethiopian_phone, validate_fayda_fin
+        from payroll_engine.services.readiness import format_bank_account, validate_bank_input
 
         if phone_raw:
             # Try Ethiopian normalization first
@@ -499,6 +715,31 @@ def edit_employee(emp_id):
         if not name:
             flash('Employee name is required.', 'danger')
             return render_edit(400)
+
+        # Build bank_account from structured fields (new) or use legacy field
+        bank_account = None
+        if bank_provider or bank_account_number:
+            # New structured fields provided
+            if not bank_provider and bank_account_number:
+                flash('Please select a bank or payment provider.', 'danger')
+                return render_edit(400)
+            if bank_provider and not bank_account_number:
+                flash('Account number or phone number is required.', 'danger')
+                return render_edit(400)
+            is_valid, error = validate_bank_input(bank_provider, bank_account_number)
+            if not is_valid:
+                flash(error, 'danger')
+                return render_edit(400)
+            bank_account = format_bank_account(bank_provider, bank_account_number)
+        elif legacy_bank_account:
+            # Legacy field — accept as-is (validation happens at bank file generation)
+            bank_account = legacy_bank_account
+        elif bank_fields_submitted:
+            # Bank fields were submitted and left blank: clear the saved bank.
+            bank_account = None
+        else:
+            # Older edit forms omit bank fields entirely; preserve what was saved.
+            bank_account = employee_bank_value(emp) or None
 
         # Track changes for audit log
         changes = {}
@@ -525,7 +766,7 @@ def edit_employee(emp_id):
             }
 
         # Bank account change
-        old_bank = emp.bank_account or ''
+        old_bank = employee_bank_value(emp)
         new_bank = bank_account or ''
         if old_bank != new_bank:
             changes['bank_account_changed'] = {

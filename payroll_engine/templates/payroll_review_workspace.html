@@ -87,18 +87,48 @@
     {% set component_name = 'Issues & Exceptions' %}
     {% set error_message = component_errors.exceptions %}
     {% include '_component_error.html' with context %}
-  {% elif sorted_issues %}
+  {% elif grouped_issues %}
   <section class="card mb-4" id="monthly-findings"><div class="card-body">
-    <h2>Review notes · {{ sorted_issues|length }}</h2>
-    <p class="small text-muted mt-2">Blocking findings must be resolved. Other notes explain what deserves a check.</p>
-    {% for issue in sorted_issues %}
-    <details class="monthly-finding {{ 'is-blocked' if issue.blocking else 'is-review' }}"{% if issue.blocking or issue.severity in ('critical', 'high') %} open{% endif %}>
-      <summary><span><strong>{{ issue.title }}</strong>{% if issue.employee_name %}<span class="monthly-finding-person">{{ issue.employee_name }}</span>{% endif %}</span><span class="monthly-finding-level">{{ 'Blocking' if issue.blocking else 'Review' }}</span></summary>
-      <div class="monthly-finding-body">
-        <p>{{ issue.impact or issue.description }}</p>
-        {% if issue.cause %}<p><strong>Why:</strong> {{ issue.cause }}</p>{% endif %}
-        {% if issue.recommendation %}<p><strong>What to do:</strong> {{ issue.recommendation }}</p>{% endif %}
-        {% if issue.action_url %}<a href="{{ issue.action_url }}" class="btn btn-outline-secondary">{{ 'Add phone number' if issue.code == 'MISSING_PHONE' else (issue.action_required or 'Open employee details') }}</a>{% endif %}
+    <div class="d-flex justify-content-between align-items-start mb-3">
+      <div>
+        <h2>Review notes · {{ grouped_issues|length }} grouped issue{{ 's' if grouped_issues|length != 1 else '' }}</h2>
+        <p class="small text-muted mt-2">Blocking findings must be resolved. Click to expand and see affected employees.</p>
+      </div>
+      <a href="{{ url_for('employees.bulk_fix_missing') }}" class="btn btn-outline-primary btn-sm">
+        <i class="bi bi-tools me-1"></i>Bulk Fix Missing Details
+      </a>
+    </div>
+    {% for group_key, group in grouped_issues.items() %}
+    <details class="monthly-finding {{ 'is-blocked' if group.issue.blocking else 'is-review' }}"{% if group.issue.blocking or group.issue.severity in ('critical', 'high') %} open{% endif %}>
+      <summary>
+        <span>
+          <strong>{{ group.issue.title }}</strong>
+          <span class="monthly-finding-person text-muted ms-2">({{ group.count }} employee{{ 's' if group.count != 1 else '' }})</span>
+        </span>
+        <span class="monthly-finding-level">{{ 'Blocking' if group.issue.blocking else 'Review' }}</span>
+      </summary>
+      <div class="monthly-finding-body mt-3">
+        <p>{{ group.issue.impact or group.issue.description }}</p>
+        {% if group.issue.cause %}<p><strong>Why:</strong> {{ group.issue.cause }}</p>{% endif %}
+        {% if group.issue.recommendation %}<p><strong>What to do:</strong> {{ group.issue.recommendation }}</p>{% endif %}
+        {% if group.employees %}
+        <div class="mt-2">
+          <strong>Affected employees:</strong>
+          <ul class="list-unstyled small mb-0">
+            {% for emp in group.employees %}
+            <li><i class="bi bi-person me-1"></i>{{ emp.name }} ({{ emp.employee_id }})</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        {% if group.findings %}
+        <ul class="list-unstyled small mt-2 mb-0">
+          {% for finding in group.findings %}
+          <li class="border-top py-1">{{ finding.message }}</li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+        {% if group.issue.action_url %}<a href="{{ group.issue.action_url }}" class="btn btn-outline-secondary btn-sm mt-2">{{ 'Add phone number' if group.issue.code == 'MISSING_PHONE' else (group.issue.action_required or 'Open employee details') }}</a>{% endif %}
       </div>
     </details>
     {% endfor %}
@@ -109,10 +139,48 @@
   <!-- SECTION 4: APPROVAL — Ready? -->
   {% if validation_results %}
   <div class="card mb-4"><div class="card-body">
-    <h2>Saved validation checks</h2>
-    <ul class="list-unstyled">{% for finding in validation_results if finding.severity != 'HINT' %}
-      <li class="border-bottom py-2"><span class="stitch2-chip {{ 'stitch2-chip-blocked' if finding.severity == 'BLOCK' else 'stitch2-chip-neutral' }}">{{ finding.severity }}</span> <strong>{{ finding.rule_code }}</strong>: {{ finding.message }}{% if finding.overridden %}<span class="stitch2-chip stitch2-chip-neutral">Override recorded</span>{% endif %}</li>
-    {% endfor %}</ul>
+    <div class="d-flex justify-content-between align-items-start mb-3">
+      <div>
+        <h2>Saved validation checks</h2>
+        <p class="small text-muted mt-1 mb-0">Repeated per-employee findings are grouped. Expand a row to see each saved message and affected employee.</p>
+      </div>
+      <a href="{{ url_for('employees.bulk_fix_missing') }}" class="btn btn-outline-primary btn-sm">
+        <i class="bi bi-tools me-1"></i>Bulk Fix Missing Details
+      </a>
+    </div>
+    {% for group_key, group in (grouped_validation or {}).items() %}
+    <details class="monthly-finding {{ 'is-blocked' if group.issue.blocking else 'is-review' }}"{% if group.issue.blocking %} open{% endif %}>
+      <summary>
+        <span>
+          <strong>{{ group.issue.title }}</strong>
+          <span class="monthly-finding-person text-muted ms-2">({{ group.count }} employee{{ 's' if group.count != 1 else '' }})</span>
+        </span>
+        <span class="monthly-finding-level">{{ 'Blocking' if group.issue.blocking else 'Review' }}</span>
+      </summary>
+      <div class="monthly-finding-body mt-3">
+        {% if group.employees %}
+        <div class="mb-2">
+          <strong>Affected employees:</strong>
+          <ul class="list-unstyled small mb-0">
+            {% for emp in group.employees %}
+            <li><i class="bi bi-person me-1"></i>{{ emp.name }}{% if emp.employee_id %} ({{ emp.employee_id }}){% endif %}</li>
+            {% endfor %}
+          </ul>
+        </div>
+        {% endif %}
+        <ul class="list-unstyled small mb-0">
+          {% for finding in group.findings %}
+          <li class="border-top py-2">
+            <span class="stitch2-chip {{ 'stitch2-chip-blocked' if finding.severity == 'BLOCK' else 'stitch2-chip-neutral' }}">{{ finding.severity }}</span>
+            <strong>{{ finding.rule_code }}</strong>: {{ finding.message }}
+            {% if finding.overridden %}<span class="stitch2-chip stitch2-chip-neutral">Override recorded</span>{% endif %}
+            {% if finding.hint %}<div class="text-muted mt-1">{{ finding.hint }}</div>{% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+    </details>
+    {% endfor %}
     {% set hints = validation_results|selectattr('severity', 'equalto', 'HINT')|list %}
     {% if hints %}<details class="monthly-notes"><summary>Additional check notes · {{ hints|length }}</summary><ul class="list-unstyled">{% for finding in hints %}<li class="border-bottom py-2"><strong>{{ finding.rule_code }}</strong>: {{ finding.message }}</li>{% endfor %}</ul></details>{% endif %}
     <p class="small text-muted">Resolve blocking findings and review flags on the approval screen.</p>
@@ -128,8 +196,10 @@
   <section class="card mb-4"><div class="card-body">
     <h2>Employee pay · ETB</h2>
     <p class="small text-muted mt-2">Saved payroll for {{ eth_period(run.run_date) }}. Later worksheet edits do not change these figures. Approval does not send payment.</p>
-    {% set issue_ids = (sorted_issues or [])|map(attribute='employee_id')|list %}
-    {% set finding_ids = (validation_results or [])|rejectattr('overridden')|rejectattr('severity', 'equalto', 'HINT')|map(attribute='employee_id')|list %}
+    {% set issue_ids = (sorted_issues or [])|map(attribute='employee_id')|select|list %}
+    {% set finding_ids = (validation_results or [])|rejectattr('overridden')|rejectattr('severity', 'equalto', 'HINT')|map(attribute='employee_id')|select|list %}
+    {% set review_refs = review_issue_refs if review_issue_refs is defined else [] %}
+    {% set review_pks = review_issue_pks if review_issue_pks is defined else [] %}
     <div class="monthly-review-tools" id="review-employee-tools" hidden>
       <label for="review-employee-search">Find an employee in this review</label>
       <input type="search" id="review-employee-search" class="form-control" placeholder="Name or employee ID" autocomplete="off" aria-controls="review-employee-ledger">
@@ -137,7 +207,7 @@
       <p id="review-employee-count" role="status"></p>
     </div>
     <div class="monthly-ledger" id="review-employee-ledger">
-    {% for row in worksheet_rows %}{% set has_issue = row.id in issue_ids or row.employee_pk in finding_ids %}<details class="monthly-review-row" data-review-employee data-review-search="{{ (row.name ~ ' ' ~ row.id)|lower }}" data-review-changed="{{ 'true' if row.id in changed_ids else 'false' }}" data-review-issues="{{ 'true' if has_issue else 'false' }}">
+    {% for row in worksheet_rows %}{% set has_issue = row.id in issue_ids or row.id in finding_ids or row.id in review_refs or (row.employee_pk is not none and row.employee_pk in review_pks) %}<details class="monthly-review-row" data-review-employee data-review-search="{{ (row.name ~ ' ' ~ row.id)|lower }}" data-review-changed="{{ 'true' if row.id in changed_ids else 'false' }}" data-review-issues="{{ 'true' if has_issue else 'false' }}">
       <summary><span class="monthly-row-identity"><strong>{{ row.name }}</strong><span>{{ row.id }} · Gross ETB {{ '{:,.2f}'.format(row.gross) }}</span>{% if has_issue %}<span class="monthly-row-issue">Review issue</span>{% elif row.id in changed_ids %}<span class="monthly-row-change">Changed</span>{% endif %}</span><span class="monthly-row-net"><span>Net pay · ETB</span><strong>{{ '{:,.2f}'.format(row.net) }}</strong></span><span class="monthly-expand-icon" aria-hidden="true"></span></summary>
       <div class="monthly-breakdown">
       {% set employee_changes = change_summary.changes|selectattr('employee_id', 'equalto', row.id)|list if change_summary and change_summary.retained_comparison else [] %}

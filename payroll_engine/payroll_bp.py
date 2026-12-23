@@ -1976,6 +1976,7 @@ def payroll_spreadsheet():
     from decimal import Decimal, InvalidOperation
 
     from payroll_engine.overtime import DEFAULT_MAX_HOURS_MONTH as MAX_OVERTIME_HOURS_MONTH
+    from payroll_engine.services.readiness import get_employee_plan_status, get_readiness_counts
     from payroll_engine.services.worksheet import parse_changes, save_inputs
     from payroll_engine.services.worksheet_review import lock_active_worksheet_run, refresh_open_review
 
@@ -2083,6 +2084,14 @@ def payroll_spreadsheet():
             month_start = date.today().replace(day=1)
     else:
         month_start = date.today().replace(day=1)
+
+    # Readiness counts for Payday Readiness panel
+    from payroll_engine.models import Company
+
+    company = db.session.get(Company, _company_id())
+    readiness = get_readiness_counts(_company_id())
+    plan_status = get_employee_plan_status(company)
+
     employees = Employee.query.filter_by(company_id=_company_id(), is_deleted=False).order_by(Employee.id).all()
     rows, review_error = [], None
     if employees:
@@ -2123,6 +2132,8 @@ def payroll_spreadsheet():
         total_net=sum((row['net'] for row in rows), Decimal('0')),
         review_error=review_error,
         year=date.today().year,
+        readiness=readiness,
+        plan_status=plan_status,
     )
 
 
@@ -3188,6 +3199,7 @@ def payroll_review_workspace(run_id):
     )
 
     from payroll_engine import models as trust_models
+    from payroll_engine.services.readiness import group_review_issues
 
     # Error tracking — each component fails independently
     errors = {}
@@ -3259,6 +3271,38 @@ def payroll_review_workspace(run_id):
         narrative = f'Saved payroll for {format_ethiopian_period(run.run_date)} includes {len(worksheet_rows)} employees with total net pay ETB {total_net:,.2f}. Approval preserves these amounts; no payment is sent.'
         can_approve = can_approve and evidence.ready_for_approval
     validation_results = PayrollValidationResult.query.filter_by(payroll_run_id=run.id).all()
+
+    # Group repeated issues for cleaner display. Persisted validation rows do
+    # not carry employee names, so worksheet rows supply the lookup context.
+    grouped_issues = group_review_issues(sorted_issues, validation_results, worksheet_rows=worksheet_rows)
+    grouped_validation = group_review_issues(
+        [], validation_results, worksheet_rows=worksheet_rows, include_overridden=True
+    )
+
+    # Employee references/primary keys attached to any grouped review alert,
+    # used to flag saved rows in the review ledger.
+    review_issue_refs = set()
+    review_issue_pks = set()
+    for issue in sorted_issues or []:
+        ref = getattr(issue, 'employee_id', None)
+        if ref not in (None, ''):
+            review_issue_refs.add(str(ref))
+    for finding in validation_results or []:
+        if getattr(finding, 'overridden', False) or getattr(finding, 'severity', '') == 'HINT':
+            continue
+        ref = getattr(finding, 'employee_id', None)
+        if ref not in (None, ''):
+            review_issue_refs.add(str(ref))
+    for group in grouped_issues.values():
+        for employee in group.get('employees', []):
+            for key in ('id', 'employee_id'):
+                ref = employee.get(key)
+                if ref not in (None, ''):
+                    review_issue_refs.add(str(ref))
+            pk = employee.get('employee_pk')
+            if pk is not None:
+                review_issue_pks.add(pk)
+
     can_approve = (
         can_approve
         and not errors
@@ -3267,6 +3311,10 @@ def payroll_review_workspace(run_id):
     )
     return render_template(
         'payroll_review_workspace.html',
+        grouped_issues=grouped_issues,
+        grouped_validation=grouped_validation,
+        review_issue_refs=review_issue_refs,
+        review_issue_pks=review_issue_pks,
         worksheet_rows=worksheet_rows,
         total_employer_cost=total_employer_cost,
         run=run,

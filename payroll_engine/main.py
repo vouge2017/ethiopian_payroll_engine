@@ -236,6 +236,12 @@ def index():
         return redirect(url_for('portal.employee_dashboard'))
     employee_count = Employee.query.filter_by(company_id=company.id, is_deleted=False).count()
 
+    # Readiness counts for Payday Readiness card
+    from payroll_engine.services.readiness import get_employee_plan_status, get_readiness_counts
+
+    readiness = get_readiness_counts(company.id)
+    plan_status = get_employee_plan_status(company)
+
     # All completed runs for the period selector
     all_completed_runs = (
         PayrollRun.query.filter_by(company_id=company.id, status='completed')
@@ -363,6 +369,8 @@ def index():
         tax_brackets=tax_brackets,
         personal_relief=DEFAULT_PERSONAL_RELIEF,
         change_summary=change_summary,
+        readiness=readiness,
+        plan_status=plan_status,
     )
 
 

@@ -335,6 +335,13 @@ def create_app():
 
         return generate_calculation_flow(result)
 
+    # Template filter: check if stored bank value has valid format
+    @app.template_filter('is_valid_bank_format')
+    def is_valid_bank_format_filter(stored):
+        from payroll_engine.services.readiness import is_valid_bank_format
+
+        return is_valid_bank_format(stored)
+
     @app.before_request
     def set_request_id():
         g.request_id = request.headers.get('X-Request-Id', uuid.uuid4().hex[:12])

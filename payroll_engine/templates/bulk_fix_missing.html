@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% block title %}Bulk Fix Missing Details - Ethiopian Payroll Engine{% endblock %}
+{% block breadcrumb %}
+<nav aria-label="breadcrumb" class="mb-3">
+    <ol class="breadcrumb breadcrumb-sm mb-0">
+        <li class="breadcrumb-item"><a href="{{ url_for('main.companies_dashboard') }}" class="text-decoration-none" aria-label="{{ _('home') }}"><i class="bi bi-house" aria-hidden="true"></i></a></li>
+        <li class="breadcrumb-item"><a href="{{ url_for('employees.list_employees') }}" class="text-decoration-none">{{ _('employees') }}</a></li>
+        <li class="breadcrumb-item active">Bulk Fix Missing Details</li>
+    </ol>
+</nav>
+{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="{{ url_for('static', filename='css/workspace.css') }}?v={{ static_version }}">{% endblock %}
+{% block content %}
+<div class="workspace-page">
+    <header class="workspace-heading">
+        <div>
+            <p class="workspace-eyebrow">{{ workspace_company.name if workspace_company else _('employees') }}</p>
+            <h1>Bulk Fix Missing Details</h1>
+            <p>Fill in missing TIN and bank details for all incomplete employees on one screen.</p>
+        </div>
+        <a class="btn btn-outline-secondary" href="{{ url_for('employees.list_employees') }}">{{ _('employee_back_to_list') }}</a>
+    </header>
+    <div class="row justify-content-center">
+        <div class="col-lg-11 col-xl-10">
+            <div class="card">
+                <div class="card-header bg-transparent">
+                    <h5 class="mb-0"><i class="bi bi-tools me-2"></i>Employees Needing Attention ({{ employee_rows|length }})</h5>
+                </div>
+                <div class="card-body p-4">
+                    {% if not employee_rows %}
+                    <div class="text-center py-5">
+                        <i class="bi bi-check-circle text-success" style="font-size: 3rem;"></i>
+                        <h4 class="mt-3">All employees are complete!</h4>
+                        <p class="text-muted">No missing TIN or bank details found.</p>
+                        <a href="{{ url_for('employees.list_employees') }}" class="btn btn-primary">Back to Employees</a>
+                    </div>
+                    {% else %}
+                    {% set supported_providers = ['cbe', 'dashen', 'awash', 'boa', 'wegagen', 'nib', 'bunna', 'zemen', 'lion', 'telebirr', 'mpesa'] %}
+                    <form method="POST" action="{{ url_for('employees.bulk_fix_missing') }}" id="bulk-fix-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle">
+                                <thead class="table-light">
+                                    <tr>
+                                        <th style="width: 40px;">#</th>
+                                        <th>Employee</th>
+                                        <th style="width: 150px;">TIN</th>
+                                        <th>Bank / Payment Provider</th>
+                                        <th style="width: 200px;">Account / Phone</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for row in employee_rows %}
+                                    {% set tin_value = request.form.get('tin_' ~ row.id, row.tin) %}
+                                    {% set provider_value = (request.form.get('bank_provider_' ~ row.id, row.bank_provider) or '')|lower %}
+                                    {% set account_value = request.form.get('bank_account_number_' ~ row.id, row.bank_account_number) %}
+                                    {% set legacy_value = request.form.get('bank_account_' ~ row.id, row.bank_raw or '') %}
+                                    {% set missing_tin = not (tin_value or '').strip() %}
+                                    {% set has_bank_entry = (provider_value or '').strip() and (account_value or '').strip() %}
+                                    {% set missing_bank = row.missing_bank and not (provider_value or '').strip() and not (account_value or '').strip() %}
+                                    <tr>
+                                        <td>{{ loop.index }}</td>
+                                        <td>
+                                            <strong>{{ row.name }}</strong>
+                                            <br><small class="text-muted">{{ row.employee_id }}</small>
+                                            <input type="hidden" name="emp_id" value="{{ row.id }}">
+                                        </td>
+                                        <td>
+                                            <input type="text" class="form-control form-control-sm" name="tin_{{ row.id }}"
+                                                   value="{{ tin_value }}"
+                                                   placeholder="1234567890"
+                                                   {% if missing_tin %}required{% endif %}
+                                                   aria-label="TIN for {{ row.name }}">
+                                            {% if missing_tin %}
+                                            <div class="form-text text-danger"><i class="bi bi-exclamation-triangle me-1"></i>Required</div>
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                            <select class="form-select form-select-sm" name="bank_provider_{{ row.id }}" aria-label="Bank provider for {{ row.name }}">
+                                                <option value="">Select bank / provider</option>
+                                                {% if provider_value and provider_value not in supported_providers %}
+                                                <option value="{{ provider_value }}" selected>{{ provider_value }} (unsupported - choose a listed provider)</option>
+                                                {% endif %}
+                                                <option value="cbe"{% if provider_value == 'cbe' %} selected{% endif %}>Commercial Bank of Ethiopia (CBE)</option>
+                                                <option value="dashen"{% if provider_value == 'dashen' %} selected{% endif %}>Dashen Bank</option>
+                                                <option value="awash"{% if provider_value == 'awash' %} selected{% endif %}>Awash Bank</option>
+                                                <option value="boa"{% if provider_value == 'boa' %} selected{% endif %}>Bank of Abyssinia</option>
+                                                <option value="wegagen"{% if provider_value == 'wegagen' %} selected{% endif %}>Wegagen Bank</option>
+                                                <option value="nib"{% if provider_value == 'nib' %} selected{% endif %}>NIB International Bank</option>
+                                                <option value="bunna"{% if provider_value == 'bunna' %} selected{% endif %}>Bunna Bank</option>
+                                                <option value="zemen"{% if provider_value == 'zemen' %} selected{% endif %}>Zemen Bank</option>
+                                                <option value="lion"{% if provider_value == 'lion' %} selected{% endif %}>Lion International Bank</option>
+                                                <option value="telebirr"{% if provider_value == 'telebirr' %} selected{% endif %}>Telebirr / Mobile Wallet</option>
+                                                <option value="mpesa"{% if provider_value == 'mpesa' %} selected{% endif %}>M-Pesa (Safaricom)</option>
+                                            </select>
+                                            {% if missing_bank %}
+                                            <div class="form-text text-danger"><i class="bi bi-exclamation-triangle me-1"></i>Required</div>
+                                            {% elif row.invalid_bank %}
+                                            <div class="form-text text-warning"><i class="bi bi-exclamation-triangle me-1"></i>Invalid format</div>
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                            <input type="text" class="form-control form-control-sm" name="bank_account_number_{{ row.id }}"
+                                                   value="{{ account_value }}"
+                                                   placeholder="Account number or phone (e.g., 1000123456789 or 912345678)"
+                                                   {% if missing_bank %}required{% endif %}
+                                                   aria-label="Bank account for {{ row.name }}">
+                                            <!-- Legacy hidden field for backward compatibility -->
+                                            <input type="hidden" name="bank_account_{{ row.id }}" value="{{ legacy_value }}">
+                                        </td>
+                                    </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+
+                        <div class="d-flex gap-2 mt-4">
+                            <button type="submit" class="btn btn-primary btn-lg">
+                                <i class="bi bi-save me-1"></i>Save All Changes
+                            </button>
+                            <a href="{{ url_for('employees.list_employees') }}" class="btn btn-outline-secondary btn-lg">Cancel</a>
+                        </div>
+                    </form>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<script nonce="{{ csp_nonce }}">
+// Bank provider change handler - update placeholder
+document.querySelectorAll('select[name^="bank_provider_"]').forEach(select => {
+    select.addEventListener('change', function() {
+        const empId = this.name.replace('bank_provider_', '');
+        const accountInput = document.querySelector(`input[name="bank_account_number_${empId}"]`);
+        if (!accountInput) return;
+
+        const provider = this.value;
+        const placeholders = {
+            'cbe': '13-digit account (e.g., 1000123456789)',
+            'dashen': '13-digit account (e.g., 0990123456789)',
+            'awash': '13-digit account (e.g., 0990123456789)',
+            'boa': '13-digit account (e.g., 0990123456789)',
+            'wegagen': '13-digit account (e.g., 0990123456789)',
+            'nib': '13-digit account (e.g., 0990123456789)',
+            'bunna': '13-digit account (e.g., 0990123456789)',
+            'zemen': '13-digit account (e.g., 0990123456789)',
+            'lion': '13-digit account (e.g., 0990123456789)',
+            'telebirr': '9-digit phone starting with 9 or 7 (e.g., 912345678)',
+            'mpesa': '9-digit phone starting with 7 (e.g., 712345678)',
+        };
+
+        if (placeholders[provider]) {
+            accountInput.placeholder = placeholders[provider];
+        }
+    });
+});
+
+// Sync structured fields to legacy hidden field on form submit
+document.getElementById('bulk-fix-form')?.addEventListener('submit', function(e) {
+    document.querySelectorAll('select[name^="bank_provider_"]').forEach(select => {
+        const empId = select.name.replace('bank_provider_', '');
+        const provider = select.value;
+        const account = document.querySelector(`input[name="bank_account_number_${empId}"]`)?.value || '';
+        const legacyInput = document.querySelector(`input[name="bank_account_${empId}"]`);
+
+        if (provider && account) {
+            let formatted = '';
+            if (provider === 'telebirr' || provider === 'mpesa') {
+                const phone = account.replace(/^0/, '');
+                formatted = provider + ':' + phone;
+            } else {
+                formatted = provider + ':' + account;
+            }
+            legacyInput.value = formatted;
+        } else if (!provider && !account) {
+            legacyInput.value = '';
+        }
+    });
+});
+</script>
+{% endblock %}
+
+{% block extra_js %}<script src="{{ url_for('static', filename='js/employee-form.js') }}?v={{ static_version }}" defer></script>{% endblock %}

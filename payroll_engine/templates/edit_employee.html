@@ -126,17 +126,48 @@
                             </div>
                         </div>
 
+                        <!-- Bank fields: structured provider dropdown + account/phone input -->
+                        {% set selected_provider = (bank_prefill_provider if bank_prefill_provider is defined else '')|lower %}
+                        {% set account_value = bank_prefill_account if bank_prefill_account is defined else '' %}
+                        {% set employee_bank = existing_bank if existing_bank is defined else (employee.bank_account or employee.bank_or_telebirr or '') %}
+                        {% set supported_providers = ['cbe', 'dashen', 'awash', 'boa', 'wegagen', 'nib', 'bunna', 'zemen', 'lion', 'telebirr', 'mpesa'] %}
                         <div class="row mb-3">
                             <div class="col-md-6">
-                                <label for="bank_account" class="form-label">{{ _('bank_account') }}</label>
-                                <input type="text" class="form-control" id="bank_account" name="bank_account"
-                                       value="{{ request.form.get('bank_account', employee.bank_account or '') }}"
-                                               placeholder="{{ _('employee_bank_placeholder') }}">
-                                <div class="form-text">{{ _('employee_bank_help') }}</div>
+                                <label for="bank_provider" class="form-label">{{ _('bank_account') }}</label>
+                                <div class="row g-2">
+                                    <div class="col-md-5">
+                                        <select class="form-select" id="bank_provider" name="bank_provider" aria-describedby="bank_provider_help">
+                                            <option value="">Select bank / provider</option>
+                                            {% if selected_provider and selected_provider not in supported_providers %}
+                                            <option value="{{ selected_provider }}" selected>{{ selected_provider }} (unsupported - choose a listed provider)</option>
+                                            {% endif %}
+                                            <option value="cbe"{% if selected_provider == 'cbe' %} selected{% endif %}>Commercial Bank of Ethiopia (CBE)</option>
+                                            <option value="dashen"{% if selected_provider == 'dashen' %} selected{% endif %}>Dashen Bank</option>
+                                            <option value="awash"{% if selected_provider == 'awash' %} selected{% endif %}>Awash Bank</option>
+                                            <option value="boa"{% if selected_provider == 'boa' %} selected{% endif %}>Bank of Abyssinia</option>
+                                            <option value="wegagen"{% if selected_provider == 'wegagen' %} selected{% endif %}>Wegagen Bank</option>
+                                            <option value="nib"{% if selected_provider == 'nib' %} selected{% endif %}>NIB International Bank</option>
+                                            <option value="bunna"{% if selected_provider == 'bunna' %} selected{% endif %}>Bunna Bank</option>
+                                            <option value="zemen"{% if selected_provider == 'zemen' %} selected{% endif %}>Zemen Bank</option>
+                                            <option value="lion"{% if selected_provider == 'lion' %} selected{% endif %}>Lion International Bank</option>
+                                            <option value="telebirr"{% if selected_provider == 'telebirr' %} selected{% endif %}>Telebirr / Mobile Wallet</option>
+                                            <option value="mpesa"{% if selected_provider == 'mpesa' %} selected{% endif %}>M-Pesa (Safaricom)</option>
+                                        </select>
+                                        <div id="bank_provider_help" class="form-text">Choose the bank or mobile wallet provider.</div>
+                                    </div>
+                                    <div class="col-md-7">
+                                        <input type="text" class="form-control" id="bank_account_number" name="bank_account_number"
+                                               placeholder="Account number or phone (e.g., 1000123456789 or 912345678)"
+                                               value="{{ account_value }}">
+                                        <div id="bank_account_number_help" class="form-text">{{ _('employee_bank_help') }}</div>
+                                    </div>
+                                </div>
+                                <!-- Legacy hidden field for backward compatibility -->
+                                <input type="hidden" id="bank_account" name="bank_account" value="{{ request.form.get('bank_account', employee_bank or '') }}">
                             </div>
                         </div>
 
-                        <p class="employee-form-feedback small" role="status" aria-live="polite" data-form-feedback>{{ _('employee_review_changes') }}</p>
+                        <p class="employee-form-feedback small" role="status" aria-live="polite" data-form-feedback">{{ _('employee_review_changes') }}</p>
                         <div class="d-grid gap-2 d-md-flex">
                             <button type="submit" class="btn btn-primary btn-lg flex-grow-1">
                                 <i class="bi bi-save me-1"></i>{{ _('employee_save_changes') }}
@@ -164,6 +195,79 @@ function updateNameField() {
     document.getElementById(id)?.addEventListener('input', updateNameField);
 });
 updateNameField();
+
+// Bank provider change handler - update placeholder and help text
+document.getElementById('bank_provider')?.addEventListener('change', function() {
+    const provider = this.value;
+    const accountInput = document.getElementById('bank_account_number');
+    const helpText = document.getElementById('bank_account_number_help');
+    const legacyInput = document.getElementById('bank_account');
+
+    const placeholders = {
+        'cbe': '13-digit account (e.g., 1000123456789)',
+        'dashen': '13-digit account (e.g., 0990123456789)',
+        'awash': '13-digit account (e.g., 0990123456789)',
+        'boa': '13-digit account (e.g., 0990123456789)',
+        'wegagen': '13-digit account (e.g., 0990123456789)',
+        'nib': '13-digit account (e.g., 0990123456789)',
+        'bunna': '13-digit account (e.g., 0990123456789)',
+        'zemen': '13-digit account (e.g., 0990123456789)',
+        'lion': '13-digit account (e.g., 0990123456789)',
+        'telebirr': '9-digit phone starting with 9 or 7 (e.g., 912345678)',
+        'mpesa': '9-digit phone starting with 7 (e.g., 712345678)',
+    };
+
+    const helps = {
+        'cbe': 'CBE: 13 digits starting with 1 (e.g., 1000123456789)',
+        'dashen': 'Dashen: 13 numeric digits',
+        'awash': 'Awash: 13 numeric digits',
+        'boa': 'Bank of Abyssinia: 13 numeric digits',
+        'wegagen': 'Wegagen: 13 numeric digits',
+        'nib': 'NIB International Bank: 13 numeric digits',
+        'bunna': 'Bunna Bank: 13 numeric digits',
+        'zemen': 'Zemen Bank: 13 numeric digits',
+        'lion': 'Lion International Bank: 13 numeric digits',
+        'telebirr': 'Telebirr: 9 digits starting with 9 or 7 (e.g., 912345678)',
+        'mpesa': 'M-Pesa: 9 digits starting with 7 (e.g., 712345678)',
+    };
+
+    if (placeholders[provider]) {
+        accountInput.placeholder = placeholders[provider];
+    }
+    if (helps[provider] && helpText) {
+        helpText.textContent = helps[provider];
+    }
+});
+
+// Sync structured fields to legacy hidden field on form submit
+document.querySelector('[data-employee-form]')?.addEventListener('submit', function(e) {
+    const provider = document.getElementById('bank_provider').value;
+    const account = document.getElementById('bank_account_number').value;
+    const legacyInput = document.getElementById('bank_account');
+
+    if (provider && account) {
+        let formatted = '';
+        if (provider === 'telebirr' || provider === 'mpesa') {
+            // Normalize phone: strip leading 0
+            const phone = account.replace(/^0/, '');
+            formatted = provider + ':' + phone;
+        } else {
+            formatted = provider + ':' + account;
+        }
+        legacyInput.value = formatted;
+    } else if (!provider && !account) {
+        legacyInput.value = '';
+    }
+    // If only legacy field was filled (backward compat), it's already in legacyInput
+});
+
+// Trigger provider change handler on load to set correct placeholder/help
+document.addEventListener('DOMContentLoaded', function() {
+    const providerSelect = document.getElementById('bank_provider');
+    if (providerSelect && providerSelect.value) {
+        providerSelect.dispatchEvent(new Event('change'));
+    }
+});
 </script>
 {% endblock %}
 

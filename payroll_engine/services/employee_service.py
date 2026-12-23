@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from payroll_engine import db, shared
 from payroll_engine.models import Company, Employee
+from payroll_engine.services.readiness import format_bank_account, validate_bank_input
 from payroll_engine.services.salary_changes import (
     SALARY_FIELDS,
     SalaryChangeRefusedError,
@@ -29,7 +30,11 @@ class EmployeeResult:
 
 
 def parse_employee_form(form_data):
-    """Parse and validate employee form data. Returns (data, error)."""
+    """Parse and validate employee form data. Returns (data, error).
+
+    Supports both new structured bank fields (bank_provider, bank_account_number)
+    and legacy bank_account field for backward compatibility.
+    """
     emp_id = form_data.get('employee_id', '').strip()
     name = form_data.get('name', '').strip()
     # Ethiopian name structure
@@ -44,10 +49,14 @@ def parse_employee_form(form_data):
     department = form_data.get('department', '').strip() or None
     position = form_data.get('position', '').strip() or None
     start_date_str = form_data.get('start_date', '').strip()
-    bank_account = form_data.get('bank_account', '').strip() or None
     tin = form_data.get('tin', '').strip() or None
     fayda_fin = form_data.get('fayda_fin', '').strip() or None
     employee_type = form_data.get('employee_type', 'monthly').strip()
+
+    # Bank fields: new structured (bank_provider + bank_account_number) or legacy (bank_account)
+    bank_provider = form_data.get('bank_provider', '').strip()
+    bank_account_number = form_data.get('bank_account_number', '').strip()
+    legacy_bank_account = form_data.get('bank_account', '').strip()
 
     try:
         basic = Decimal(form_data.get('basic_salary', '0') or '0')
@@ -94,6 +103,22 @@ def parse_employee_form(form_data):
 
     if not name:
         return None, 'Employee name is required.'
+
+    # Build bank_account from structured fields (new) or use legacy field
+    bank_account = None
+    if bank_provider or bank_account_number:
+        # New structured fields provided
+        if not bank_provider and bank_account_number:
+            return None, 'Please select a bank or payment provider.'
+        if bank_provider and not bank_account_number:
+            return None, 'Account number or phone number is required.'
+        is_valid, error = validate_bank_input(bank_provider, bank_account_number)
+        if not is_valid:
+            return None, error
+        bank_account = format_bank_account(bank_provider, bank_account_number)
+    elif legacy_bank_account:
+        # Legacy field — accept as-is (validation happens at bank file generation)
+        bank_account = legacy_bank_account
 
     return {
         'emp_id': emp_id,

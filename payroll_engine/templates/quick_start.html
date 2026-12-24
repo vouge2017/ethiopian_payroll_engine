@@ -319,6 +319,10 @@ function normalizeHeader(value) {
         .replace(/[^a-z0-9_]/g, '');
 }
 
+function normalizeSalary(rawSalary) {
+    return String(rawSalary ?? '').replace(/,/g, '').trim();
+}
+
 function detectHeaderColumns(row) {
     const found = {};
     (row || []).forEach((cell, index) => {
@@ -409,15 +413,18 @@ function previewRowErrors(employees) {
         if (!emp.name) {
             errors.push(`Row ${rowNumber}, name: Name is required.`);
         }
-        const salaryRaw = String(emp.salary || '').trim();
+        const salaryDisplay = String(emp.salary ?? '').trim();
+        const salaryRaw = normalizeSalary(emp.salary);
         if (!salaryRaw) {
-            errors.push(`Row ${rowNumber}, salary: Salary is required. Enter digits only, like 12000.`);
+            errors.push(`Row ${rowNumber}, salary: Salary is required. Enter a number, like 12000 or 12,000.`);
         } else {
             const salaryValue = Number(salaryRaw);
             if (!Number.isFinite(salaryValue)) {
-                errors.push(`Row ${rowNumber}, salary: "${salaryRaw}" is not a number. Enter digits only, like 12000.`);
+                errors.push(
+                    `Row ${rowNumber}, salary: "${salaryDisplay || salaryRaw}" is not a number. Enter a number, like 12000 or 12,000.`
+                );
             } else if (salaryValue < 0) {
-                errors.push(`Row ${rowNumber}, salary: ${salaryRaw} is negative. Enter 0 or more.`);
+                errors.push(`Row ${rowNumber}, salary: ${salaryDisplay || salaryRaw} is negative. Enter 0 or more.`);
             }
         }
         const phoneError = previewPhoneError(emp.phone);
@@ -458,7 +465,7 @@ function parseDataFromText(rawText) {
         return {
             name: read('name'),
             phone: read('phone'),
-            salary: read('salary'),
+            salary: normalizeSalary(read('salary')),
         };
     });
     const errors = previewRowErrors(parsedEmployees);

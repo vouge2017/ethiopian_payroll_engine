@@ -164,25 +164,27 @@ def _validate_row(index, emp_data):
         phone = normalized_phone
 
     salary_raw = emp_data.get('salary', 0)
+    salary_display = str(salary_raw).strip()
+    salary_text = salary_display.replace(',', '')
     try:
-        salary = Decimal(str(salary_raw))
+        salary = Decimal(salary_text)
     except (InvalidOperation, ValueError):
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_raw}" is not a number. Enter digits only, like 12000.',
+            f'"{salary_display}" is not a number. Enter a number, like 12000 or 12,000.',
         )
     if not salary.is_finite():
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_raw}" is not a number. Enter digits only, like 12000.',
+            f'"{salary_display}" is not a number. Enter a number, like 12000 or 12,000.',
         )
     if salary < 0:
         return None, _row_error(
             row_number,
             'salary',
-            f'{salary_raw} is negative. Enter 0 or more.',
+            f'{salary_display} is negative. Enter 0 or more.',
         )
     try:
         salary = salary_amount(salary)
@@ -190,7 +192,7 @@ def _validate_row(index, emp_data):
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_raw}" is too large. Enter an amount below 10,000,000,000.',
+            f'"{salary_display}" is too large. Enter an amount below 10,000,000,000.',
         )
 
     return {

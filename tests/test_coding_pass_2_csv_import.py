@@ -260,6 +260,40 @@ def test_explicit_skip_bad_rows_reports_exact_imported_and_skipped(app, company_
     assert [emp.phone for emp in employees] == ['911234567', '922345678']
 
 
+def test_comma_formatted_salaries_are_accepted(app, company_user, client):
+    login(client)
+    resp = _import(
+        client,
+        [
+            {'name': 'Comma Whole', 'phone': '911234567', 'salary': '12,000'},
+            {'name': 'Comma Decimal', 'phone': '922345678', 'salary': ' 12,000.50 '},
+        ],
+    )
+
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data['status'] == 'ok'
+    assert data['imported'] == 2
+    assert data['total_errors'] == 0
+    assert data['total_basic_salary'] == '24000.50'
+    assert [emp.name for emp in _employees(app, company_user[0])] == ['Comma Whole', 'Comma Decimal']
+
+
+def test_comma_salary_still_rejects_invalid_text(app, company_user, client):
+    login(client)
+    resp = _import(client, [{'name': 'Bad Comma', 'phone': '911234567', 'salary': '12,abc'}])
+
+    assert resp.status_code == 422
+    data = resp.get_json()
+    assert data['status'] == 'error'
+    assert data['imported'] == 0
+    assert data['total_errors'] == 1
+    assert data['row_errors'][0]['column'] == 'salary'
+    assert '"12,abc"' in data['row_errors'][0]['message']
+    assert 'not a number' in data['row_errors'][0]['message'].lower()
+    assert _employees(app, company_user[0]) == []
+
+
 def test_quick_start_parser_keeps_bad_rows_and_supports_optional_columns():
     source = (
         Path(__file__).resolve().parents[1] / 'payroll_engine' / 'templates' / 'quick_start.html'

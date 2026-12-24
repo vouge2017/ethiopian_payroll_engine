@@ -319,8 +319,19 @@ function normalizeHeader(value) {
         .replace(/[^a-z0-9_]/g, '');
 }
 
+const PLAIN_SALARY_PATTERN = /^-?\d+(\.\d+)?$/;
+const GROUPED_SALARY_PATTERN = /^-?\d{1,3}(,\d{3})+(\.\d+)?$/;
+
 function normalizeSalary(rawSalary) {
-    return String(rawSalary ?? '').replace(/,/g, '').trim();
+    const trimmed = String(rawSalary ?? '').trim();
+    if (!trimmed) return '';
+    if (PLAIN_SALARY_PATTERN.test(trimmed)) return trimmed;
+    if (GROUPED_SALARY_PATTERN.test(trimmed)) return trimmed.replace(/,/g, '');
+    return trimmed;
+}
+
+function isValidSalaryFormat(value) {
+    return PLAIN_SALARY_PATTERN.test(value) || GROUPED_SALARY_PATTERN.test(value);
 }
 
 function detectHeaderColumns(row) {
@@ -357,7 +368,30 @@ function parseDelimitedRows(rawText, separator) {
     let row = [];
     let field = '';
     let inQuotes = false;
+    let justClosedQuote = false;
+    let quoteStartRow = 1;
+    let currentRowNumber = 1;
+    let expectedColumnCount = null;
     const text = String(rawText || '').replace(/^\ufeff/, '');
+
+    function finishRow() {
+        row.push(field);
+        field = '';
+        if (row.some(value => value.trim() !== '')) {
+            if (expectedColumnCount === null) {
+                expectedColumnCount = row.length;
+            } else if (row.length !== expectedColumnCount) {
+                throw new Error(
+                    `Malformed CSV: row ${currentRowNumber} has ${row.length} column(s), expected ${expectedColumnCount}.`
+                );
+            }
+            rows.push(row.map(value => value.trim()));
+        }
+        row = [];
+        justClosedQuote = false;
+        currentRowNumber += 1;
+    }
+
     for (let i = 0; i < text.length; i++) {
         const ch = text[i];
         if (inQuotes) {
@@ -367,30 +401,53 @@ function parseDelimitedRows(rawText, separator) {
                     i++;
                 } else {
                     inQuotes = false;
+                    justClosedQuote = true;
                 }
             } else {
                 field += ch;
             }
-        } else if (ch === '"' && field === '') {
-            inQuotes = true;
+            continue;
+        }
+        if (justClosedQuote) {
+            if (ch === separator) {
+                row.push(field);
+                field = '';
+                justClosedQuote = false;
+            } else if (ch === '\n' || ch === '\r') {
+                if (ch === '\r' && text[i + 1] === '\n') i++;
+                finishRow();
+            } else {
+                throw new Error(
+                    `Malformed CSV: row ${currentRowNumber} has an unexpected character after a closing quote.`
+                );
+            }
+            continue;
+        }
+        if (ch === '"') {
+            if (field === '') {
+                inQuotes = true;
+                quoteStartRow = currentRowNumber;
+            } else {
+                throw new Error(
+                    `Malformed CSV: row ${currentRowNumber} has a stray quote inside an unquoted field.`
+                );
+            }
         } else if (ch === separator) {
             row.push(field);
             field = '';
         } else if (ch === '\n' || ch === '\r') {
             if (ch === '\r' && text[i + 1] === '\n') i++;
-            row.push(field);
-            field = '';
-            if (row.some(value => value.trim() !== '')) {
-                rows.push(row.map(value => value.trim()));
-            }
-            row = [];
+            finishRow();
         } else {
             field += ch;
         }
     }
-    row.push(field);
-    if (row.some(value => value.trim() !== '')) {
-        rows.push(row.map(value => value.trim()));
+
+    if (inQuotes) {
+        throw new Error(`Malformed CSV: unclosed quote starting on row ${quoteStartRow}.`);
+    }
+    if (justClosedQuote || field !== '' || row.length > 0) {
+        finishRow();
     }
     return rows;
 }
@@ -419,9 +476,9 @@ function previewRowErrors(employees) {
             errors.push(`Row ${rowNumber}, salary: Salary is required. Enter a number, like 12000 or 12,000.`);
         } else {
             const salaryValue = Number(salaryRaw);
-            if (!Number.isFinite(salaryValue)) {
+            if (!isValidSalaryFormat(salaryRaw) || !Number.isFinite(salaryValue)) {
                 errors.push(
-                    `Row ${rowNumber}, salary: "${salaryDisplay || salaryRaw}" is not a number. Enter a number, like 12000 or 12,000.`
+                    `Row ${rowNumber}, salary: "${salaryDisplay || salaryRaw}" is not a number in a valid format. Enter digits like 12000 or valid thousands separators like 12,000.`
                 );
             } else if (salaryValue < 0) {
                 errors.push(`Row ${rowNumber}, salary: ${salaryDisplay || salaryRaw} is negative. Enter 0 or more.`);
@@ -435,11 +492,17 @@ function previewRowErrors(employees) {
 
 function parseDataFromText(rawText) {
     const sep = getSeparator();
-    const allRows = parseDelimitedRows(rawText, sep);
     parsedEmployees = [];
+    let allRows;
+    try {
+        allRows = parseDelimitedRows(rawText, sep);
+    } catch (error) {
+        alert(error.message || 'Malformed CSV. Fix the file and try again.');
+        return false;
+    }
     if (allRows.length === 0) {
         alert('Please paste your employee data or upload a CSV file.');
-        return;
+        return false;
     }
 
     let columns = detectHeaderColumns(allRows[0]);
@@ -451,7 +514,7 @@ function parseDataFromText(rawText) {
     }
     if (dataRows.length === 0) {
         alert('No employee rows found below the header.');
-        return;
+        return false;
     }
 
     // Keep every row in parsedEmployees — including invalid rows — so the
@@ -521,6 +584,7 @@ function parseDataFromText(rawText) {
 
     // Update stepper
     updateStepper(3);
+    return true;
 }
 
 function goBack() {
@@ -612,6 +676,10 @@ function fixImportFile() {
 async function importEmployees(skipBadRows = false) {
     const btn = document.getElementById('import-btn');
     const skipBtn = document.getElementById('skip-bad-rows-btn');
+    if (parsedEmployees.length === 0) {
+        alert('No employee rows are loaded. Fix the CSV and preview again.');
+        return;
+    }
     const passwordInput = document.getElementById('salary_password');
     const salary_reason = document.getElementById('salary_reason').value;
     const salary_note = document.getElementById('salary_note').value.trim();

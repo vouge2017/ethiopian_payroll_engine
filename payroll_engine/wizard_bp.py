@@ -2,6 +2,7 @@
 
 import csv
 import io
+import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from flask import Blueprint, jsonify, render_template, request, send_file, url_for
@@ -21,6 +22,9 @@ from payroll_engine.services.salary_changes import (
 from payroll_engine.shared import _company_id, role_required
 
 wizard_bp = Blueprint('wizard', __name__)
+
+_PLAIN_SALARY_RE = re.compile(r'^-?\d+(\.\d+)?$')
+_GROUPED_SALARY_RE = re.compile(r'^-?\d{1,3}(,\d{3})+(\.\d+)?$')
 
 EMPLOYEE_CSV_COLUMNS = ('name', 'phone', 'salary')
 EMPLOYEE_CSV_TEMPLATE_ROWS = (
@@ -165,20 +169,32 @@ def _validate_row(index, emp_data):
 
     salary_raw = emp_data.get('salary', 0)
     salary_display = str(salary_raw).strip()
-    salary_text = salary_display.replace(',', '')
+    if _PLAIN_SALARY_RE.fullmatch(salary_display):
+        salary_text = salary_display
+    elif _GROUPED_SALARY_RE.fullmatch(salary_display):
+        salary_text = salary_display.replace(',', '')
+    else:
+        return None, _row_error(
+            row_number,
+            'salary',
+            f'"{salary_display}" is not a number in a valid format. '
+            'Enter digits like 12000 or valid thousands separators like 12,000.',
+        )
     try:
         salary = Decimal(salary_text)
     except (InvalidOperation, ValueError):
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_display}" is not a number. Enter a number, like 12000 or 12,000.',
+            f'"{salary_display}" is not a number in a valid format. '
+            'Enter digits like 12000 or valid thousands separators like 12,000.',
         )
     if not salary.is_finite():
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_display}" is not a number. Enter a number, like 12000 or 12,000.',
+            f'"{salary_display}" is not a number in a valid format. '
+            'Enter digits like 12000 or valid thousands separators like 12,000.',
         )
     if salary < 0:
         return None, _row_error(

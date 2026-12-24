@@ -3,6 +3,8 @@
 import csv
 import io
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -266,32 +268,91 @@ def test_comma_formatted_salaries_are_accepted(app, company_user, client):
         client,
         [
             {'name': 'Comma Whole', 'phone': '911234567', 'salary': '12,000'},
-            {'name': 'Comma Decimal', 'phone': '922345678', 'salary': ' 12,000.50 '},
+            {'name': 'Comma Decimal', 'phone': '922345678', 'salary': '12,000.50'},
+            {'name': 'Comma Million', 'phone': '933345678', 'salary': '1,250,000.50'},
         ],
     )
 
     assert resp.status_code == 200
     data = resp.get_json()
     assert data['status'] == 'ok'
-    assert data['imported'] == 2
+    assert data['imported'] == 3
     assert data['total_errors'] == 0
-    assert data['total_basic_salary'] == '24000.50'
-    assert [emp.name for emp in _employees(app, company_user[0])] == ['Comma Whole', 'Comma Decimal']
+    assert data['total_basic_salary'] == '1274001.00'
+    assert [emp.name for emp in _employees(app, company_user[0])] == [
+        'Comma Whole',
+        'Comma Decimal',
+        'Comma Million',
+    ]
 
 
-def test_comma_salary_still_rejects_invalid_text(app, company_user, client):
+@pytest.mark.parametrize('salary', ['1200,50', '12,00', '1,2,3', '12,abc'])
+def test_malformed_comma_salaries_are_rejected_with_zero_saved(app, company_user, client, salary):
     login(client)
-    resp = _import(client, [{'name': 'Bad Comma', 'phone': '911234567', 'salary': '12,abc'}])
+    resp = _import(client, [{'name': 'Bad Comma', 'phone': '911234567', 'salary': salary}])
 
     assert resp.status_code == 422
     data = resp.get_json()
     assert data['status'] == 'error'
     assert data['imported'] == 0
     assert data['total_errors'] == 1
+    assert data['row_errors'][0]['row'] == 1
     assert data['row_errors'][0]['column'] == 'salary'
-    assert '"12,abc"' in data['row_errors'][0]['message']
+    assert f'"{salary}"' in data['row_errors'][0]['message']
     assert 'not a number' in data['row_errors'][0]['message'].lower()
+    assert 'valid format' in data['row_errors'][0]['message'].lower()
     assert _employees(app, company_user[0]) == []
+
+
+def test_malformed_comma_salary_blocks_whole_import_and_skip_never_saves_wrong_amount(
+    app, company_user, client
+):
+    login(client)
+    rows = [
+        {'name': 'Valid Person', 'phone': '911234567', 'salary': '12,000'},
+        {'name': 'Bad Comma', 'phone': '922345678', 'salary': '1200,50'},
+    ]
+
+    resp = _import(client, rows)
+    assert resp.status_code == 422
+    data = resp.get_json()
+    assert data['imported'] == 0
+    assert data['total_errors'] == 1
+    assert data['row_errors'][0]['row'] == 2
+    assert data['row_errors'][0]['column'] == 'salary'
+    assert _employees(app, company_user[0]) == []
+
+    skip_resp = _import(client, rows, skip=True)
+    assert skip_resp.status_code == 200
+    skip_data = skip_resp.get_json()
+    assert skip_data['imported'] == 1
+    assert skip_data['skipped'] == 1
+    assert skip_data['total_errors'] == 1
+    assert skip_data['total_basic_salary'] == '12000.00'
+    employees = _employees(app, company_user[0])
+    assert [emp.name for emp in employees] == ['Valid Person']
+    assert str(employees[0].basic_salary) == '12000.00'
+
+
+def test_quick_start_malformed_csv_fails_before_preview_and_saving_in_node():
+    node = shutil.which('node')
+    if node is None:
+        pytest.skip('Node.js is required for executable Quick Start parser tests')
+
+    repo_root = Path(__file__).resolve().parents[1]
+    js_test = repo_root / 'tests' / 'js' / 'quick_start_parser.test.mjs'
+    result = subprocess.run(
+        [node, '--test', str(js_test)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        check=False,
+    )
+
+    assert result.returncode == 0, f'Node tests failed\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}'
+    assert 'unclosed quote fails clearly before preview' in result.stdout
+    assert 'mismatched CSV column counts fail clearly before preview' in result.stdout
 
 
 def test_quick_start_parser_keeps_bad_rows_and_supports_optional_columns():

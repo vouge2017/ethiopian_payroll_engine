@@ -182,16 +182,103 @@ test('mixed valid and invalid rows keep every row and show all preview errors', 
     const employees = readJson(harness.run, 'parsedEmployees');
     assert.equal(employees.length, 4);
     assert.deepEqual(employees[0], { name: 'Valid One', phone: '0911234567', salary: '12000' });
-    assert.equal(employees[1].salary, '12abc');
+    assert.equal(employees[1].salary, '12,abc');
     assert.equal(employees[2].name, '');
 
     assert.equal(harness.getElement('preview-errors').style.display, 'block');
     const errors = harness.getElement('error-list').children.map((item) => item.textContent);
     assert.equal(errors.length, 3);
-    assert.ok(errors.some((message) => message.includes('"12abc" is not a number')));
+    assert.ok(errors.some((message) => message.includes('"12,abc" is not a number')));
     assert.ok(errors.some((message) => message.includes('Name is required')));
     assert.ok(errors.some((message) => message.includes('-12000 is negative')));
     assert.match(harness.getElement('preview-subtitle').textContent, /4 row\(s\) loaded, but 3 issue\(s\)/);
+});
+
+test('malformed comma salaries are rejected clearly and never stripped into wrong amounts', () => {
+    const harness = createHarness();
+    harness.getElement('sep-comma').checked = true;
+    const csv =
+        'Name,Phone,Salary\n' +
+        'Bad One,0911234567,"1200,50"\n' +
+        'Bad Two,0922345678,"12,00"\n' +
+        'Good One,0933456789,"1,250,000.50"\n';
+
+    assert.equal(harness.run(`parseDataFromText(${JSON.stringify(csv)})`), true);
+
+    const employees = readJson(harness.run, 'parsedEmployees');
+    assert.deepEqual(employees, [
+        { name: 'Bad One', phone: '0911234567', salary: '1200,50' },
+        { name: 'Bad Two', phone: '0922345678', salary: '12,00' },
+        { name: 'Good One', phone: '0933456789', salary: '1250000.50' },
+    ]);
+    assert.equal(harness.getElement('preview-errors').style.display, 'block');
+    const errors = harness.getElement('error-list').children.map((item) => item.textContent);
+    assert.equal(errors.length, 2);
+    assert.ok(errors.some((message) => message.includes('"1200,50"') && message.includes('valid format')));
+    assert.ok(errors.some((message) => message.includes('"12,00"') && message.includes('valid format')));
+    assert.equal(harness.getElement('preview-body').children[0].children[3].textContent, '1200,50');
+});
+
+test('unclosed quote fails clearly before preview and does not swallow rows', async () => {
+    const harness = createHarness();
+    harness.getElement('sep-comma').checked = true;
+    const csv =
+        'Name,Phone,Salary\n' +
+        'Good One,0911234567,"12,000"\n' +
+        'Broken Row,0922345678,"12,000\n' +
+        'Swallowed Row,0933456789,8000\n';
+
+    assert.equal(harness.run(`parseDataFromText(${JSON.stringify(csv)})`), false);
+
+    assert.equal(harness.alerts.length, 1);
+    assert.match(harness.alerts[0], /^Malformed CSV: unclosed quote starting on row 3\.$/);
+    assert.deepEqual(readJson(harness.run, 'parsedEmployees'), []);
+    assert.equal(harness.getElement('preview-body').children.length, 0);
+    assert.notEqual(harness.getElement('step-2').style.display, 'block');
+
+    await harness.run('importEmployees(false)');
+    assert.equal(harness.fetchCalls.length, 0);
+});
+
+test('stray quote inside an unquoted field fails clearly before preview', () => {
+    const harness = createHarness();
+    harness.getElement('sep-comma').checked = true;
+    const csv = 'Name,Phone,Salary\nAbebe"Kebede,0911234567,8000\n';
+
+    assert.equal(harness.run(`parseDataFromText(${JSON.stringify(csv)})`), false);
+
+    assert.equal(harness.alerts.length, 1);
+    assert.match(harness.alerts[0], /^Malformed CSV: row 2 has a stray quote inside an unquoted field\.$/);
+    assert.deepEqual(readJson(harness.run, 'parsedEmployees'), []);
+    assert.equal(harness.getElement('preview-body').children.length, 0);
+});
+
+test('mismatched CSV column counts fail clearly before preview', () => {
+    const missingColumn = createHarness();
+    missingColumn.getElement('sep-comma').checked = true;
+    const missingCsv =
+        'Name,Phone,Salary\n' +
+        'Good One,0911234567,12000\n' +
+        'Missing Column,0922345678\n';
+
+    assert.equal(missingColumn.run(`parseDataFromText(${JSON.stringify(missingCsv)})`), false);
+    assert.equal(missingColumn.alerts.length, 1);
+    assert.match(missingColumn.alerts[0], /^Malformed CSV: row 3 has 2 column\(s\), expected 3\.$/);
+    assert.deepEqual(readJson(missingColumn.run, 'parsedEmployees'), []);
+    assert.equal(missingColumn.getElement('preview-body').children.length, 0);
+
+    const extraColumn = createHarness();
+    extraColumn.getElement('sep-comma').checked = true;
+    const extraCsv =
+        'Name,Phone,Salary\n' +
+        'Good One,0911234567,12000\n' +
+        'Extra Column,0922345678,12,000\n';
+
+    assert.equal(extraColumn.run(`parseDataFromText(${JSON.stringify(extraCsv)})`), false);
+    assert.equal(extraColumn.alerts.length, 1);
+    assert.match(extraColumn.alerts[0], /^Malformed CSV: row 3 has 4 column\(s\), expected 3\.$/);
+    assert.deepEqual(readJson(extraColumn.run, 'parsedEmployees'), []);
+    assert.equal(extraColumn.getElement('preview-body').children.length, 0);
 });
 
 test('skip_bad_rows flow posts normalized rows and renders honest imported/skipped counts', async () => {
@@ -202,7 +289,7 @@ test('skip_bad_rows flow posts normalized rows and renders honest imported/skipp
             skipped: 2,
             total_errors: 2,
             errors: [
-                'Row 2, salary: "12abc" is not a number.',
+                'Row 2, salary: "12,abc" is not a number in a valid format.',
                 'Row 3, name: Name is required.',
             ],
             row_errors: [
@@ -238,7 +325,7 @@ test('skip_bad_rows flow posts normalized rows and renders honest imported/skipp
     assert.equal(body.salary_note, 'Initial import');
     assert.deepEqual(body.employees, [
         { name: 'Valid One', phone: '0911234567', salary: '12000' },
-        { name: 'Bad Salary', phone: '0922345678', salary: '12abc' },
+        { name: 'Bad Salary', phone: '0922345678', salary: '12,abc' },
         { name: '', phone: '0933456789', salary: '8000' },
     ]);
 
@@ -247,7 +334,7 @@ test('skip_bad_rows flow posts normalized rows and renders honest imported/skipp
     assert.equal(harness.getElement('import-summary').textContent, '1 imported, 2 skipped. Total basic salary: ETB 12000.00. You can now run payroll.');
     assert.equal(harness.getElement('import-warnings').style.display, 'block');
     assert.equal(harness.getElement('import-warning-count').textContent, '2 skipped row(s) need attention:');
-    assert.match(harness.getElement('import-warnings-list').innerHTML, /12abc/);
+    assert.match(harness.getElement('import-warnings-list').innerHTML, /12,abc/);
     assert.match(harness.getElement('import-warnings-list').innerHTML, /Name is required/);
     assert.equal(harness.getElement('salary_password').value, '');
     assert.equal(harness.getElement('skip-bad-rows-btn').textContent, 'Skip these rows and import the rest');
@@ -261,7 +348,7 @@ test('row-error response without skip shows zero imported and disables preview a
             skipped: 0,
             total_errors: 2,
             errors: [
-                'Row 2, salary: "12abc" is not a number.',
+                'Row 2, salary: "12,abc" is not a number in a valid format.',
                 'Row 3, name: Name is required.',
             ],
             row_errors: [

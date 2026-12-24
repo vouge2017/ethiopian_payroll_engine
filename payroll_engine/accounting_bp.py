@@ -27,6 +27,7 @@ from flask import Blueprint, Response, abort, flash, redirect, render_template, 
 from flask_login import login_required
 
 from payroll_engine.models import Company, Employee, PayrollRun, Payslip
+from payroll_engine.security import prevent_csv_injection
 from payroll_engine.shared import _company_id, role_required, tenant_get
 
 accounting_bp = Blueprint('accounting', __name__)
@@ -291,11 +292,11 @@ def _export_generic_csv(journal):
         if line['debit'] > 0 or line['credit'] > 0:
             writer.writerow(
                 [
-                    journal['date'],
-                    journal['reference'],
-                    line['account'],
-                    line['name'],
-                    f'Payroll {journal["period"]}',
+                    prevent_csv_injection(journal['date']),
+                    prevent_csv_injection(journal['reference']),
+                    prevent_csv_injection(line['account']),
+                    prevent_csv_injection(line['name']),
+                    prevent_csv_injection(f'Payroll {journal["period"]}'),
                     f'{line["debit"]:.2f}' if line['debit'] > 0 else '',
                     f'{line["credit"]:.2f}' if line['credit'] > 0 else '',
                     '',
@@ -312,9 +313,9 @@ def _export_generic_csv(journal):
     for entry in journal['entries']:
         writer.writerow(
             [
-                entry['employee_id'],
-                entry['employee_name'],
-                entry['department'],
+                prevent_csv_injection(entry['employee_id']),
+                prevent_csv_injection(entry['employee_name']),
+                prevent_csv_injection(entry['department']),
                 f'{entry["gross"]:.2f}',
                 f'{entry["tax"]:.2f}',
                 f'{entry["pension_employee"]:.2f}',
@@ -389,10 +390,10 @@ def _export_peachtree(journal):
         if line['debit'] > 0 or line['credit'] > 0:
             writer.writerow(
                 [
-                    journal['date'],
-                    journal['reference'],
-                    line['account'],
-                    line['name'],
+                    prevent_csv_injection(journal['date']),
+                    prevent_csv_injection(journal['reference']),
+                    prevent_csv_injection(line['account']),
+                    prevent_csv_injection(line['name']),
                     f'{line["debit"]:.2f}' if line['debit'] > 0 else '0.00',
                     f'{line["credit"]:.2f}' if line['credit'] > 0 else '0.00',
                 ]
@@ -436,11 +437,11 @@ def _export_xero(journal):
         if line['debit'] > 0 or line['credit'] > 0:
             writer.writerow(
                 [
-                    journal['date'],
-                    journal['reference'],
-                    line['account'],
-                    line['name'],
-                    f'Payroll {journal["period"]} — {journal["company"]}',
+                    prevent_csv_injection(journal['date']),
+                    prevent_csv_injection(journal['reference']),
+                    prevent_csv_injection(line['account']),
+                    prevent_csv_injection(line['name']),
+                    prevent_csv_injection(f'Payroll {journal["period"]} — {journal["company"]}'),
                     f'{line["debit"]:.2f}' if line['debit'] > 0 else '',
                     f'{line["credit"]:.2f}' if line['credit'] > 0 else '',
                     'Tax Exempt' if line['type'] in ('expense', 'asset') else 'No Tax',

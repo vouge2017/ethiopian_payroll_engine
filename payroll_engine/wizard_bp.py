@@ -22,11 +22,11 @@ from payroll_engine.shared import _company_id, role_required
 
 wizard_bp = Blueprint('wizard', __name__)
 
-EMPLOYEE_CSV_COLUMNS = ('name', 'phone', 'salary', 'tin', 'bank_or_telebirr')
+EMPLOYEE_CSV_COLUMNS = ('name', 'phone', 'salary')
 EMPLOYEE_CSV_TEMPLATE_ROWS = (
-    ('Abebe Kebede', '911234567', '8000', '1234567890', 'cbe:1000123456789'),
-    ('Tigist Hailu', '922345678', '12000', '', 'telebirr:912345678'),
-    ('Dawit Tesfaye', '933456789', '6000', '9876543210', ''),
+    ('Abebe Kebede', '911234567', '8000'),
+    ('Tigist Hailu', '922345678', '12000'),
+    ('Dawit Tesfaye', '933456789', '6000'),
 )
 
 
@@ -75,40 +75,27 @@ def _phone_key(phone):
     return normalized if is_valid else raw
 
 
-def _name_key(name):
-    """Return a case/whitespace-insensitive key for duplicate detection."""
-    if not isinstance(name, str):
-        return ''
-    return ' '.join(name.split()).casefold()
-
-
 def _existing_identity_index(company_id):
     rows = (
         Employee.query.filter_by(company_id=company_id, is_deleted=False)
-        .with_entities(Employee.name, Employee.phone, Employee.tin)
+        .with_entities(Employee.name, Employee.phone)
         .all()
     )
-    index = {'phones': {}, 'tins': {}, 'names': {}}
-    for name, phone, tin in rows:
+    index = {'phones': {}}
+    for name, phone in rows:
         label = name or 'existing employee'
         phone_key = _phone_key(phone)
-        name_key = _name_key(name)
-        tin_key = str(tin).strip() if tin not in (None, '') else None
         if phone_key:
             index['phones'][phone_key] = label
-        if tin_key:
-            index['tins'][tin_key] = label
-        if name_key:
-            index['names'].setdefault(name_key, set()).add(phone_key)
     return index
 
 
 def _batch_identity_index():
-    return {'phones': {}, 'tins': {}, 'names': {}}
+    return {'phones': {}}
 
 
 def _duplicate_error(row, existing, batch):
-    """Return a row error if the row duplicates an existing/batch employee."""
+    """Return a row error if the row's phone duplicates an existing/batch employee."""
     row_number = row['row']
     phone_key = row['phone_key']
     if phone_key and phone_key in existing['phones']:
@@ -124,41 +111,6 @@ def _duplicate_error(row, existing, batch):
             'phone',
             f'Duplicate phone number {row["phone"]} also appears on row {batch["phones"][phone_key]}.',
         )
-
-    tin = row['tin']
-    if tin and tin in existing['tins']:
-        return _row_error(
-            row_number,
-            'tin',
-            f'Duplicate TIN {tin} matches existing employee "{existing["tins"][tin]}".',
-        )
-    if tin and tin in batch['tins']:
-        return _row_error(
-            row_number,
-            'tin',
-            f'Duplicate TIN {tin} also appears on row {batch["tins"][tin]}.',
-        )
-
-    name_key = row['name_key']
-    if name_key:
-        existing_phones = existing['names'].get(name_key, set())
-        if existing_phones and (phone_key is None or None in existing_phones or phone_key in existing_phones):
-            return _row_error(
-                row_number,
-                'name',
-                f'Duplicate employee name "{row["name"]}" matches an existing employee. '
-                'Add a different phone number or remove the duplicate row.',
-            )
-        batch_matches = batch['names'].get(name_key, {})
-        if batch_matches and (phone_key is None or None in batch_matches or phone_key in batch_matches):
-            first_row = batch_matches.get(phone_key)
-            if first_row is None:
-                first_row = batch_matches.get(None, min(batch_matches.values()))
-            return _row_error(
-                row_number,
-                'name',
-                f'Duplicate employee name "{row["name"]}" also appears on row {first_row}.',
-            )
     return None
 
 
@@ -166,10 +118,6 @@ def _register_batch_identity(row, batch):
     phone_key = row['phone_key']
     if phone_key:
         batch['phones'][phone_key] = row['row']
-    if row['tin']:
-        batch['tins'][row['tin']] = row['row']
-    if row['name_key']:
-        batch['names'].setdefault(row['name_key'], {})[phone_key] = row['row']
 
 
 def _validate_row(index, emp_data):
@@ -215,47 +163,6 @@ def _validate_row(index, emp_data):
             )
         phone = normalized_phone
 
-    tin_raw = emp_data.get('tin')
-    tin = None
-    if tin_raw is not None:
-        if isinstance(tin_raw, str):
-            tin = tin_raw.strip()
-        elif isinstance(tin_raw, (int, float)) and not isinstance(tin_raw, bool):
-            tin = str(tin_raw).strip()
-        else:
-            return None, _row_error(row_number, 'tin', 'TIN must be 9 or 10 digits.')
-        if tin:
-            if not tin.isdigit():
-                return None, _row_error(row_number, 'tin', 'TIN must contain only digits.')
-            if len(tin) not in (9, 10):
-                return None, _row_error(
-                    row_number,
-                    'tin',
-                    f'TIN must be 9 or 10 digits (got {len(tin)}).',
-                )
-        else:
-            tin = None
-
-    bank_raw = emp_data.get('bank_or_telebirr')
-    bank_or_telebirr = ''
-    if bank_raw is not None:
-        if isinstance(bank_raw, str):
-            bank_or_telebirr = bank_raw.strip()
-        elif isinstance(bank_raw, (int, float)) and not isinstance(bank_raw, bool):
-            bank_or_telebirr = str(bank_raw).strip()
-        else:
-            return None, _row_error(
-                row_number,
-                'bank_or_telebirr',
-                'Bank or Telebirr details must be text.',
-            )
-        if len(bank_or_telebirr) > 100:
-            return None, _row_error(
-                row_number,
-                'bank_or_telebirr',
-                'Bank or Telebirr details must be 100 characters or fewer.',
-            )
-
     salary_raw = emp_data.get('salary', 0)
     try:
         salary = Decimal(str(salary_raw))
@@ -289,11 +196,8 @@ def _validate_row(index, emp_data):
     return {
         'row': row_number,
         'name': name,
-        'name_key': _name_key(name),
         'phone': phone,
         'phone_key': _phone_key(phone) if phone else None,
-        'tin': tin,
-        'bank_or_telebirr': bank_or_telebirr,
         'salary': salary,
     }, None
 
@@ -501,8 +405,6 @@ def quick_import():
             phone=row['phone'],
             basic_salary=row['salary'],
             allowances=Decimal('0'),
-            bank_or_telebirr=row['bank_or_telebirr'],
-            tin=row['tin'],
             company_id=company_id,
             employee_type='monthly',
         )

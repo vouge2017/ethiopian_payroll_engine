@@ -89,15 +89,13 @@ def test_employee_csv_template_download_and_page_button(app, company_user, clien
     assert 'employee_import_template.csv' in resp.headers.get('Content-Disposition', '')
 
     reader = csv.DictReader(io.StringIO(resp.data.decode('utf-8-sig')))
-    assert reader.fieldnames == ['name', 'phone', 'salary', 'tin', 'bank_or_telebirr']
+    assert reader.fieldnames == ['name', 'phone', 'salary']
     rows = list(reader)
     assert 2 <= len(rows) <= 3
     assert all(row['name'] and row['phone'] and row['salary'] for row in rows)
-    assert any(row['tin'] for row in rows)
-    assert any(row['bank_or_telebirr'] for row in rows)
 
 
-def test_clean_import_saves_optional_tin_and_bank(app, company_user, client):
+def test_clean_import_saves_name_phone_salary(app, company_user, client):
     login(client)
     resp = _import(
         client,
@@ -106,15 +104,11 @@ def test_clean_import_saves_optional_tin_and_bank(app, company_user, client):
                 'name': 'Aster One',
                 'phone': '0911234567',
                 'salary': '12000.50',
-                'tin': '1234567890',
-                'bank_or_telebirr': 'cbe:1000123456789',
             },
             {
                 'name': 'Bekele Two',
                 'phone': '922345678',
                 'salary': '8000',
-                'tin': '',
-                'bank_or_telebirr': '',
             },
         ],
     )
@@ -131,11 +125,7 @@ def test_clean_import_saves_optional_tin_and_bank(app, company_user, client):
     employees = _employees(app, company_user[0])
     assert [emp.name for emp in employees] == ['Aster One', 'Bekele Two']
     assert employees[0].phone == '911234567'
-    assert employees[0].tin == '1234567890'
-    assert employees[0].bank_or_telebirr == 'cbe:1000123456789'
     assert employees[1].phone == '922345678'
-    assert employees[1].tin is None
-    assert employees[1].bank_or_telebirr == ''
 
 
 def test_mixed_rows_report_every_error_and_import_zero_by_default(app, company_user, client):
@@ -147,7 +137,6 @@ def test_mixed_rows_report_every_error_and_import_zero_by_default(app, company_u
             {'name': 'Bad Phone', 'phone': '12345', 'salary': 7000},
             {'name': 'Bad Salary', 'phone': '933456789', 'salary': 'abc'},
             {'name': '', 'phone': '944567890', 'salary': 5000},
-            {'name': 'Bad TIN', 'phone': '955678901', 'salary': 5000, 'tin': '12AB'},
         ],
     )
 
@@ -156,11 +145,11 @@ def test_mixed_rows_report_every_error_and_import_zero_by_default(app, company_u
     assert data['status'] == 'error'
     assert data['imported'] == 0
     assert data['skipped'] == 0
-    assert data['total_errors'] == 4
-    assert len(data['errors']) == 4
-    assert len(data['row_errors']) == 4
-    assert [error['row'] for error in data['row_errors']] == [2, 3, 4, 5]
-    assert [error['column'] for error in data['row_errors']] == ['phone', 'salary', 'name', 'tin']
+    assert data['total_errors'] == 3
+    assert len(data['errors']) == 3
+    assert len(data['row_errors']) == 3
+    assert [error['row'] for error in data['row_errors']] == [2, 3, 4]
+    assert [error['column'] for error in data['row_errors']] == ['phone', 'salary', 'name']
     assert all(error['message'] for error in data['row_errors'])
     assert data['errors'][0].startswith('Row 2, phone:')
     assert 'not a valid phone' in data['errors'][0].lower()
@@ -220,6 +209,23 @@ def test_duplicate_employees_are_rejected_not_silently_created(app, company_user
     assert [emp.name for emp in _employees(app, company_user[0])] == ['Existing Person']
 
 
+def test_same_name_without_phone_is_not_a_duplicate(app, company_user, client):
+    login(client)
+    resp = _import(
+        client,
+        [
+            {'name': 'Same Name', 'salary': 5000},
+            {'name': 'Same Name', 'salary': 6000},
+        ],
+    )
+
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data['imported'] == 2
+    assert data['total_errors'] == 0
+    assert [emp.name for emp in _employees(app, company_user[0])] == ['Same Name', 'Same Name']
+
+
 def test_explicit_skip_bad_rows_reports_exact_imported_and_skipped(app, company_user, client):
     login(client)
     resp = _import(
@@ -259,8 +265,8 @@ def test_quick_start_parser_keeps_bad_rows_and_supports_optional_columns():
         Path(__file__).resolve().parents[1] / 'payroll_engine' / 'templates' / 'quick_start.html'
     ).read_text(encoding='utf-8')
 
-    assert 'bank_or_telebirr' in source
-    assert 'tin' in source
+    assert 'bank_or_telebirr' not in source
+    assert "read('tin')" not in source
     assert 'parseDelimitedRows' in source
     assert 'detectHeaderColumns' in source
     assert 'employees ready to import.' not in source

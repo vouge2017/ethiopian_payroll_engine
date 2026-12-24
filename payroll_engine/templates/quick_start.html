@@ -71,7 +71,7 @@
     <!-- Step 1: Paste Data -->
     <div id="step-1">
         <h1 class="onboarding-form-title">Add Your Employees</h1>
-        <p class="onboarding-form-subtitle">Paste your employee data from Excel, or upload a CSV file. You need at least <strong>Name</strong> and <strong>Salary</strong>. Optional columns: <strong>Phone</strong>, <strong>TIN</strong> and <strong>Bank or Telebirr</strong>.</p>
+        <p class="onboarding-form-subtitle">Paste your employee data from Excel, or upload a CSV file. You need at least <strong>Name</strong> and <strong>Salary</strong>. Optional column: <strong>Phone</strong>.</p>
 
         <div style="max-width: 672px;">
             <div class="onboarding-field">
@@ -94,7 +94,7 @@ Fatima Mohamed	0944567890	15000"
                         <i class="bi bi-download me-1"></i>Download CSV template
                     </a>
                 </div>
-                <span class="field-hint">Template columns: name, phone, salary, tin, bank_or_telebirr.</span>
+                <span class="field-hint">Template columns: name, phone, salary.</span>
             </div>
 
             <div class="onboarding-field">
@@ -133,8 +133,6 @@ Fatima Mohamed	0944567890	15000"
                             <th style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">Name</th>
                             <th style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">Phone</th>
                             <th style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">Salary (ETB)</th>
-                            <th style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">TIN</th>
-                            <th style="font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.05em;">Bank / Telebirr</th>
                         </tr>
                     </thead>
                     <tbody id="preview-body"></tbody>
@@ -310,8 +308,6 @@ const HEADER_ALIASES = {
     name: ['name', 'full_name', 'fullname', 'employee_name', 'employee'],
     phone: ['phone', 'phone_number', 'mobile', 'telephone'],
     salary: ['salary', 'basic_salary', 'basic', 'gross_salary'],
-    tin: ['tin', 'tax_id', 'tax_identification_number'],
-    bank_or_telebirr: ['bank_or_telebirr', 'bank_or_telebirr_details', 'bank_account', 'bank', 'telebirr', 'bank_telebirr'],
 };
 
 function normalizeHeader(value) {
@@ -338,21 +334,17 @@ function detectHeaderColumns(row) {
         name: found.name,
         phone: found.phone === undefined ? null : found.phone,
         salary: found.salary,
-        tin: found.tin === undefined ? null : found.tin,
-        bank_or_telebirr: found.bank_or_telebirr === undefined ? null : found.bank_or_telebirr,
     };
 }
 
 function defaultColumns(columnCount) {
     if (columnCount <= 2) {
-        return { name: 0, phone: null, salary: 1, tin: null, bank_or_telebirr: null };
+        return { name: 0, phone: null, salary: 1 };
     }
     return {
         name: 0,
         phone: 1,
         salary: 2,
-        tin: columnCount > 3 ? 3 : null,
-        bank_or_telebirr: columnCount > 4 ? 4 : null,
     };
 }
 
@@ -430,12 +422,6 @@ function previewRowErrors(employees) {
         }
         const phoneError = previewPhoneError(emp.phone);
         if (phoneError) errors.push(`Row ${rowNumber}, phone: ${phoneError}`);
-        if (emp.tin && !/^\d{9,10}$/.test(emp.tin)) {
-            errors.push(`Row ${rowNumber}, tin: TIN must be 9 or 10 digits.`);
-        }
-        if (emp.bank_or_telebirr && emp.bank_or_telebirr.length > 100) {
-            errors.push(`Row ${rowNumber}, bank_or_telebirr: Bank or Telebirr details must be 100 characters or fewer.`);
-        }
     });
     return errors;
 }
@@ -473,8 +459,6 @@ function parseDataFromText(rawText) {
             name: read('name'),
             phone: read('phone'),
             salary: read('salary'),
-            tin: read('tin'),
-            bank_or_telebirr: read('bank_or_telebirr'),
         };
     });
     const errors = previewRowErrors(parsedEmployees);
@@ -489,8 +473,6 @@ function parseDataFromText(rawText) {
             emp.name || '—',
             emp.phone || '—',
             emp.salary || '—',
-            emp.tin || '—',
-            emp.bank_or_telebirr || '—',
         ].forEach(value => {
             const cell = document.createElement('td');
             cell.textContent = String(value);

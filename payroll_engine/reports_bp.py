@@ -10,6 +10,7 @@ from flask_login import current_user, login_required
 from payroll_engine import db
 from payroll_engine.compliance import compute_compliance_score, get_status_message
 from payroll_engine.models import AuditLog, Employee, PayrollRun
+from payroll_engine.security import prevent_csv_injection
 from payroll_engine.shared import _company_id, create_audit_log, role_required
 
 reports_bp = Blueprint('reports', __name__)
@@ -422,9 +423,23 @@ def export_leave_balances():
         balances = LeaveBalance.query.filter_by(employee_id=emp.id, company_id=_company_id()).all()
         if balances:
             for b in balances:
-                writer.writerow([emp.employee_id, emp.name, b.leave_type, str(b.balance)])
+                writer.writerow(
+                    [
+                        prevent_csv_injection(emp.employee_id or ''),
+                        prevent_csv_injection(emp.name or ''),
+                        prevent_csv_injection(b.leave_type or ''),
+                        str(b.remaining),
+                    ]
+                )
         else:
-            writer.writerow([emp.employee_id, emp.name, 'N/A', '0'])
+            writer.writerow(
+                [
+                    prevent_csv_injection(emp.employee_id or ''),
+                    prevent_csv_injection(emp.name or ''),
+                    'N/A',
+                    '0',
+                ]
+            )
 
     output.seek(0)
     return send_file(
@@ -456,10 +471,10 @@ def export_audit_log():
     for log in logs:
         writer.writerow(
             [
-                log.timestamp.isoformat() if log.timestamp else '',
+                prevent_csv_injection(log.timestamp.isoformat() if log.timestamp else ''),
                 log.user_id,
-                log.action,
-                str(log.details) if log.details else '',
+                prevent_csv_injection(log.action or ''),
+                prevent_csv_injection(str(log.details) if log.details else ''),
             ]
         )
 
@@ -753,7 +768,7 @@ def export_analytics():
             avg = (d['gross'] / d['count']).quantize(Q, rounding=ROUND_HALF_UP) if d['count'] else Decimal('0.00')
             writer.writerow(
                 [
-                    dept,
+                    prevent_csv_injection(dept),
                     d['count'],
                     f'{d["gross"]:.2f}',
                     f'{d["tax"]:.2f}',
@@ -789,7 +804,7 @@ def export_analytics():
             d = overtime_by_month[month_key]
             hours = d['hours']
             status = 'Over limit' if hours > 100 else 'Near limit' if hours > 80 else 'OK'
-            writer.writerow([month_key, len(d['employees']), f'{hours:.1f}', status])
+            writer.writerow([prevent_csv_injection(month_key), len(d['employees']), f'{hours:.1f}', status])
 
     writer.writerow([])
 
@@ -813,7 +828,14 @@ def export_analytics():
         for emp in sorted(employees, key=lambda e: e.name):
             taken = leave_days.get(emp.id, 0)
             bal = balance_map.get(emp.id, 0)
-            writer.writerow([emp.name, emp.department or 'Unassigned', taken, bal])
+            writer.writerow(
+                [
+                    prevent_csv_injection(emp.name or ''),
+                    prevent_csv_injection(emp.department or 'Unassigned'),
+                    taken,
+                    bal,
+                ]
+            )
 
     output.seek(0)
     return send_file(

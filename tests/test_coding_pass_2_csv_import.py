@@ -304,9 +304,7 @@ def test_malformed_comma_salaries_are_rejected_with_zero_saved(app, company_user
     assert _employees(app, company_user[0]) == []
 
 
-def test_malformed_comma_salary_blocks_whole_import_and_skip_never_saves_wrong_amount(
-    app, company_user, client
-):
+def test_malformed_comma_salary_blocks_whole_import_and_skip_never_saves_wrong_amount(app, company_user, client):
     login(client)
     rows = [
         {'name': 'Valid Person', 'phone': '911234567', 'salary': '12,000'},
@@ -358,9 +356,9 @@ def test_quick_start_malformed_csv_fails_before_preview_and_saving_in_node():
 
 
 def test_quick_start_parser_keeps_bad_rows_and_supports_optional_columns():
-    source = (
-        Path(__file__).resolve().parents[1] / 'payroll_engine' / 'templates' / 'quick_start.html'
-    ).read_text(encoding='utf-8')
+    source = (Path(__file__).resolve().parents[1] / 'payroll_engine' / 'templates' / 'quick_start.html').read_text(
+        encoding='utf-8'
+    )
 
     assert 'bank_or_telebirr' not in source
     assert "read('tin')" not in source

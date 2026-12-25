@@ -346,8 +346,7 @@ def quick_import():
         return jsonify(
             _error_payload(
                 errors,
-                f'No employees were imported. 0 imported, {len(errors)} skipped. '
-                f'All {len(errors)} row(s) had errors.',
+                f'No employees were imported. 0 imported, {len(errors)} skipped. All {len(errors)} row(s) had errors.',
                 skipped=len(errors) if skip_bad_rows else 0,
             )
         ), 422

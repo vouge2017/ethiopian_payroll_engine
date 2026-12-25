@@ -352,15 +352,29 @@ function detectHeaderColumns(row) {
     };
 }
 
+const SALARY_QUOTE_GUIDANCE = 'Quote comma salaries like "12,000" or write them as 12000.';
+const EXTRA_COLUMN_GUIDANCE = `Extra columns are not allowed. ${SALARY_QUOTE_GUIDANCE}`;
+
+function malformedColumnCountError(rowNumber, actual, expected) {
+    const message = `Malformed CSV: row ${rowNumber} has ${actual} column(s), expected ${expected}.`;
+    return actual > expected ? `${message} ${EXTRA_COLUMN_GUIDANCE}` : message;
+}
+
 function defaultColumns(columnCount) {
-    if (columnCount <= 2) {
+    if (columnCount === 2) {
         return { name: 0, phone: null, salary: 1 };
     }
-    return {
-        name: 0,
-        phone: 1,
-        salary: 2,
-    };
+    if (columnCount === 3) {
+        return {
+            name: 0,
+            phone: 1,
+            salary: 2,
+        };
+    }
+    const guidance = columnCount > 3 ? EXTRA_COLUMN_GUIDANCE : SALARY_QUOTE_GUIDANCE;
+    throw new Error(
+        `Malformed CSV: headerless row 1 has ${columnCount} column(s); expected 2 (Name, Salary) or 3 (Name, Phone, Salary). ${guidance}`
+    );
 }
 
 function parseDelimitedRows(rawText, separator) {
@@ -381,9 +395,7 @@ function parseDelimitedRows(rawText, separator) {
             if (expectedColumnCount === null) {
                 expectedColumnCount = row.length;
             } else if (row.length !== expectedColumnCount) {
-                throw new Error(
-                    `Malformed CSV: row ${currentRowNumber} has ${row.length} column(s), expected ${expectedColumnCount}.`
-                );
+                throw new Error(malformedColumnCountError(currentRowNumber, row.length, expectedColumnCount));
             }
             rows.push(row.map(value => value.trim()));
         }
@@ -490,27 +502,49 @@ function previewRowErrors(employees) {
     return errors;
 }
 
+function clearPreviewState() {
+    parsedEmployees = [];
+    const tbody = document.getElementById('preview-body');
+    if (tbody) tbody.replaceChildren();
+    const actions = document.getElementById('preview-actions');
+    if (actions) actions.style.display = 'none';
+    const step2 = document.getElementById('step-2');
+    if (step2) step2.style.display = 'none';
+}
+
 function parseDataFromText(rawText) {
     const sep = getSeparator();
-    parsedEmployees = [];
-    let allRows;
+    clearPreviewState();
+    let columns;
+    let dataRows;
     try {
-        allRows = parseDelimitedRows(rawText, sep);
+        const allRows = parseDelimitedRows(rawText, sep);
+        if (allRows.length === 0) {
+            alert('Please paste your employee data or upload a CSV file.');
+            return false;
+        }
+
+        const headerColumns = detectHeaderColumns(allRows[0]);
+        if (headerColumns) {
+            const expected = Math.max(
+                headerColumns.name,
+                headerColumns.salary,
+                headerColumns.phone === null ? 0 : headerColumns.phone
+            ) + 1;
+            if (allRows[0].length > expected) {
+                throw new Error(
+                    `Malformed CSV: row 1 has ${allRows[0].length} column(s), expected ${expected}. ${EXTRA_COLUMN_GUIDANCE}`
+                );
+            }
+            columns = headerColumns;
+            dataRows = allRows.slice(1);
+        } else {
+            columns = defaultColumns(allRows[0].length || 0);
+            dataRows = allRows;
+        }
     } catch (error) {
         alert(error.message || 'Malformed CSV. Fix the file and try again.');
         return false;
-    }
-    if (allRows.length === 0) {
-        alert('Please paste your employee data or upload a CSV file.');
-        return false;
-    }
-
-    let columns = detectHeaderColumns(allRows[0]);
-    let dataRows = allRows;
-    if (columns) {
-        dataRows = allRows.slice(1);
-    } else {
-        columns = defaultColumns(allRows[0].length || 0);
     }
     if (dataRows.length === 0) {
         alert('No employee rows found below the header.');

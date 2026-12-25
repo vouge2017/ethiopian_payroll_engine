@@ -353,6 +353,8 @@ def test_quick_start_malformed_csv_fails_before_preview_and_saving_in_node():
     assert result.returncode == 0, f'Node tests failed\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}'
     assert 'unclosed quote fails clearly before preview' in result.stdout
     assert 'mismatched CSV column counts fail clearly before preview' in result.stdout
+    assert 'headerless unquoted comma salary stops immediately' in result.stdout
+    assert 'headered unquoted comma salary and unmapped header columns stop before preview' in result.stdout
 
 
 def test_quick_start_parser_keeps_bad_rows_and_supports_optional_columns():

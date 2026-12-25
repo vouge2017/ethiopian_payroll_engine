@@ -276,9 +276,126 @@ test('mismatched CSV column counts fail clearly before preview', () => {
 
     assert.equal(extraColumn.run(`parseDataFromText(${JSON.stringify(extraCsv)})`), false);
     assert.equal(extraColumn.alerts.length, 1);
-    assert.match(extraColumn.alerts[0], /^Malformed CSV: row 3 has 4 column\(s\), expected 3\.$/);
+    assert.match(
+        extraColumn.alerts[0],
+        /^Malformed CSV: row 3 has 4 column\(s\), expected 3\. Extra columns are not allowed\. Quote comma salaries like "12,000" or write them as 12000\.$/
+    );
     assert.deepEqual(readJson(extraColumn.run, 'parsedEmployees'), []);
     assert.equal(extraColumn.getElement('preview-body').children.length, 0);
+});
+
+test('headerless unquoted comma salary stops immediately and explains the extra column', async () => {
+    const harness = createHarness();
+    harness.getElement('sep-comma').checked = true;
+    const csv = 'Almaz Abebe,0911300001,12,000\n';
+
+    assert.equal(harness.run(`parseDataFromText(${JSON.stringify(csv)})`), false);
+
+    assert.equal(harness.alerts.length, 1);
+    assert.match(harness.alerts[0], /headerless row 1 has 4 column\(s\)/);
+    assert.match(harness.alerts[0], /expected 2 \(Name, Salary\) or 3 \(Name, Phone, Salary\)/);
+    assert.match(harness.alerts[0], /Extra columns are not allowed/);
+    assert.match(harness.alerts[0], /Quote comma salaries like "12,000" or write them as 12000/);
+    assert.deepEqual(readJson(harness.run, 'parsedEmployees'), []);
+    assert.equal(harness.getElement('preview-body').children.length, 0);
+    assert.equal(harness.getElement('preview-actions').style.display, 'none');
+    assert.notEqual(harness.getElement('step-2').style.display, 'block');
+
+    await harness.run('importEmployees(false)');
+    await harness.run('importEmployees(true)');
+    assert.equal(harness.fetchCalls.length, 0);
+});
+
+test('headerless multi-row files with an unquoted comma salary stop before preview', async () => {
+    const allFourColumns = createHarness();
+    allFourColumns.getElement('sep-comma').checked = true;
+    const badAllRows =
+        'Almaz Abebe,0911300001,12,000\n' +
+        'Dawit Tesfaye,0922345678,8000,extra\n';
+
+    assert.equal(allFourColumns.run(`parseDataFromText(${JSON.stringify(badAllRows)})`), false);
+    assert.equal(allFourColumns.alerts.length, 1);
+    assert.match(allFourColumns.alerts[0], /headerless row 1 has 4 column\(s\)/);
+    assert.match(allFourColumns.alerts[0], /Extra columns are not allowed/);
+    assert.deepEqual(readJson(allFourColumns.run, 'parsedEmployees'), []);
+    assert.equal(allFourColumns.getElement('preview-body').children.length, 0);
+
+    await allFourColumns.run('importEmployees(true)');
+    assert.equal(allFourColumns.fetchCalls.length, 0);
+
+    const brokenLaterRow = createHarness();
+    brokenLaterRow.getElement('sep-comma').checked = true;
+    const badLaterRow =
+        'Almaz Abebe,0911300001,12000\n' +
+        'Dawit Tesfaye,0922345678,12,000\n';
+
+    assert.equal(brokenLaterRow.run(`parseDataFromText(${JSON.stringify(badLaterRow)})`), false);
+    assert.equal(brokenLaterRow.alerts.length, 1);
+    assert.match(brokenLaterRow.alerts[0], /^Malformed CSV: row 2 has 4 column\(s\), expected 3\./);
+    assert.match(brokenLaterRow.alerts[0], /Extra columns are not allowed/);
+    assert.deepEqual(readJson(brokenLaterRow.run, 'parsedEmployees'), []);
+    assert.equal(brokenLaterRow.getElement('preview-body').children.length, 0);
+
+    await brokenLaterRow.run('importEmployees(false)');
+    assert.equal(brokenLaterRow.fetchCalls.length, 0);
+});
+
+test('headered unquoted comma salary and unmapped header columns stop before preview', async () => {
+    const headered = createHarness();
+    headered.getElement('sep-comma').checked = true;
+    const csv = 'name,phone,salary\nAlmaz,0911300001,12,000\n';
+
+    assert.equal(headered.run(`parseDataFromText(${JSON.stringify(csv)})`), false);
+    assert.equal(headered.alerts.length, 1);
+    assert.match(headered.alerts[0], /^Malformed CSV: row 2 has 4 column\(s\), expected 3\./);
+    assert.match(headered.alerts[0], /Extra columns are not allowed/);
+    assert.match(headered.alerts[0], /Quote comma salaries like "12,000" or write them as 12000/);
+    assert.deepEqual(readJson(headered.run, 'parsedEmployees'), []);
+    assert.equal(headered.getElement('preview-body').children.length, 0);
+
+    await headered.run('importEmployees(false)');
+    await headered.run('importEmployees(true)');
+    assert.equal(headered.fetchCalls.length, 0);
+
+    const extraHeader = createHarness();
+    extraHeader.getElement('sep-comma').checked = true;
+    const extraHeaderCsv = 'name,phone,salary,notes\nAlmaz,0911300001,12000,ok\n';
+
+    assert.equal(extraHeader.run(`parseDataFromText(${JSON.stringify(extraHeaderCsv)})`), false);
+    assert.equal(extraHeader.alerts.length, 1);
+    assert.match(extraHeader.alerts[0], /^Malformed CSV: row 1 has 4 column\(s\), expected 3\./);
+    assert.match(extraHeader.alerts[0], /Extra columns are not allowed/);
+    assert.deepEqual(readJson(extraHeader.run, 'parsedEmployees'), []);
+    assert.equal(extraHeader.getElement('preview-body').children.length, 0);
+
+    await extraHeader.run('importEmployees(true)');
+    assert.equal(extraHeader.fetchCalls.length, 0);
+});
+
+test('valid headerless 2-column, 3-column and quoted comma salaries still import cleanly', () => {
+    const twoColumns = createHarness();
+    twoColumns.getElement('sep-comma').checked = true;
+    const twoCsv = 'Almaz Abebe,"12,000"\nTigist Hailu,12000.50\n';
+
+    assert.equal(twoColumns.run(`parseDataFromText(${JSON.stringify(twoCsv)})`), true);
+    assert.deepEqual(readJson(twoColumns.run, 'parsedEmployees'), [
+        { name: 'Almaz Abebe', phone: '', salary: '12000' },
+        { name: 'Tigist Hailu', phone: '', salary: '12000.50' },
+    ]);
+    assert.equal(twoColumns.getElement('preview-errors').style.display, 'none');
+    assert.equal(twoColumns.getElement('preview-body').children.length, 2);
+
+    const threeColumns = createHarness();
+    threeColumns.getElement('sep-comma').checked = true;
+    const threeCsv = 'Almaz Abebe,0911300001,"12,000"\nTigist Hailu,0922345678,12000\n';
+
+    assert.equal(threeColumns.run(`parseDataFromText(${JSON.stringify(threeCsv)})`), true);
+    assert.deepEqual(readJson(threeColumns.run, 'parsedEmployees'), [
+        { name: 'Almaz Abebe', phone: '0911300001', salary: '12000' },
+        { name: 'Tigist Hailu', phone: '0922345678', salary: '12000' },
+    ]);
+    assert.equal(threeColumns.getElement('preview-errors').style.display, 'none');
+    assert.equal(threeColumns.getElement('preview-body').children.length, 2);
 });
 
 test('skip_bad_rows flow posts normalized rows and renders honest imported/skipped counts', async () => {

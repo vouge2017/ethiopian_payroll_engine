@@ -119,19 +119,19 @@ def test_import_accepts_leading_zero_phone(app, company_user, client):
         assert emp.phone == '911234567'
 
 
-def test_import_invalid_phone_imports_without_phone_and_warns(app, company_user, client):
-    """An unusable phone must not block the row: import without phone + warning."""
+def test_import_invalid_phone_is_row_error_and_imports_nothing(app, company_user, client):
+    """An invalid phone blocks the row by default; nothing is saved silently."""
     login(client)
     resp = _import(client, [{'name': 'Bethlehem Girma', 'phone': '12345', 'salary': 8000}])
-    assert resp.status_code == 200
+    assert resp.status_code == 422
     data = resp.get_json()
-    assert data['status'] == 'ok'
-    assert data['imported'] == 1
-    assert data['total_warnings'] == 1
-    assert 'phone' in data['warnings'][0]
+    assert data['status'] == 'error'
+    assert data['imported'] == 0
+    assert data['total_errors'] == 1
+    assert data['row_errors'][0]['column'] == 'phone'
+    assert 'phone' in data['errors'][0].lower()
     with app.app_context():
-        emp = Employee.query.filter_by(company_id=company_user[0]).one()
-        assert emp.phone is None
+        assert Employee.query.filter_by(company_id=company_user[0]).count() == 0
 
 
 def test_import_ids_skip_soft_deleted(app, company_user, client):

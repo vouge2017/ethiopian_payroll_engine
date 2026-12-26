@@ -5,7 +5,7 @@ Routes in main.py delegate to this module so they stay thin.
 
 import math
 import os
-from datetime import date
+from datetime import date, datetime
 
 from payroll_engine.payroll import calculate_payroll
 from payroll_engine.tax import calculate_tax_breakdown
@@ -128,6 +128,13 @@ def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
                 continue
             result = calculate_payroll(basic, allow)
             tax_bd = calculate_tax_breakdown(result['taxable'])
+            raw_start_date = row.get('start_date')
+            if isinstance(raw_start_date, datetime):
+                start_date_value = raw_start_date.date().isoformat()
+            elif isinstance(raw_start_date, date):
+                start_date_value = raw_start_date.isoformat()
+            else:
+                start_date_value = str(raw_start_date or '').strip()
             employees_data.append(
                 {
                     'id': str(row.get('employee_id', '')).strip(),
@@ -135,7 +142,7 @@ def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
                     'phone': str(row.get('phone', '')).strip(),
                     'department': str(row.get('department', '')).strip(),
                     'position': str(row.get('position', '')).strip(),
-                    'start_date': str(row.get('start_date', '')).strip(),
+                    'start_date': start_date_value,
                     'basic': basic,
                     'allowances': allow,
                     'gross': result['gross'],
@@ -324,6 +331,11 @@ def create_payroll_run(company_id: int, employees_data: list, validation_results
     """
     from payroll_engine import db
     from payroll_engine.models import PayrollDraft, PayrollRun, PayrollValidationResult
+    from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
+
+    employees_data, excluded = partition_rows(employees_data, company_id, date.today())
+    if not employees_data:
+        raise ValueError(no_eligible_message(excluded))
 
     try:
         run = PayrollRun(
@@ -364,6 +376,7 @@ def create_payroll_run(company_id: int, employees_data: list, validation_results
     return {
         'run_id': run.id,
         'employees_data': employees_data,
+        'excluded_employees': excluded,
         'validation_results': validation_results,
         'total_gross': total_gross,
         'total_tax': total_tax,

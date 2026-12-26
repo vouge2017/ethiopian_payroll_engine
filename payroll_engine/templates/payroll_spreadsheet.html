@@ -15,6 +15,17 @@
   {{ monthly.period(period_start) }}
   {{ monthly.steps(1) }}
   {% if review_error %}<div class="alert alert-warning" role="alert">{{ review_error }}</div>{% endif %}
+  {% if excluded_employees %}
+  <div class="alert alert-warning" role="alert">
+    <h2 class="h5 mb-2">Employees not included in this payroll period</h2>
+    <p class="small mb-2">These employees start after the last day of this pay period, so they are not paid in this run.</p>
+    <ul class="mb-0">
+      {% for excluded in excluded_employees %}
+      <li><strong>{{ excluded.name }}</strong> ({{ excluded.employee_id }}) — {{ excluded.reason }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% endif %}
   {% if rows %}
   {{ monthly.totals(rows|length, total_gross, total_tax, total_net, 'Estimated net pay', 'saved-estimates') }}
   <div class="monthly-toolbar"><h2>This month’s inputs</h2><span id="worksheet-state" role="status">Saved inputs · estimates shown below</span></div>

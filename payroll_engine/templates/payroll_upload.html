@@ -169,6 +169,12 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
             <span id="pv-errors-text"></span>
         </div>
 
+        <!-- Employees excluded by start date -->
+        <div id="pv-excluded" class="alert alert-warning d-none mb-4" role="alert">
+            <strong>Employees not included in this payroll period</strong>
+            <ul class="mb-0 mt-2" id="pv-excluded-list"></ul>
+        </div>
+
         <!-- Source Info -->
         <div class="d-flex justify-content-between align-items-center mb-3">
             <div>
@@ -225,6 +231,10 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
 <!-- ═══════════════════════════════════════════════════════════════ -->
 <div id="step-validate" class="wizard-panel d-none">
     <div class="p-4 p-md-5">
+        <div id="vr-excluded" class="alert alert-warning d-none mb-4" role="alert">
+            <strong>Employees not included in this payroll period</strong>
+            <ul class="mb-0 mt-2" id="vr-excluded-list"></ul>
+        </div>
         <!-- Validation Summary -->
         <div class="row g-3 mb-4">
             <div class="col-6 col-md-3">
@@ -507,6 +517,7 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
                 filename: 'Last Payroll (' + data.run_reference + ', ' + data.period + ')',
                 employee_count: employees.length,
                 employees: employees,
+                excluded_employees: data.excluded_employees || [],
                 row_errors: [],
                 totals: data.totals || { gross: 0, tax: 0, pension: 0, net: 0 },
                 preview_token: data.preview_token || null,
@@ -552,6 +563,22 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
             document.getElementById('pv-errors').classList.add('d-none');
         }
 
+        // Employees excluded because their start date is after the pay period
+        const excluded = data.excluded_employees || [];
+        const excludedBox = document.getElementById('pv-excluded');
+        const excludedList = document.getElementById('pv-excluded-list');
+        excludedList.innerHTML = '';
+        if (excluded.length > 0) {
+            excluded.forEach(item => {
+                const li = document.createElement('li');
+                li.innerHTML = '<strong>' + esc(item.name) + '</strong> (' + esc(item.employee_id) + ') — ' + esc(item.reason);
+                excludedList.appendChild(li);
+            });
+            excludedBox.classList.remove('d-none');
+        } else {
+            excludedBox.classList.add('d-none');
+        }
+
         // Table
         const tbody = document.getElementById('pv-tbody');
         tbody.innerHTML = '';
@@ -585,6 +612,7 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
 
         document.getElementById('vr-loading').classList.remove('d-none');
         document.getElementById('vr-actions').classList.add('d-none');
+        document.getElementById('vr-excluded').classList.add('d-none');
         ['vr-blocks-section', 'vr-flags-section', 'vr-warns-section'].forEach(id => {
             document.getElementById(id).classList.add('d-none');
         });
@@ -631,6 +659,20 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
 
             validationData = data;
             runId = data.run_id;
+
+            // Show all employees left out of this payroll period (preview + newly stale)
+            const allExcluded = (previewData.excluded_employees || []).concat(data.excluded_employees || []);
+            const vrExcluded = document.getElementById('vr-excluded');
+            const vrExcludedList = document.getElementById('vr-excluded-list');
+            vrExcludedList.innerHTML = '';
+            if (allExcluded.length > 0) {
+                allExcluded.forEach(item => {
+                    const li = document.createElement('li');
+                    li.innerHTML = '<strong>' + esc(item.name) + '</strong> (' + esc(item.employee_id) + ') — ' + esc(item.reason);
+                    vrExcludedList.appendChild(li);
+                });
+                vrExcluded.classList.remove('d-none');
+            }
 
             const s = data.summary;
 

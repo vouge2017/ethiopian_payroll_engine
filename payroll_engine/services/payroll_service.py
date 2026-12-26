@@ -469,6 +469,23 @@ def process_payroll(
         )
         emp_by_eid = {e.employee_id: e for e in existing_emps}
 
+        from payroll_engine.services.start_date_eligibility import partition_rows_for_saved
+
+        approval_period_end = run.run_date or date.today()
+        _eligible_rows, stale_rows = partition_rows_for_saved(employees_data, existing_emps, approval_period_end)
+        if stale_rows:
+            reasons = ' '.join(entry['reason'] for entry in stale_rows)
+            db.session.rollback()
+            return ApprovalResult(
+                success=False,
+                message=(
+                    f'Payroll approval is blocked because the prepared payroll includes employees who are no longer '
+                    f'eligible: {reasons} Return to payroll preparation and prepare the review again. '
+                    'No payslips or balances were changed.'
+                ),
+                redirect_to='detail',
+            )
+
         # The spreadsheet approval path may auto-create employees that are not
         # on file yet. Check the whole set of new employees against the plan cap
         # before creating any of them.

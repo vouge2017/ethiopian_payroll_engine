@@ -19,6 +19,7 @@ os.environ.setdefault('DB_ENCRYPTION_KEY', '0' * 64)
 
 from payroll_engine import create_app, db
 from payroll_engine.models import (
+    AuditLog,
     Company,
     Employee,
     EmployeeDeduction,
@@ -30,6 +31,7 @@ from payroll_engine.models import (
     User,
     UserCompany,
 )
+from payroll_engine.services.start_date_eligibility import month_end
 
 RULES = {
     'brackets': [
@@ -46,6 +48,26 @@ RULES = {
 PASSWORD = 'Test1234!'
 WORKSHEET_MONTH = date(2026, 11, 1)
 WORKSHEET_END = date(2026, 11, 30)
+FROZEN_TODAY = date(2026, 12, 26)
+
+
+class _Dec26Date(date):
+    @classmethod
+    def today(cls):
+        return FROZEN_TODAY
+
+
+@pytest.fixture
+def frozen_dec_26(monkeypatch):
+    for target in (
+        'payroll_engine.payroll_bp.date',
+        'payroll_engine.services.payroll_workflow.date',
+        'payroll_engine.services.payroll_service.date',
+        'payroll_engine.services.proactive.date',
+        'payroll_engine.validation.date',
+    ):
+        monkeypatch.setattr(target, _Dec26Date)
+    return FROZEN_TODAY
 
 
 @pytest.fixture
@@ -225,7 +247,10 @@ def test_worksheet_no_eligible_employees_shows_message_and_saves_no_run(app):
 def test_upload_preview_checks_saved_and_file_start_dates(app):
     company_id, user_id = _seed_company(app)
     today = date.today()
-    _add_employee(app, company_id, 'FUT-SAVED', 'Synthetic Saved Future', start_date=today + timedelta(days=10))
+    period_end = month_end(today)
+    saved_future = period_end + timedelta(days=10)
+    file_future = period_end + timedelta(days=5)
+    _add_employee(app, company_id, 'FUT-SAVED', 'Synthetic Saved Future', start_date=saved_future)
     _add_employee(app, company_id, 'FUT-FILE', 'Synthetic File Future', start_date=None)
     _add_employee(app, company_id, 'OK-TODAY', 'Synthetic Starts Today', start_date=today)
     _add_employee(app, company_id, 'OK-NONE', 'Synthetic Missing Start', start_date=None)
@@ -244,7 +269,7 @@ def test_upload_preview_checks_saved_and_file_start_dates(app):
                 'name': 'Synthetic File Future',
                 'basic_salary': '9000',
                 'allowances': '0',
-                'start_date': (today + timedelta(days=5)).isoformat(),
+                'start_date': file_future.isoformat(),
             },
             {
                 'employee_id': 'OK-TODAY',
@@ -273,7 +298,7 @@ def test_upload_preview_checks_saved_and_file_start_dates(app):
     assert set(excluded) == {'FUT-SAVED', 'FUT-FILE'}
     assert 'after' in excluded['FUT-SAVED']['reason'].lower()
     assert 'Synthetic Saved Future' in excluded['FUT-SAVED']['reason']
-    assert (today + timedelta(days=5)).isoformat() in excluded['FUT-FILE']['reason']
+    assert file_future.isoformat() in excluded['FUT-FILE']['reason']
 
     validation = client.post('/payroll/api/validate', data={'preview_token': data['preview_token']})
     validated = validation.get_json()
@@ -285,8 +310,10 @@ def test_upload_preview_checks_saved_and_file_start_dates(app):
 def test_upload_route_reports_excluded_and_saves_only_eligible(app):
     company_id, user_id = _seed_company(app)
     today = date.today()
+    period_end = month_end(today)
+    upload_future = period_end + timedelta(days=30)
     _add_employee(app, company_id, 'OK-UPLOAD', 'Synthetic Upload Eligible', start_date=today)
-    _add_employee(app, company_id, 'FUT-UPLOAD', 'Synthetic Upload Future', start_date=today + timedelta(days=30))
+    _add_employee(app, company_id, 'FUT-UPLOAD', 'Synthetic Upload Future', start_date=upload_future)
     payload = _csv(
         [
             {
@@ -314,7 +341,7 @@ def test_upload_route_reports_excluded_and_saves_only_eligible(app):
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     assert 'Synthetic Upload Future' in html
-    assert (today + timedelta(days=30)).isoformat() in html
+    assert upload_future.isoformat() in html
     with app.app_context():
         runs = PayrollRun.query.filter_by(company_id=company_id).all()
         assert len(runs) == 1
@@ -324,7 +351,7 @@ def test_upload_route_reports_excluded_and_saves_only_eligible(app):
 
 def test_upload_all_ineligible_saves_no_run(app):
     company_id, user_id = _seed_company(app)
-    future = date.today() + timedelta(days=20)
+    future = month_end(date.today()) + timedelta(days=20)
     _add_employee(app, company_id, 'FUT-ALL', 'Synthetic All Future Upload', start_date=future)
     payload = _csv(
         [
@@ -415,7 +442,7 @@ def test_use_last_payroll_excludes_future_hire_and_reports(app):
             )
         )
         future_emp = db.session.get(Employee, future_id)
-        future_emp.start_date = today + timedelta(days=15)
+        future_emp.start_date = month_end(today) + timedelta(days=15)
         db.session.commit()
 
     client = _client(app, company_id, user_id)
@@ -477,7 +504,7 @@ def test_use_last_payroll_all_ineligible_returns_message_and_saves_no_preview(ap
             )
         )
         emp = db.session.get(Employee, future_id)
-        emp.start_date = today + timedelta(days=15)
+        emp.start_date = month_end(today) + timedelta(days=15)
         db.session.commit()
 
     client = _client(app, company_id, user_id)
@@ -623,7 +650,9 @@ def test_proactive_draft_excludes_future_hire(app):
     company_id, _user_id = _seed_company(app)
     today = date.today()
     _add_employee(app, company_id, 'PRO-OK', 'Synthetic Proactive Eligible', start_date=today)
-    _add_employee(app, company_id, 'PRO-FUT', 'Synthetic Proactive Future', start_date=today + timedelta(days=5))
+    _add_employee(
+        app, company_id, 'PRO-FUT', 'Synthetic Proactive Future', start_date=month_end(today) + timedelta(days=5)
+    )
     result = prepare_monthly_draft(company_id)
     assert result is not None
     with app.app_context():
@@ -639,9 +668,585 @@ def test_proactive_draft_none_when_all_future(app):
 
     company_id, _user_id = _seed_company(app)
     _add_employee(
-        app, company_id, 'PRO-ONLY', 'Synthetic Proactive Only Future', start_date=date.today() + timedelta(days=5)
+        app,
+        company_id,
+        'PRO-ONLY',
+        'Synthetic Proactive Only Future',
+        start_date=month_end(date.today()) + timedelta(days=5),
     )
     result = prepare_monthly_draft(company_id)
     assert result is None
     with app.app_context():
         assert PayrollRun.query.filter_by(company_id=company_id).count() == 0
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Review fixes: one month-end boundary across every path (frozen 2026-12-26)
+# ──────────────────────────────────────────────────────────────────────
+
+
+def _boundary_employees(app, company_id):
+    _add_employee(app, company_id, 'DEC-IN', 'Synthetic Dec 28 Start', start_date=date(2026, 12, 28))
+    _add_employee(
+        app,
+        company_id,
+        'JAN-OUT',
+        'Synthetic Jan 1 Start',
+        start_date=date(2027, 1, 1),
+        basic='8000',
+    )
+
+
+def _boundary_csv():
+    return _csv(
+        [
+            {
+                'employee_id': 'DEC-IN',
+                'name': 'Synthetic Dec 28 Start',
+                'basic_salary': '10000',
+                'allowances': '0',
+                'tin': '1234567890',
+                'bank_or_telebirr': 'bank:cbe',
+                'start_date': '',
+            },
+            {
+                'employee_id': 'JAN-OUT',
+                'name': 'Synthetic Jan 1 Start',
+                'basic_salary': '8000',
+                'allowances': '0',
+                'tin': '1234567890',
+                'bank_or_telebirr': 'bank:cbe',
+                'start_date': '',
+            },
+        ],
+        header=['employee_id', 'name', 'basic_salary', 'allowances', 'tin', 'bank_or_telebirr', 'start_date'],
+    )
+
+
+def _manual_review_run(app, company_id, employee_code='DEC-IN'):
+    with app.app_context():
+        run = PayrollRun(
+            company_id=company_id,
+            run_date=date(2026, 12, 18),
+            status='review',
+            source='upload',
+            period='2099-01',
+            reference='SYN-R2',
+        )
+        db.session.add(run)
+        db.session.flush()
+        employee = Employee.query.filter_by(company_id=company_id, employee_id=employee_code).one()
+        db.session.add(
+            PayrollDraft(
+                company_id=company_id,
+                payroll_run_id=run.id,
+                employee_data=[
+                    {
+                        'id': employee_code,
+                        'name': employee.name,
+                        'basic': float(employee.basic_salary),
+                        'allowances': float(employee.allowances),
+                        'gross': float(employee.basic_salary + employee.allowances),
+                        'tax': 0,
+                        'pension_employee': float(employee.basic_salary) * 0.07,
+                        'pension_employer': float(employee.basic_salary) * 0.11,
+                        'net': float(employee.basic_salary) * 0.93,
+                        'bank': 'bank:cbe',
+                        'tin': employee.tin or '',
+                    }
+                ],
+            )
+        )
+        db.session.commit()
+        return run.id
+
+
+def test_upload_preview_and_validate_use_month_end(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    client = _client(app, company_id, user_id)
+
+    response = client.post('/payroll/api/preview', data={'file': (BytesIO(_boundary_csv()), 'synthetic.csv')})
+    data = response.get_json()
+    assert response.status_code == 200, data
+    assert data['ok'] is True
+    assert {row['id'] for row in data['employees']} == {'DEC-IN'}
+    excluded = {row['employee_id']: row for row in data['excluded_employees']}
+    assert set(excluded) == {'JAN-OUT'}
+    assert '2026-12-31' in excluded['JAN-OUT']['reason']
+
+    validation = client.post('/payroll/api/validate', data={'preview_token': data['preview_token']})
+    validated = validation.get_json()
+    assert validation.status_code == 200, validated
+    assert validated['ok'] is True
+    with app.app_context():
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=validated['run_id']).one()
+        assert [row['id'] for row in draft.employee_data] == ['DEC-IN']
+
+
+def test_upload_route_uses_month_end(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    client = _client(app, company_id, user_id)
+
+    response = client.post(
+        '/payroll',
+        data={'file': (BytesIO(_boundary_csv()), 'synthetic.csv')},
+        content_type='multipart/form-data',
+    )
+    assert response.status_code == 200, response.get_data(as_text=True)[:400]
+    assert 'JAN-OUT' in response.get_data(as_text=True)
+    with app.app_context():
+        run = PayrollRun.query.filter_by(company_id=company_id).one()
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=run.id).one()
+        assert [row['id'] for row in draft.employee_data] == ['DEC-IN']
+
+
+def test_create_payroll_run_uses_month_end(frozen_dec_26, app):
+    from payroll_engine.services.payroll_workflow import create_payroll_run
+
+    company_id, _user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    rows = [
+        {
+            'id': 'DEC-IN',
+            'name': 'Synthetic Dec 28 Start',
+            'basic': 10000,
+            'allowances': 0,
+            'gross': 10000,
+            'tax': 0,
+            'pension_employee': 700,
+            'pension_employer': 1100,
+            'net': 9300,
+        },
+        {
+            'id': 'JAN-OUT',
+            'name': 'Synthetic Jan 1 Start',
+            'basic': 8000,
+            'allowances': 0,
+            'gross': 8000,
+            'tax': 0,
+            'pension_employee': 560,
+            'pension_employer': 880,
+            'net': 7440,
+        },
+    ]
+    with app.app_context():
+        result = create_payroll_run(company_id, rows, [])
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=result['run_id']).one()
+        assert [row['id'] for row in draft.employee_data] == ['DEC-IN']
+        assert result['excluded_employees'][0]['employee_id'] == 'JAN-OUT'
+        assert result['excluded_employees'][0]['period_end'] == '2026-12-31'
+
+
+def test_use_last_payroll_uses_month_end(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    with app.app_context():
+        run = PayrollRun(
+            company_id=company_id,
+            run_date=date(2026, 11, 26),
+            status='completed',
+            source='upload',
+            period='2099-02',
+            reference='SYN-LAST-R2',
+        )
+        db.session.add(run)
+        db.session.flush()
+        db.session.add(
+            PayrollDraft(
+                company_id=company_id,
+                payroll_run_id=run.id,
+                employee_data=[
+                    {'id': 'DEC-IN', 'name': 'Synthetic Dec 28 Start', 'basic': 10000, 'allowances': 0},
+                    {'id': 'JAN-OUT', 'name': 'Synthetic Jan 1 Start', 'basic': 8000, 'allowances': 0},
+                ],
+            )
+        )
+        db.session.commit()
+
+    client = _client(app, company_id, user_id)
+    response = client.get('/payroll/api/last-run')
+    data = response.get_json()
+    assert response.status_code == 200, data
+    assert data['ok'] is True
+    assert [row['id'] for row in data['employees']] == ['DEC-IN']
+    excluded = {row['employee_id']: row for row in data['excluded_employees']}
+    assert set(excluded) == {'JAN-OUT'}
+    assert '2026-12-31' in excluded['JAN-OUT']['reason']
+
+
+def test_proactive_draft_uses_month_end(frozen_dec_26, app):
+    from payroll_engine.services.proactive import prepare_monthly_draft
+
+    company_id, _user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    result = prepare_monthly_draft(company_id)
+    assert result is not None
+    with app.app_context():
+        run = PayrollRun.query.filter_by(company_id=company_id).one()
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=run.id).one()
+        assert [row['id'] for row in draft.employee_data] == ['DEC-IN']
+        excluded = {row['employee_id']: row for row in result['excluded_employees']}
+        assert set(excluded) == {'JAN-OUT'}
+        assert excluded['JAN-OUT']['period_end'] == '2026-12-31'
+
+
+def test_non_spreadsheet_approval_includes_start_after_26th(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    run_id = _manual_review_run(app, company_id, 'DEC-IN')
+    client = _client(app, company_id, user_id)
+    response = client.post(
+        '/payroll/approve',
+        data={'run_id': run_id, 'password': PASSWORD},
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert 'Payroll approved' in response.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.get(PayrollRun, run_id).status == 'completed'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 1
+
+
+def test_non_spreadsheet_approval_excludes_jan_first_with_month_end_reason(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    run_id = _manual_review_run(app, company_id, 'JAN-OUT')
+    client = _client(app, company_id, user_id)
+    response = client.post(
+        '/payroll/approve',
+        data={'run_id': run_id, 'password': PASSWORD},
+        follow_redirects=True,
+    )
+    body = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert '2026-12-31' in body
+    assert 'after' in body.lower()
+    with app.app_context():
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
+
+
+def test_review_page_uses_month_end(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    with app.app_context():
+        run = PayrollRun(
+            company_id=company_id,
+            run_date=date(2026, 12, 18),
+            status='review',
+            source='upload',
+            period='2099-03',
+            reference='SYN-REVIEW-R2',
+        )
+        db.session.add(run)
+        db.session.commit()
+        run_id = run.id
+    client = _client(app, company_id, user_id)
+    response = client.get(f'/payroll/runs/{run_id}/review')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    start = html.index('id="monthly-excluded-employees"')
+    block = html[start : html.index('</div>', start)]
+    assert 'JAN-OUT' in block
+    assert 'DEC-IN' not in block
+    assert '2026-12-31' in block
+
+
+def test_review_evidence_uses_month_end(frozen_dec_26, app):
+    from payroll_engine.services.worksheet_review import review_evidence
+
+    company_id, _user_id = _seed_company(app)
+    _boundary_employees(app, company_id)
+    with app.app_context():
+        run = PayrollRun(
+            company_id=company_id,
+            run_date=date(2026, 12, 18),
+            status='review',
+            source='upload',
+            period='2099-04',
+            reference='SYN-EVIDENCE-R2',
+        )
+        db.session.add(run)
+        db.session.flush()
+        dec_in = Employee.query.filter_by(company_id=company_id, employee_id='DEC-IN').one()
+        rows = [
+            {
+                'employee_pk': dec_in.id,
+                'gross': Decimal('100.00'),
+                'tax': Decimal('10.00'),
+                'pension_employee': Decimal('0'),
+                'total_deductions': Decimal('0'),
+                'sick_leave_reduction': Decimal('0'),
+                'unpaid_leave_reduction': Decimal('0'),
+                'net': Decimal('90.00'),
+            }
+        ]
+        report = review_evidence(run, rows)
+        signal = next(item for item in report.signals if item.name == 'Employees in saved review')
+        assert signal.status == 'pass'
+        assert signal.detail == '1/1 eligible employees'
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Review fix: blocked non-spreadsheet approval can be uploaded again
+# ──────────────────────────────────────────────────────────────────────
+
+
+def _reupload_payload():
+    return _csv(
+        [
+            {
+                'employee_id': 'REUP-1',
+                'name': 'Synthetic Reupload One',
+                'basic_salary': '10000',
+                'allowances': '0',
+                'tin': '1234567890',
+                'bank_or_telebirr': 'bank:cbe',
+                'start_date': '',
+            }
+        ],
+        header=['employee_id', 'name', 'basic_salary', 'allowances', 'tin', 'bank_or_telebirr', 'start_date'],
+    )
+
+
+def _assert_rejected_with_audit(app, company_id, run_id):
+    with app.app_context():
+        run = db.session.get(PayrollRun, run_id)
+        assert run.status == 'rejected'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
+        audits = AuditLog.query.filter_by(company_id=company_id, action='payroll_rejected').all()
+        assert any(isinstance(entry.details, dict) and entry.details.get('run_id') == run_id for entry in audits), [
+            entry.details for entry in audits
+        ]
+
+
+def test_blocked_upload_approval_rejects_run_and_reupload_can_approve(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _add_employee(app, company_id, 'REUP-1', 'Synthetic Reupload One', start_date=date(2026, 12, 1))
+    client = _client(app, company_id, user_id)
+
+    upload = client.post(
+        '/payroll',
+        data={'file': (BytesIO(_reupload_payload()), 'synthetic.csv')},
+        content_type='multipart/form-data',
+    )
+    assert upload.status_code == 200
+    with app.app_context():
+        run = PayrollRun.query.filter_by(company_id=company_id).one()
+        run_id = run.id
+        assert run.status == 'review'
+        employee = Employee.query.filter_by(company_id=company_id, employee_id='REUP-1').one()
+        employee.start_date = date(2027, 1, 10)
+        db.session.commit()
+
+    blocked = client.post(
+        '/payroll/approve',
+        data={'run_id': run_id, 'password': PASSWORD},
+        follow_redirects=True,
+    )
+    assert blocked.status_code == 200
+    assert 'upload the payroll again' in blocked.get_data(as_text=True).lower()
+    _assert_rejected_with_audit(app, company_id, run_id)
+
+    with app.app_context():
+        employee = Employee.query.filter_by(company_id=company_id, employee_id='REUP-1').one()
+        employee.start_date = date(2026, 12, 20)
+        db.session.commit()
+
+    reupload = client.post(
+        '/payroll',
+        data={'file': (BytesIO(_reupload_payload()), 'synthetic.csv')},
+        content_type='multipart/form-data',
+    )
+    assert reupload.status_code == 200, reupload.get_data(as_text=True)[:400]
+    with app.app_context():
+        runs = PayrollRun.query.filter_by(company_id=company_id).order_by(PayrollRun.id).all()
+        assert len(runs) == 2
+        active = [run for run in runs if run.status == 'review']
+        assert len(active) == 1
+        new_run_id = active[0].id
+        assert new_run_id != run_id
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=new_run_id).one()
+        assert [row['id'] for row in draft.employee_data] == ['REUP-1']
+
+    approved = client.post(
+        '/payroll/approve',
+        data={'run_id': new_run_id, 'password': PASSWORD},
+        follow_redirects=True,
+    )
+    assert approved.status_code == 200
+    assert 'Payroll approved' in approved.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.get(PayrollRun, new_run_id).status == 'completed'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=new_run_id).count() == 1
+
+
+def test_blocked_upload_approval_writes_no_payslips_or_balance_changes(frozen_dec_26, app):
+    company_id, user_id = _seed_company(app)
+    _add_employee(app, company_id, 'REUP-1', 'Synthetic Reupload One', start_date=date(2026, 12, 1))
+    client = _client(app, company_id, user_id)
+    upload = client.post(
+        '/payroll',
+        data={'file': (BytesIO(_reupload_payload()), 'synthetic.csv')},
+        content_type='multipart/form-data',
+    )
+    assert upload.status_code == 200
+    with app.app_context():
+        run_id = PayrollRun.query.filter_by(company_id=company_id).one().id
+        employee = Employee.query.filter_by(company_id=company_id, employee_id='REUP-1').one()
+        deduction = EmployeeDeduction(
+            company_id=company_id,
+            employee_id=employee.id,
+            deduction_type='cost_sharing',
+            label='Synthetic Blocked Recovery',
+            amount_mode='fixed',
+            amount=Decimal('500'),
+            tracking_mode='declining',
+            total_to_recover=Decimal('6000'),
+            remaining_balance=Decimal('6000'),
+            start_date=date(2026, 12, 1),
+            is_active=True,
+            created_by=user_id,
+        )
+        db.session.add(deduction)
+        employee.start_date = date(2027, 1, 10)
+        db.session.commit()
+        deduction_id = deduction.id
+
+    blocked = client.post(
+        '/payroll/approve',
+        data={'run_id': run_id, 'password': PASSWORD},
+        follow_redirects=True,
+    )
+    assert blocked.status_code == 200
+    assert 'upload the payroll again' in blocked.get_data(as_text=True).lower()
+    _assert_rejected_with_audit(app, company_id, run_id)
+    with app.app_context():
+        deduction = db.session.get(EmployeeDeduction, deduction_id)
+        assert deduction.remaining_balance == Decimal('6000')
+
+
+def test_blocked_proactive_draft_approval_rejects_and_reupload_can_approve(frozen_dec_26, app):
+    from payroll_engine.services.proactive import prepare_monthly_draft
+
+    company_id, user_id = _seed_company(app)
+    _add_employee(app, company_id, 'REUP-1', 'Synthetic Reupload One', start_date=date(2026, 12, 1))
+    result = prepare_monthly_draft(company_id)
+    assert result is not None
+    with app.app_context():
+        run = PayrollRun.query.filter_by(company_id=company_id).one()
+        assert run.status == 'draft'
+        run_id = run.id
+        # Proactive drafts reach approval through the same review state.
+        run.status = 'review'
+        employee = Employee.query.filter_by(company_id=company_id, employee_id='REUP-1').one()
+        employee.start_date = date(2027, 1, 10)
+        db.session.commit()
+
+    client = _client(app, company_id, user_id)
+    blocked = client.post(
+        '/payroll/approve',
+        data={'run_id': run_id, 'password': PASSWORD},
+        follow_redirects=True,
+    )
+    assert blocked.status_code == 200
+    assert 'upload the payroll again' in blocked.get_data(as_text=True).lower()
+    _assert_rejected_with_audit(app, company_id, run_id)
+
+    with app.app_context():
+        employee = Employee.query.filter_by(company_id=company_id, employee_id='REUP-1').one()
+        employee.start_date = date(2026, 12, 20)
+        db.session.commit()
+
+    reupload = client.post(
+        '/payroll',
+        data={'file': (BytesIO(_reupload_payload()), 'synthetic.csv')},
+        content_type='multipart/form-data',
+    )
+    assert reupload.status_code == 200, reupload.get_data(as_text=True)[:400]
+    with app.app_context():
+        active = PayrollRun.query.filter_by(company_id=company_id, status='review').one()
+        assert active.id != run_id
+        new_run_id = active.id
+
+    approved = client.post(
+        '/payroll/approve',
+        data={'run_id': new_run_id, 'password': PASSWORD},
+        follow_redirects=True,
+    )
+    assert approved.status_code == 200
+    assert 'Payroll approved' in approved.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.get(PayrollRun, new_run_id).status == 'completed'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=new_run_id).count() == 1
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Review fixes: completed/locked excluded list hidden; two-employee import
+# ──────────────────────────────────────────────────────────────────────
+
+
+def test_review_workspace_hides_excluded_list_on_completed_and_locked_runs(app):
+    company_id, user_id = _seed_company(app)
+    _add_employee(
+        app,
+        company_id,
+        'EXCL-LATER',
+        'Synthetic Later Hire',
+        start_date=date(2026, 12, 15),
+    )
+    with app.app_context():
+        run = PayrollRun(
+            company_id=company_id,
+            run_date=date(2026, 11, 1),
+            status='review',
+            source='upload',
+            period='2099-05',
+            reference='SYN-EXCLUDED-R4',
+        )
+        db.session.add(run)
+        db.session.commit()
+        run_id = run.id
+    client = _client(app, company_id, user_id)
+
+    review_html = client.get(f'/payroll/runs/{run_id}/review').get_data(as_text=True)
+    assert 'monthly-excluded-employees' in review_html
+    assert 'Employees not included in this payroll period' in review_html
+
+    for status in ('completed', 'locked'):
+        with app.app_context():
+            run = db.session.get(PayrollRun, run_id)
+            run.status = status
+            db.session.commit()
+        html = client.get(f'/payroll/runs/{run_id}/review').get_data(as_text=True)
+        assert 'monthly-excluded-employees' not in html
+        assert 'Employees not included in this payroll period' not in html
+
+
+def test_historical_import_two_employees_one_month_creates_one_run_with_both(app):
+    company_id, user_id = _seed_company(app)
+    _add_employee(app, company_id, 'IMP-A', 'Synthetic Import A', start_date=date(2026, 1, 1))
+    _add_employee(app, company_id, 'IMP-B', 'Synthetic Import B', start_date=date(2026, 1, 1))
+    payload = (
+        b'employee_id,month,year,basic_salary,allowances,gross,tax,pension,net\n'
+        b'IMP-A,6,2026,10000,0,10000,1000,700,8300\n'
+        b'IMP-B,6,2026,8000,0,8000,800,560,6640\n'
+    )
+    client = _client(app, company_id, user_id)
+    response = client.post(
+        '/payroll/import',
+        data={'file': (BytesIO(payload), 'synthetic.csv')},
+        content_type='multipart/form-data',
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    assert 'Imported 2 payroll records' in response.get_data(as_text=True)
+    with app.app_context():
+        runs = PayrollRun.query.filter_by(company_id=company_id, source='import').all()
+        assert len(runs) == 1
+        assert runs[0].period == '2026-06'
+        payslips = Payslip.query.filter_by(company_id=company_id, payroll_run_id=runs[0].id).all()
+        assert len(payslips) == 2
+        employee_codes = {db.session.get(Employee, payslip.employee_id).employee_id for payslip in payslips}
+        assert employee_codes == {'IMP-A', 'IMP-B'}

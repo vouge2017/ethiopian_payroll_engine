@@ -169,6 +169,12 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
             <span id="pv-errors-text"></span>
         </div>
 
+        <!-- Non-blocking file warnings -->
+        <div id="pv-warnings" class="alert alert-info d-none mb-4" role="status">
+            <strong>File warnings</strong>
+            <ul class="mb-0 mt-2" id="pv-warnings-list"></ul>
+        </div>
+
         <!-- Employees excluded by start date -->
         <div id="pv-excluded" class="alert alert-warning d-none mb-4" role="alert">
             <strong>Employees not included in this payroll period</strong>
@@ -518,6 +524,7 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
                 employee_count: employees.length,
                 employees: employees,
                 excluded_employees: data.excluded_employees || [],
+                warnings: data.warnings || [],
                 row_errors: [],
                 totals: data.totals || { gross: 0, tax: 0, pension: 0, net: 0 },
                 preview_token: data.preview_token || null,
@@ -561,6 +568,22 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
                 data.row_errors.length + ' row(s) had issues: ' + data.row_errors.slice(0, 3).join('; ');
         } else {
             document.getElementById('pv-errors').classList.add('d-none');
+        }
+
+        // Non-blocking parse warnings
+        const warnings = data.warnings || [];
+        const warningsBox = document.getElementById('pv-warnings');
+        const warningsList = document.getElementById('pv-warnings-list');
+        warningsList.innerHTML = '';
+        if (warnings.length > 0) {
+            warnings.forEach(item => {
+                const li = document.createElement('li');
+                li.textContent = item;
+                warningsList.appendChild(li);
+            });
+            warningsBox.classList.remove('d-none');
+        } else {
+            warningsBox.classList.add('d-none');
         }
 
         // Employees excluded because their start date is after the pay period

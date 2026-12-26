@@ -15,15 +15,13 @@ def month_end(day):
 
 
 def run_period_end(run):
-    """Pay-period end already used by the run/approval path.
+    """Pay-period end: the last Gregorian day of the run's month.
 
-    Worksheet runs calculate and approve at the end of the selected month;
-    other runs calculate at their ``run_date`` (falling back to today).
+    Every eligibility path uses this same month-end boundary; the run's
+    ``run_date`` (falling back to today) selects the month.
     """
     run_date = getattr(run, 'run_date', None) or date.today()
-    if getattr(run, 'source', None) == 'spreadsheet':
-        return month_end(run_date)
-    return run_date
+    return month_end(run_date)
 
 
 def coerce_start_date(value):

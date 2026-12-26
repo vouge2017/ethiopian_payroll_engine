@@ -65,6 +65,7 @@ from payroll_engine.services.payroll_workflow import (
     parse_and_calculate_payroll,
 )
 from payroll_engine.services.salary_changes import SALARY_REASONS
+from payroll_engine.services.start_date_eligibility import month_end
 from payroll_engine.validation import get_summary, validate_payroll_data
 
 payroll_bp = Blueprint('payroll', __name__)
@@ -141,7 +142,7 @@ def api_last_run():
 
     from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
 
-    employees_data, excluded_employees = partition_rows(employees_data, _company_id(), date.today())
+    employees_data, excluded_employees = partition_rows(employees_data, _company_id(), month_end(date.today()))
     if not employees_data:
         return jsonify(
             {
@@ -251,7 +252,10 @@ def api_preview():
     file.save(filepath)
 
     try:
-        employees_data, row_errors = parse_and_calculate_payroll(filepath)
+        parse_warnings = []
+        employees_data, row_errors = parse_and_calculate_payroll(
+            filepath, company_id=_company_id(), warnings=parse_warnings
+        )
 
         if row_errors:
             return jsonify(
@@ -259,6 +263,7 @@ def api_preview():
                     'ok': False,
                     'error': 'Correct all numeric row errors before previewing payroll. ' + row_errors[0],
                     'row_errors': row_errors[:10],
+                    'warnings': parse_warnings[:10],
                 }
             ), 400
 
@@ -271,7 +276,7 @@ def api_preview():
 
         from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
 
-        employees_data, excluded_employees = partition_rows(employees_data, _company_id(), date.today())
+        employees_data, excluded_employees = partition_rows(employees_data, _company_id(), month_end(date.today()))
         if not employees_data:
             return jsonify(
                 {
@@ -338,6 +343,7 @@ def api_preview():
                 'employee_count': len(preview),
                 'employees': preview,
                 'excluded_employees': excluded_employees,
+                'warnings': parse_warnings[:10],
                 'row_errors': row_errors[:10],
                 'totals': {
                     'gross': total_gross,
@@ -380,7 +386,7 @@ def api_validate():
 
     from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
 
-    employees_data, newly_excluded = partition_rows(preview.employee_data, _company_id(), date.today())
+    employees_data, newly_excluded = partition_rows(preview.employee_data, _company_id(), month_end(date.today()))
     if not employees_data:
         db.session.delete(preview)
         db.session.commit()
@@ -863,7 +869,10 @@ def payroll_upload():
         file.save(filepath)
 
         try:
-            employees_data, row_errors = parse_and_calculate_payroll(filepath)
+            parse_warnings = []
+            employees_data, row_errors = parse_and_calculate_payroll(
+                filepath, company_id=_company_id(), warnings=parse_warnings
+            )
 
             limit_msg = check_csv_row_limit(employees_data)
             if limit_msg:
@@ -875,7 +884,7 @@ def payroll_upload():
                     flash(err, 'danger')
                 if len(row_errors) > 5:
                     flash(f'... and {len(row_errors) - 5} more row error(s).', 'danger')
-                flash('Correct all numeric row errors before creating payroll.', 'danger')
+                flash('Correct the row errors before creating payroll.', 'danger')
                 return redirect(request.url)
 
             if not employees_data:
@@ -883,7 +892,7 @@ def payroll_upload():
 
             from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
 
-            employees_data, excluded_employees = partition_rows(employees_data, _company_id(), date.today())
+            employees_data, excluded_employees = partition_rows(employees_data, _company_id(), month_end(date.today()))
             if not employees_data:
                 flash(no_eligible_message(excluded_employees), 'danger')
                 return redirect(request.url)
@@ -932,6 +941,7 @@ def payroll_upload():
                 summary=summary,
                 employees=result['employees_data'],
                 excluded_employees=excluded_employees + result.get('excluded_employees', []),
+                parse_warnings=parse_warnings,
                 total_gross=result['total_gross'],
                 total_tax=result['total_tax'],
                 total_net=result['total_net'],
@@ -3318,13 +3328,14 @@ def payroll_review_workspace(run_id):
 
     from payroll_engine.models import Employee
     from payroll_engine.services.start_date_eligibility import partition_employees
-    from payroll_engine.services.worksheet_review import month_end
 
-    period_end = month_end(run.run_date) if run.source == 'spreadsheet' else (run.run_date or date.today())
-    _eligible_employees, excluded_employees = partition_employees(
-        Employee.query.filter_by(company_id=cid, is_deleted=False).all(),
-        period_end,
-    )
+    excluded_employees = []
+    if run.status not in ('completed', 'locked'):
+        period_end = month_end(run.run_date or date.today())
+        _eligible_employees, excluded_employees = partition_employees(
+            Employee.query.filter_by(company_id=cid, is_deleted=False).all(),
+            period_end,
+        )
     worksheet_rows = []
     total_employer_cost = None
     if run.source == 'spreadsheet':

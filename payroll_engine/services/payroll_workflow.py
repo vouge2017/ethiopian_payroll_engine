@@ -46,15 +46,27 @@ def _is_comment_or_blank_row(line: str, required_col_count: int = 4) -> bool:
         return True
 
 
-def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
+def parse_and_calculate_payroll(
+    filepath: str, *, company_id=None, warnings: list[str] | None = None
+) -> tuple[list[dict], list[str]]:
     """Parse a CSV or Excel file and calculate payroll for each row.
 
     Returns:
         (employees_data, row_errors) where employees_data is a list of dicts
         with calculated payroll fields, and row_errors is a list of error strings.
+
+    When ``company_id`` is supplied, an unreadable ``start_date`` for an
+    existing saved employee is ignored in favour of the saved start date and
+    reported through the optional non-blocking ``warnings`` collector.  An
+    unreadable date for a new/unknown employee stays a blocking row error and
+    asks for ``YYYY-MM-DD`` instead of guessing day/month order.
     """
+    from payroll_engine.services.start_date_eligibility import coerce_start_date
+
     employees_data = []
     row_errors = []
+    if warnings is None:
+        warnings = []
 
     # Detect file type
     ext = os.path.splitext(filepath)[1].lower()
@@ -128,16 +140,51 @@ def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
                 continue
             result = calculate_payroll(basic, allow)
             tax_bd = calculate_tax_breakdown(result['taxable'])
+            employee_code = str(row.get('employee_id', '')).strip()
             raw_start_date = row.get('start_date')
             if isinstance(raw_start_date, datetime):
                 start_date_value = raw_start_date.date().isoformat()
             elif isinstance(raw_start_date, date):
                 start_date_value = raw_start_date.isoformat()
             else:
-                start_date_value = str(raw_start_date or '').strip()
+                start_date_text = str(raw_start_date or '').strip()
+                if not start_date_text:
+                    start_date_value = ''
+                else:
+                    try:
+                        parsed_start = coerce_start_date(start_date_text)
+                    except ValueError:
+                        saved_employee = None
+                        if company_id is not None and employee_code:
+                            from payroll_engine.models import Employee
+
+                            saved_employee = Employee.query.filter_by(
+                                company_id=company_id,
+                                employee_id=employee_code,
+                                is_deleted=False,
+                            ).first()
+                        if saved_employee is None:
+                            row_errors.append(
+                                f'Row {row_idx}: unreadable start_date {start_date_text!r} for '
+                                f'{employee_code or "employee"}; use YYYY-MM-DD (for example 2024-01-15).'
+                            )
+                            continue
+                        try:
+                            saved_start = coerce_start_date(saved_employee.start_date)
+                        except ValueError:
+                            saved_start = None
+                        start_date_value = saved_start.isoformat() if saved_start is not None else ''
+                        warnings.append(
+                            f'Row {row_idx}: unreadable start_date {start_date_text!r} for '
+                            f'{employee_code} was ignored; the saved employee start date '
+                            f'{start_date_value or "(blank)"} was used instead. '
+                            'Use YYYY-MM-DD for dates in the file.'
+                        )
+                    else:
+                        start_date_value = parsed_start.isoformat() if parsed_start is not None else ''
             employees_data.append(
                 {
-                    'id': str(row.get('employee_id', '')).strip(),
+                    'id': employee_code,
                     'name': str(row.get('name', '')).strip(),
                     'phone': str(row.get('phone', '')).strip(),
                     'department': str(row.get('department', '')).strip(),
@@ -331,9 +378,9 @@ def create_payroll_run(company_id: int, employees_data: list, validation_results
     """
     from payroll_engine import db
     from payroll_engine.models import PayrollDraft, PayrollRun, PayrollValidationResult
-    from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
+    from payroll_engine.services.start_date_eligibility import month_end, no_eligible_message, partition_rows
 
-    employees_data, excluded = partition_rows(employees_data, company_id, date.today())
+    employees_data, excluded = partition_rows(employees_data, company_id, month_end(date.today()))
     if not employees_data:
         raise ValueError(no_eligible_message(excluded))
 

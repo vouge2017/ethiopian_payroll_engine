@@ -57,9 +57,9 @@ def prepare_monthly_draft(company_id):
     employees = Employee.query.filter_by(company_id=company_id, is_deleted=False).all()
     if not employees:
         return None
-    from payroll_engine.services.start_date_eligibility import partition_employees
+    from payroll_engine.services.start_date_eligibility import month_end, partition_employees
 
-    employees, excluded_employees = partition_employees(employees, today)
+    employees, excluded_employees = partition_employees(employees, month_end(today))
     if not employees:
         return None
 

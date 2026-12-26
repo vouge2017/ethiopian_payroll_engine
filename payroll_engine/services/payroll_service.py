@@ -14,6 +14,7 @@ from payroll_engine.models import (
     Company,
     Employee,
     PayrollDraft,
+    PayrollRun,
     PayrollValidationResult,
     Payslip,
 )
@@ -469,19 +470,37 @@ def process_payroll(
         )
         emp_by_eid = {e.employee_id: e for e in existing_emps}
 
-        from payroll_engine.services.start_date_eligibility import partition_rows_for_saved
+        from payroll_engine.services.start_date_eligibility import month_end, partition_rows_for_saved
 
-        approval_period_end = run.run_date or date.today()
+        approval_period_end = month_end(run.run_date or date.today())
         _eligible_rows, stale_rows = partition_rows_for_saved(employees_data, existing_emps, approval_period_end)
         if stale_rows:
             reasons = ' '.join(entry['reason'] for entry in stale_rows)
+            run_id = run.id
+            rejected_reasons = [entry['reason'] for entry in stale_rows]
             db.session.rollback()
+            rejected_run = PayrollRun.query.filter_by(id=run_id, company_id=company_id).first()
+            if rejected_run is not None:
+                rejected_run.status = 'rejected'
+                create_audit_log(
+                    company_id,
+                    user_id,
+                    'payroll_rejected',
+                    {
+                        'run_id': run_id,
+                        'reason': 'start_date_eligibility',
+                        'reasons': rejected_reasons,
+                        'approved_by': user_email,
+                        'approval_ip': request_ip,
+                    },
+                )
+                db.session.commit()
             return ApprovalResult(
                 success=False,
                 message=(
                     f'Payroll approval is blocked because the prepared payroll includes employees who are no longer '
-                    f'eligible: {reasons} Return to payroll preparation and prepare the review again. '
-                    'No payslips or balances were changed.'
+                    f'eligible: {reasons} This payroll run was rejected. Upload the payroll again to prepare a fresh '
+                    'review. No payslips or balances were changed.'
                 ),
                 redirect_to='detail',
             )

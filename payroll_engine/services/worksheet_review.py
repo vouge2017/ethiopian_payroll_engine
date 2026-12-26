@@ -26,6 +26,7 @@ from payroll_engine.models_payroll_elements import PayItemType, PayrollItemAssig
 from payroll_engine.payroll_elements import _load_employee_items, calculate_payroll_from_assignments
 from payroll_engine.services.correction_context import freeze_context
 from payroll_engine.services.start_date_eligibility import (
+    month_end,
     no_eligible_message,
     partition_employees,
     partition_rows_for_saved,
@@ -49,10 +50,6 @@ MONEY_KEYS = (
     'total_employer_charges',
     'employer_cost',
 )
-
-
-def month_end(start):
-    return start.replace(day=calendar.monthrange(start.year, start.month)[1])
 
 
 def _encoded(value):
@@ -464,7 +461,7 @@ def apply_approved_rows(run, company_id, rows):
     )
     if len(employees) != len(set(ids)) or len(ids) != len(set(ids)):
         raise ValueError('A reviewed employee is no longer available. Refresh the review before approval.')
-    period_end = month_end(run.run_date) if run.source == 'spreadsheet' else (run.run_date or date.today())
+    period_end = month_end(run.run_date or date.today())
     _eligible_employees, excluded = partition_employees(employees, period_end)
     if excluded:
         reasons = ' '.join(entry['reason'] for entry in excluded)
@@ -562,7 +559,7 @@ def review_evidence(run, rows):
     from payroll_engine.evidence import EvidenceReport, Signal
 
     active_employees = Employee.query.filter_by(company_id=run.company_id, is_deleted=False).all()
-    period_end = month_end(run.run_date) if run.source == 'spreadsheet' else (run.run_date or date.today())
+    period_end = month_end(run.run_date or date.today())
     eligible_employees, _excluded = partition_employees(active_employees, period_end)
     active_ids = {employee.id for employee in eligible_employees}
     reviewed_ids = {row['employee_pk'] for row in rows}

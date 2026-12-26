@@ -14,7 +14,7 @@
   {% if approval_failed %}
   <div class="alert alert-danger" role="alert">Approval did not complete. No payroll was approved. Review the details and try again, or contact support if the problem continues.</div>
   {% endif %}
-  {% if excluded_employees %}
+  {% if excluded_employees and run.status not in ('completed', 'locked') %}
   <div class="alert alert-warning" role="alert" id="monthly-excluded-employees">
     <h2 class="h5 mb-2">Employees not included in this payroll period</h2>
     <p class="small mb-2">These employees start after this pay period ends, so they are not paid in this run.</p>

@@ -25,6 +25,12 @@ from payroll_engine.models import (
 from payroll_engine.models_payroll_elements import PayItemType, PayrollItemAssignment
 from payroll_engine.payroll_elements import _load_employee_items, calculate_payroll_from_assignments
 from payroll_engine.services.correction_context import freeze_context
+from payroll_engine.services.start_date_eligibility import (
+    month_end,
+    no_eligible_message,
+    partition_employees,
+    partition_rows_for_saved,
+)
 from payroll_engine.shared import create_audit_log
 
 Q = Decimal('0.01')
@@ -44,10 +50,6 @@ MONEY_KEYS = (
     'total_employer_charges',
     'employer_cost',
 )
-
-
-def month_end(start):
-    return start.replace(day=calendar.monthrange(start.year, start.month)[1])
 
 
 def _encoded(value):
@@ -173,8 +175,11 @@ def calculate_rows(company_id, start, *, lock=False):
     employees = query.with_for_update().all() if lock else query.all()
     if not employees:
         raise ValueError('Add employees before preparing a payroll review.')
+    eligible_employees, excluded = partition_employees(employees, end)
+    if not eligible_employees:
+        raise ValueError(no_eligible_message(excluded))
     rows = []
-    for employee in employees:
+    for employee in eligible_employees:
         if employee.employee_type == 'daily':
             raise ValueError(
                 f'{employee.employee_id}: daily-worker attendance must be confirmed before worksheet review is supported. Use the established daily-worker workflow.'
@@ -456,6 +461,23 @@ def apply_approved_rows(run, company_id, rows):
     )
     if len(employees) != len(set(ids)) or len(ids) != len(set(ids)):
         raise ValueError('A reviewed employee is no longer available. Refresh the review before approval.')
+    period_end = month_end(run.run_date or date.today())
+    _eligible_employees, excluded = partition_employees(employees, period_end)
+    if excluded:
+        reasons = ' '.join(entry['reason'] for entry in excluded)
+        raise ValueError(
+            f'Payroll approval is blocked because the saved review includes employees who are no longer '
+            f'eligible: {reasons} Return to the worksheet and prepare the review again. '
+            'No payslips or balances were changed.'
+        )
+    _reviewed_rows, excluded_rows = partition_rows_for_saved(rows, employees, period_end)
+    if excluded_rows:
+        reasons = ' '.join(entry['reason'] for entry in excluded_rows)
+        raise ValueError(
+            f'Payroll approval is blocked because the saved review includes employees who are no longer '
+            f'eligible: {reasons} Return to the worksheet and prepare the review again. '
+            'No payslips or balances were changed.'
+        )
     ledgers = []
     for row in sorted(rows, key=lambda row: row['employee_pk']):
         if row['worksheet_period_start'] != run.run_date.isoformat():
@@ -536,7 +558,10 @@ def review_evidence(run, rows):
     """Report actual saved amounts before payslips exist; no invented compliance verdict."""
     from payroll_engine.evidence import EvidenceReport, Signal
 
-    active_ids = {employee.id for employee in Employee.query.filter_by(company_id=run.company_id, is_deleted=False)}
+    active_employees = Employee.query.filter_by(company_id=run.company_id, is_deleted=False).all()
+    period_end = month_end(run.run_date or date.today())
+    eligible_employees, _excluded = partition_employees(active_employees, period_end)
+    active_ids = {employee.id for employee in eligible_employees}
     reviewed_ids = {row['employee_pk'] for row in rows}
     complete = bool(rows) and reviewed_ids == active_ids and len(rows) == len(reviewed_ids)
     gross = sum((row['gross'] for row in rows), Decimal('0'))
@@ -568,8 +593,8 @@ def review_evidence(run, rows):
                 name='Employees in saved review',
                 status='pass' if complete else 'fail',
                 category='validation',
-                explanation='The saved review is compared with this company’s active employees.',
-                detail=f'{len(reviewed_ids)}/{len(active_ids)} employees',
+                explanation='The saved review is compared with this company’s active employees eligible for the pay period.',
+                detail=f'{len(reviewed_ids)}/{len(active_ids)} eligible employees',
                 blocking=True,
             ),
             Signal(

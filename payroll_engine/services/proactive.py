@@ -57,10 +57,16 @@ def prepare_monthly_draft(company_id):
     employees = Employee.query.filter_by(company_id=company_id, is_deleted=False).all()
     if not employees:
         return None
+    from payroll_engine.services.start_date_eligibility import month_end, partition_employees
+
+    employees, excluded_employees = partition_employees(employees, month_end(today))
+    if not employees:
+        return None
 
     # Calculate payroll for each employee
     employees_data = []
     issues = []
+    issues.extend(entry['reason'] for entry in excluded_employees)
 
     for emp in employees:
         try:
@@ -169,6 +175,7 @@ def prepare_monthly_draft(company_id):
             'employee_count': len(employees_data),
             'total_net': total_net,
             'issues': issues,
+            'excluded_employees': excluded_employees,
         }
 
     except Exception as e:

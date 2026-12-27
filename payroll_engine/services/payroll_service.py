@@ -19,6 +19,7 @@ from payroll_engine.models import (
     Payslip,
 )
 from payroll_engine.models_payroll_elements import PayrollItemAssignment
+from payroll_engine.services.leave_reductions import calculate_leave_reductions
 from payroll_engine.services.salary_changes import (
     SalaryChangeRefusedError,
     authorize_salary_change,
@@ -159,6 +160,51 @@ def _assert_review_matches_calculation(employee_data, gross, tax, employee_pensi
                 f'ETB {actual:.2f} does not match the reviewed amount ETB {reviewed_amount:.2f}. '
                 'Refresh the payroll review before approving; no changes were saved.'
             )
+
+
+def refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, request_ip):
+    """Refuse an uploaded CSV run when approved sick/unpaid leave appeared after upload.
+
+    Rejects the run in a fresh transaction so it no longer blocks monthly
+    worksheet preparation for the same month. Returns the clear refusal message,
+    or None when the run has no late-leave conflict.
+    """
+    from payroll_engine.services.payroll_workflow import approved_leave_reasons
+
+    draft = PayrollDraft.query.filter_by(payroll_run_id=run.id, company_id=company_id).first()
+    rows = draft.employee_data if draft else []
+    # Parsed CSV reviews always carry tax_breakdown; hand-built legacy drafts
+    # without it keep their established approval-time leave adjustment path.
+    if run.source == 'spreadsheet' or not any('tax_breakdown' in row for row in rows):
+        return None
+    reasons = approved_leave_reasons(company_id, [row.get('id') for row in rows], run.run_date or date.today())
+    if not reasons:
+        return None
+    code = min(reasons)
+    facts = ' and '.join(sorted(reasons[code]))
+    message = (
+        f'CSV payroll approval is refused: {facts} for {code} was approved after the payroll file was uploaded. '
+        'Use the monthly worksheet review instead; this payroll run was rejected and no payslips were changed.'
+    )
+    run_id = run.id
+    db.session.rollback()
+    locked = PayrollRun.query.filter_by(id=run_id, company_id=company_id).with_for_update().populate_existing().first()
+    if locked is not None and locked.status not in ('completed', 'locked', 'processing', 'rejected'):
+        locked.status = 'rejected'
+        create_audit_log(
+            company_id,
+            user_id,
+            'payroll_rejected',
+            {
+                'run_id': run_id,
+                'reason': 'approved_leave_after_upload',
+                'facts': {key: sorted(value) for key, value in reasons.items()},
+                'approved_by': user_email,
+                'approval_ip': request_ip,
+            },
+        )
+        db.session.commit()
+    return message
 
 
 def _ensure_general_allowance(employee, company_id):
@@ -377,6 +423,10 @@ def process_payroll(
 
     employees_data = draft.employee_data
 
+    late_leave_message = refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, request_ip)
+    if late_leave_message:
+        return ApprovalResult(success=False, message=late_leave_message, redirect_to='confirm', rejected=True)
+
     from payroll_engine.pension import _get_rates
     from payroll_engine.tax import _get_brackets_and_relief
 
@@ -558,74 +608,18 @@ def process_payroll(
                     db.session.rollback()
                     return ApprovalResult(success=False, message=slot_error, redirect_to='detail')
 
-        # --- BUG FIX: Compute leave reductions from actual Leave records ---
-        # The draft has stale values; we need real leave data at approval time.
-        from payroll_engine.leave import DEFAULT_SICK_TIER_1_DAYS, LeaveType
-        from payroll_engine.models import EmployeeDeduction, Leave
+        # --- Compute leave reductions from actual Leave records ---
+        # The draft has stale values; real leave data at approval time uses the
+        # same shared calculation as the monthly worksheet (issue #201).
+        from payroll_engine.models import EmployeeDeduction
 
         # A delayed approval must use the selected run date, not the click date.
         today = run.run_date or date.today()
         month_start = today.replace(day=1)
 
-        # Pre-compute leave reductions per employee
-        leave_reductions = {}  # emp_id -> (sick_reduction, unpaid_reduction)
-        for emp in existing_emps:
-            sick_reduction = Decimal('0')
-            unpaid_reduction = Decimal('0')
-
-            # Fetch approved leave for this employee in current month
-            emp_leave = Leave.query.filter(
-                Leave.employee_id == emp.id,
-                Leave.company_id == company_id,
-                Leave.status == 'approved',
-                Leave.start_date <= today,
-                Leave.end_date >= month_start,
-            ).all()
-
-            for lv in emp_leave:
-                overlap_start = max(lv.start_date, month_start)
-                overlap_end = min(lv.end_date, today)
-                if overlap_start > overlap_end:
-                    continue
-                overlap_days = (overlap_end - overlap_start).days + 1
-                daily_rate = (Decimal(str(emp.basic_salary)) + Decimal(str(emp.allowances))) / Decimal('30')
-
-                if lv.leave_type == LeaveType.UNPAID:
-                    unpaid_reduction += daily_rate * Decimal(str(overlap_days))
-                elif lv.leave_type == LeaveType.SICK:
-                    # Tiered: first SICK_TIER_1_DAYS at 100%, next at 50%, rest unpaid
-                    # We need cumulative sick days in the 12-month period
-                    import calendar
-
-                    year_ago = today.replace(
-                        year=today.year - 1, day=min(today.day, calendar.monthrange(today.year - 1, today.month)[1])
-                    )
-                    sick_history = Leave.query.filter(
-                        Leave.employee_id == emp.id,
-                        Leave.company_id == company_id,
-                        Leave.leave_type == LeaveType.SICK,
-                        Leave.status == 'approved',
-                        Leave.start_date >= year_ago,
-                    ).all()
-                    cumulative_sick = sum(lv2.days_requested for lv2 in sick_history)
-                    tier1 = DEFAULT_SICK_TIER_1_DAYS
-
-                    # Days in this leave that fall into each tier
-                    days_at_100 = min(max(0, tier1 - (cumulative_sick - lv.days_requested)), overlap_days)
-                    days_at_50 = min(
-                        max(0, overlap_days - days_at_100),
-                        max(0, (tier1 * 2) - (cumulative_sick - lv.days_requested) - days_at_100),
-                    )
-                    # Remaining are unpaid (100% reduction)
-                    days_unpaid = overlap_days - days_at_100 - days_at_50
-
-                    sick_reduction += daily_rate * Decimal(str(days_at_50)) * Decimal('0.5')
-                    sick_reduction += daily_rate * Decimal(str(days_unpaid))  # unpaid portion
-
-            leave_reductions[emp.id] = (
-                sick_reduction.quantize(Decimal('0.01')),
-                unpaid_reduction.quantize(Decimal('0.01')),
-            )
+        leave_reductions = {
+            emp.id: calculate_leave_reductions(emp, month_start, today, period_end=today) for emp in existing_emps
+        }
 
         # Pre-compute active deductions (advances, loans, etc.) per employee
         active_deductions = {}  # emp_id -> list of deduction dicts

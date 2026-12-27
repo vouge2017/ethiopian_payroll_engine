@@ -398,6 +398,12 @@ def api_validate():
             }
         ), 400
 
+    unsupported_reason = csv_review_unsupported_reason(_company_id(), employees_data)
+    if unsupported_reason:
+        db.session.delete(preview)
+        db.session.commit()
+        return jsonify({'ok': False, 'error': unsupported_reason}), 400
+
     previous_payslips = get_previous_payslips(_company_id())
     validation_results = validate_payroll_data(
         employees_data,
@@ -1215,6 +1221,17 @@ def approve_payroll():
             'payroll.payroll_confirm',
             run_id=run.id,
         )
+
+    # Issue #201: a leave approved after upload cannot be represented in the
+    # uploaded figures. Refuse approval, reject the run so it does not block
+    # the monthly worksheet, and point the user there.
+    from payroll_engine.services.payroll_service import refuse_upload_run_for_late_leave
+
+    late_leave_message = refuse_upload_run_for_late_leave(
+        run, _company_id(), current_user.id, current_user.email, request.remote_addr
+    )
+    if late_leave_message:
+        return _fail(late_leave_message, 409, 'payroll.payroll_runs')
 
     # Trust Architecture — check for blocking issues before approval
     from payroll_engine import models as trust_models

@@ -195,24 +195,19 @@
           <p class="small mb-1">No blocking issues were found. Check the amounts and any warnings before approval.</p>
           <p class="text-muted small mb-0">Once approved, payslips will be finalized and the bank file can be generated.</p>
         </div>
-        {% if worksheet_rows %}
-          {% if run.status in ('completed', 'locked') %}
+        {% if run.status in ('completed', 'locked') %}
           <a href="{{ url_for('payroll.payroll_run_detail', run_id=run.id) }}" class="btn btn-success">View approved payroll</a>
-          {% elif current_user.get_role_for_company(run.company_id) == 'owner' %}
+        {% elif current_user.get_role_for_company(run.company_id) == 'owner' %}
           <a href="{{ url_for('payroll.payroll_confirm', run_id=run.id) }}" class="btn btn-success">Continue to approval</a>
-          {% elif run.status == 'review' %}
+        {% elif run.source == 'spreadsheet' and run.status == 'review' %}
           <form method="POST" action="{{ url_for('payroll.submit_worksheet_review', run_id=run.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button class="btn btn-success" type="submit">Submit to owner</button>
           </form>
-          {% else %}<span>Waiting for owner approval</span>{% endif %}
+        {% elif run.source == 'spreadsheet' or run.status == 'pending_approval' %}
+          <span>Waiting for owner approval</span>
         {% else %}
-        <form method="POST" action="/payroll/runs/{{ run.id }}/approve">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <button type="submit" class="btn btn-success btn-lg">
-            <i class="bi bi-check-circle me-1"></i> Approve Payroll
-          </button>
-        </form>
+          <p class="text-muted small mb-0">Only the owner can approve this payroll.</p>
         {% endif %}
       </div>
       {% else %}

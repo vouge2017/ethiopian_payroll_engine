@@ -553,7 +553,7 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
         const fmt = n => 'ETB ' + Number(n).toLocaleString('en', {minimumFractionDigits: 2, maximumFractionDigits: 2});
         if (data.totals.gross > 0) {
             document.getElementById('pv-gross').textContent = fmt(data.totals.gross);
-            document.getElementById('pv-deductions').textContent = fmt(data.totals.tax + data.totals.pension);
+            document.getElementById('pv-deductions').textContent = fmt(Number(data.totals.tax) + Number(data.totals.pension));
             document.getElementById('pv-net').textContent = fmt(data.totals.net);
         } else {
             document.getElementById('pv-gross').textContent = '—';

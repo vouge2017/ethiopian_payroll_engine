@@ -1210,6 +1210,7 @@ def test_review_workspace_hides_excluded_list_on_completed_and_locked_runs(app):
         run_id = run.id
     client = _client(app, company_id, user_id)
 
+    db.session.expire_all()
     review_html = client.get(f'/payroll/runs/{run_id}/review').get_data(as_text=True)
     assert 'monthly-excluded-employees' in review_html
     assert 'Employees not included in this payroll period' in review_html
@@ -1219,6 +1220,7 @@ def test_review_workspace_hides_excluded_list_on_completed_and_locked_runs(app):
             run = db.session.get(PayrollRun, run_id)
             run.status = status
             db.session.commit()
+        db.session.expire_all()
         html = client.get(f'/payroll/runs/{run_id}/review').get_data(as_text=True)
         assert 'monthly-excluded-employees' not in html
         assert 'Employees not included in this payroll period' not in html

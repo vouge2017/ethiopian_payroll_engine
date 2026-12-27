@@ -34,13 +34,23 @@ from payroll_engine.shared import create_audit_log, create_notification
 class ApprovalResult:
     """Result of a payroll approval attempt."""
 
-    def __init__(self, success, message=None, error=None, employee_count=0, compliance_score=None, redirect_to=None):
+    def __init__(
+        self,
+        success,
+        message=None,
+        error=None,
+        employee_count=0,
+        compliance_score=None,
+        redirect_to=None,
+        rejected=False,
+    ):
         self.success = success
         self.message = message
         self.error = error
         self.employee_count = employee_count
         self.compliance_score = compliance_score
         self.redirect_to = redirect_to  # 'detail', 'runs', or 'upload'
+        self.rejected = rejected
 
 
 class ReviewedPayrollMismatchError(ValueError):
@@ -479,8 +489,22 @@ def process_payroll(
             run_id = run.id
             rejected_reasons = [entry['reason'] for entry in stale_rows]
             db.session.rollback()
-            rejected_run = PayrollRun.query.filter_by(id=run_id, company_id=company_id).first()
-            if rejected_run is not None:
+            # The rollback released the approval row lock. Re-read the run
+            # under a fresh row lock and only record the rejection if another
+            # transaction has not already moved it forward.
+            rejected_run = (
+                PayrollRun.query.filter_by(id=run_id, company_id=company_id)
+                .with_for_update()
+                .populate_existing()
+                .first()
+            )
+            rejected = rejected_run is not None and rejected_run.status not in (
+                'completed',
+                'locked',
+                'processing',
+                'rejected',
+            )
+            if rejected:
                 rejected_run.status = 'rejected'
                 create_audit_log(
                     company_id,
@@ -495,12 +519,27 @@ def process_payroll(
                     },
                 )
                 db.session.commit()
+            else:
+                db.session.rollback()
+            prefix = (
+                f'Payroll approval is blocked because the prepared payroll includes employees who are no longer '
+                f'eligible: {reasons} '
+            )
+            if rejected:
+                return ApprovalResult(
+                    success=False,
+                    message=(
+                        prefix + 'This payroll run was rejected. Upload the payroll again to prepare a fresh '
+                        'review. No payslips or balances were changed.'
+                    ),
+                    redirect_to='confirm',
+                    rejected=True,
+                )
             return ApprovalResult(
                 success=False,
                 message=(
-                    f'Payroll approval is blocked because the prepared payroll includes employees who are no longer '
-                    f'eligible: {reasons} This payroll run was rejected. Upload the payroll again to prepare a fresh '
-                    'review. No payslips or balances were changed.'
+                    prefix + 'This payroll run was not changed by this request because its status changed during '
+                    'approval. Refresh and check the run before uploading the payroll again.'
                 ),
                 redirect_to='detail',
             )

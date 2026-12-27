@@ -444,7 +444,22 @@ if (approveForm) {
         if (data && data.ok === false && data.outcome === 'failed') {
             // Explicit refusal returned by the server before commit. This is
             // a known failure, so it is safe to re-enable the form.
-            renderApprovalOutcome('danger', '<strong>Approval did not complete.</strong> ' + escapeOutcomeText(data.message || data.error || ''), '');
+            const failureText = escapeOutcomeText(data.message || data.error || '');
+            if (data.rejected) {
+                // An eligibility block rejects the upload run. Do not leave an
+                // Approve button on screen; point the owner back to upload.
+                const uploadUrl = escapeOutcomeText(data.upload_url || '/payroll');
+                renderApprovalOutcome(
+                    'danger',
+                    '<strong>Approval did not complete.</strong> ' + failureText,
+                    '<div class="mt-2"><a class="btn btn-primary btn-sm" id="approval-upload-link" href="' + uploadUrl + '">Upload the payroll again</a></div>'
+                );
+                approveForm.hidden = true;
+                const formCard = approveForm.closest('.card');
+                if (formCard) formCard.hidden = true;
+                return;
+            }
+            renderApprovalOutcome('danger', '<strong>Approval did not complete.</strong> ' + failureText, '');
             setApproveBusy(false);
             return;
         }

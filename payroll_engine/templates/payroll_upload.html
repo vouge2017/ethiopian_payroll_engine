@@ -594,7 +594,7 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
         if (excluded.length > 0) {
             excluded.forEach(item => {
                 const li = document.createElement('li');
-                li.innerHTML = '<strong>' + esc(item.name) + '</strong> (' + esc(item.employee_id) + ') — ' + esc(item.reason);
+                li.innerHTML = esc(item.reason);
                 excludedList.appendChild(li);
             });
             excludedBox.classList.remove('d-none');
@@ -691,7 +691,7 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
             if (allExcluded.length > 0) {
                 allExcluded.forEach(item => {
                     const li = document.createElement('li');
-                    li.innerHTML = '<strong>' + esc(item.name) + '</strong> (' + esc(item.employee_id) + ') — ' + esc(item.reason);
+                    li.innerHTML = esc(item.reason);
                     vrExcludedList.appendChild(li);
                 });
                 vrExcluded.classList.remove('d-none');

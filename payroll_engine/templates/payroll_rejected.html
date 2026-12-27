@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Payroll rejected - Ethiopian Payroll Engine{% endblock %}
+{% block content %}
+<div class="p-4 p-md-5">
+    <div class="alert alert-danger mb-4" role="alert" id="approval-rejected-banner">
+        <i class="bi bi-x-circle me-2" aria-hidden="true"></i>
+        <strong>This payroll run was rejected.</strong>
+        <p class="mb-0 mt-2">Payroll approval was blocked because an employee is no longer eligible for this period. Upload the payroll again to prepare a fresh review. No payslips or balances were changed.</p>
+        <a href="{{ url_for('payroll.payroll_upload') }}" class="btn btn-primary mt-3" id="approval-upload-link">
+            <i class="bi bi-upload me-1"></i>Upload the payroll again
+        </a>
+    </div>
+    <a href="{{ url_for('payroll.payroll_runs') }}" class="btn btn-outline-secondary">
+        <i class="bi bi-arrow-left me-1"></i>Back to payroll runs
+    </a>
+</div>
+{% endblock %}

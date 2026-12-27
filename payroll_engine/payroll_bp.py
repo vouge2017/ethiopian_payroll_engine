@@ -261,7 +261,7 @@ def api_preview():
             return jsonify(
                 {
                     'ok': False,
-                    'error': 'Correct all numeric row errors before previewing payroll. ' + row_errors[0],
+                    'error': 'Correct all row errors before previewing payroll. ' + row_errors[0],
                     'row_errors': row_errors[:10],
                     'warnings': parse_warnings[:10],
                 }
@@ -979,6 +979,10 @@ def payroll_confirm(run_id):
             # No-JS fallback (issue #161): an approved run must never show the
             # approval form again, and the outcome must be visible without JS.
             return render_template('payroll_already_approved.html', run=run)
+        if run.status == 'rejected':
+            # An eligibility-blocked run cannot be approved as-is; show the
+            # outcome and point back to upload without an approve form (#194).
+            return render_template('payroll_rejected.html', run=run)
         flash('This payroll run is not in review status.', 'danger')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
     identity_scope = f'{_company_id()}:{current_user.id}:{run.id}:{run.version_id}'
@@ -1103,9 +1107,12 @@ def approve_payroll():
     logger = logging.getLogger('payroll_engine')
     wants_json = request.headers.get('X-Approval-Outcome') == 'json'
 
-    def _fail(message, status_code=409, endpoint='payroll.payroll_confirm', **values):
+    def _fail(message, status_code=409, endpoint='payroll.payroll_confirm', extra=None, **values):
         if wants_json:
-            return jsonify({'ok': False, 'outcome': 'failed', 'message': message}), status_code
+            payload = {'ok': False, 'outcome': 'failed', 'message': message}
+            if extra:
+                payload.update(extra)
+            return jsonify(payload), status_code
         flash(message, 'danger')
         return redirect(url_for(endpoint, **values))
 
@@ -1419,6 +1426,17 @@ def approve_payroll():
     else:
         message = result.message
         if wants_json:
+            if getattr(result, 'rejected', False):
+                return _fail(
+                    message,
+                    422,
+                    'payroll.payroll_confirm',
+                    extra={
+                        'rejected': True,
+                        'upload_url': url_for('payroll.payroll_upload'),
+                    },
+                    run_id=run.id,
+                )
             return _fail(
                 message,
                 422,

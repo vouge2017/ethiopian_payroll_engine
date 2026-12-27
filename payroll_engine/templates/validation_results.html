@@ -35,7 +35,7 @@
         <p class="small mb-2">These employees start after the last day of this pay period, so they are not paid in this run.</p>
         <ul class="mb-0">
             {% for excluded in excluded_employees %}
-            <li><strong>{{ excluded.name }}</strong> ({{ excluded.employee_id }}) — {{ excluded.reason }}</li>
+            <li>{{ excluded.reason }}</li>
             {% endfor %}
         </ul>
     </div>

@@ -1464,16 +1464,12 @@ def approve_payroll():
         message = result.message
         if wants_json:
             if getattr(result, 'rejected', False):
-                return _fail(
-                    message,
-                    422,
-                    'payroll.payroll_confirm',
-                    extra={
-                        'rejected': True,
-                        'upload_url': url_for('payroll.payroll_upload'),
-                    },
-                    run_id=run.id,
-                )
+                extra = {'rejected': True}
+                if getattr(result, 'worksheet_url', None):
+                    extra['worksheet_url'] = result.worksheet_url
+                else:
+                    extra['upload_url'] = url_for('payroll.payroll_upload')
+                return _fail(message, 422, 'payroll.payroll_confirm', extra=extra, run_id=run.id)
             return _fail(
                 message,
                 422,

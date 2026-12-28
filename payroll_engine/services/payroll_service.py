@@ -44,6 +44,7 @@ class ApprovalResult:
         compliance_score=None,
         redirect_to=None,
         rejected=False,
+        worksheet_url=None,
     ):
         self.success = success
         self.message = message
@@ -52,6 +53,7 @@ class ApprovalResult:
         self.compliance_score = compliance_score
         self.redirect_to = redirect_to  # 'detail', 'runs', or 'upload'
         self.rejected = rejected
+        self.worksheet_url = worksheet_url
 
 
 class ReviewedPayrollMismatchError(ValueError):
@@ -429,7 +431,13 @@ def process_payroll(
 
     late_leave_message = refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, request_ip)
     if late_leave_message:
-        return ApprovalResult(success=False, message=late_leave_message, redirect_to='confirm', rejected=True)
+        return ApprovalResult(
+            success=False,
+            message=late_leave_message,
+            redirect_to='confirm',
+            rejected=True,
+            worksheet_url='/payroll/spreadsheet',
+        )
 
     from payroll_engine.pension import _get_rates
     from payroll_engine.tax import _get_brackets_and_relief

@@ -212,6 +212,48 @@ def parse_and_calculate_payroll(
     return employees_data, row_errors
 
 
+def approved_leave_reasons(company_id: int, employee_codes, for_date=None) -> dict[str, set[str]]:
+    """Return ``employee_code -> {approved sick/unpaid leave facts}`` in the pay month.
+
+    Both CSV upload review and approval of an already-uploaded run use this so
+    sick and unpaid leave get the same treatment and the same wording.
+    """
+    codes = {str(code).strip() for code in employee_codes if str(code).strip()}
+    if not codes:
+        return {}
+
+    from payroll_engine.leave import LeaveType
+    from payroll_engine.models import Employee, Leave
+    from payroll_engine.services.start_date_eligibility import month_end
+
+    payroll_date = for_date or date.today()
+    month_start = payroll_date.replace(day=1)
+    pay_month_end = month_end(payroll_date)
+    employees = Employee.query.filter(
+        Employee.company_id == company_id,
+        Employee.employee_id.in_(codes),
+        Employee.is_deleted.is_(False),
+    ).all()
+    if not employees:
+        return {}
+    employees_by_id = {employee.id: employee for employee in employees}
+    facts_by_type = {LeaveType.SICK: 'approved sick leave', LeaveType.UNPAID: 'approved unpaid leave'}
+    leaves = Leave.query.filter(
+        Leave.company_id == company_id,
+        Leave.employee_id.in_(employees_by_id),
+        Leave.leave_type.in_(list(facts_by_type)),
+        Leave.status == 'approved',
+        Leave.start_date <= pay_month_end,
+        Leave.end_date >= month_start,
+    ).all()
+    reasons: dict[str, set[str]] = {}
+    for leave in leaves:
+        if max(leave.start_date, month_start) <= min(leave.end_date, pay_month_end):
+            code = employees_by_id[leave.employee_id].employee_id
+            reasons.setdefault(code, set()).add(facts_by_type[leave.leave_type])
+    return reasons
+
+
 def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], for_date=None) -> str | None:
     """Explain when the simple CSV review cannot include existing payroll facts."""
     if not employees_data:
@@ -219,8 +261,7 @@ def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], f
 
     from sqlalchemy import or_
 
-    from payroll_engine.leave import LeaveType
-    from payroll_engine.models import Employee, EmployeeDeduction, Leave
+    from payroll_engine.models import Employee, EmployeeDeduction
     from payroll_engine.models_payroll_elements import (
         PayItemClassification,
         PayItemType,
@@ -228,7 +269,6 @@ def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], f
     )
 
     payroll_date = for_date or date.today()
-    month_start = payroll_date.replace(day=1)
     employee_codes = {str(row.get('id', '')).strip() for row in employees_data}
     employees = Employee.query.filter(
         Employee.company_id == company_id,
@@ -281,17 +321,9 @@ def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], f
             continue
         unsupported.setdefault(assignment.employee_id, set()).add('active deductions')
 
-    unpaid_leave = Leave.query.filter(
-        Leave.company_id == company_id,
-        Leave.employee_id.in_(employee_ids),
-        Leave.leave_type == LeaveType.UNPAID,
-        Leave.status == 'approved',
-        Leave.start_date <= payroll_date,
-        Leave.end_date >= month_start,
-    ).all()
-    for leave in unpaid_leave:
-        if max(leave.start_date, month_start) <= min(leave.end_date, payroll_date):
-            unsupported.setdefault(leave.employee_id, set()).add('approved unpaid leave')
+    for code, facts in approved_leave_reasons(company_id, employee_codes, payroll_date).items():
+        employee = next(row for row in employees if row.employee_id == code)
+        unsupported.setdefault(employee.id, set()).update(facts)
 
     if not unsupported:
         return None

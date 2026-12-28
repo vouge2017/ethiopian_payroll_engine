@@ -1,6 +1,5 @@
 """Saved monthly worksheet reviews: pure preview, frozen amounts, one approval."""
 
-import calendar
 import json
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -9,12 +8,10 @@ from flask import abort
 
 from payroll_engine import db
 from payroll_engine.bank_file import normalise_payment_account
-from payroll_engine.leave import DEFAULT_SICK_TIER_1_DAYS, LeaveType
 from payroll_engine.models import (
     Company,
     Employee,
     EmployeeDeduction,
-    Leave,
     OvertimeEntry,
     PayrollDraft,
     PayrollRun,
@@ -25,6 +22,7 @@ from payroll_engine.models import (
 from payroll_engine.models_payroll_elements import PayItemType, PayrollItemAssignment
 from payroll_engine.payroll_elements import _load_employee_items, calculate_payroll_from_assignments
 from payroll_engine.services.correction_context import freeze_context
+from payroll_engine.services.leave_reductions import calculate_leave_reductions
 from payroll_engine.services.start_date_eligibility import (
     month_end,
     no_eligible_message,
@@ -133,32 +131,8 @@ def _earning(employee, key, label, amount, *, tax_treatment='taxable', exempt_ca
 
 
 def _leave_reductions(employee, start, end):
-    daily = (employee.basic_salary + employee.allowances) / 30
-    sick, unpaid = Decimal('0'), Decimal('0')
-    year_ago = end.replace(year=end.year - 1, day=min(end.day, calendar.monthrange(end.year - 1, end.month)[1]))
-    history = Leave.query.filter(
-        Leave.company_id == employee.company_id,
-        Leave.employee_id == employee.id,
-        Leave.status == 'approved',
-        Leave.start_date <= end,
-        Leave.end_date >= year_ago,
-    ).all()
-    cumulative_sick = sum(
-        lv.days_requested for lv in history if lv.leave_type == LeaveType.SICK and lv.start_date >= year_ago
-    )
-    for leave in history:
-        overlap_start, overlap_end = max(start, leave.start_date), min(end, leave.end_date)
-        if overlap_start > overlap_end:
-            continue
-        days = (overlap_end - overlap_start).days + 1
-        if leave.leave_type == LeaveType.UNPAID:
-            unpaid += daily * days
-        elif leave.leave_type == LeaveType.SICK:
-            before = cumulative_sick - leave.days_requested
-            full = min(max(0, DEFAULT_SICK_TIER_1_DAYS - before), days)
-            half = min(max(0, days - full), max(0, 2 * DEFAULT_SICK_TIER_1_DAYS - before - full))
-            sick += daily * (Decimal(half) / 2 + days - full - half)
-    return sick.quantize(Q), unpaid.quantize(Q)
+    """Delegate to the one shared leave-reduction calculation (issue #201)."""
+    return calculate_leave_reductions(employee, start, end)
 
 
 def _balance_state(row):

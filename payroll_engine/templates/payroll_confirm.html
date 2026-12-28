@@ -446,13 +446,21 @@ if (approveForm) {
             // a known failure, so it is safe to re-enable the form.
             const failureText = escapeOutcomeText(data.message || data.error || '');
             if (data.rejected) {
-                // An eligibility block rejects the upload run. Do not leave an
-                // Approve button on screen; point the owner back to upload.
-                const uploadUrl = escapeOutcomeText(data.upload_url || '/payroll');
+                // A rejected run cannot be approved as-is; leave no Approve
+                // button on screen. Leave rejections point to the monthly
+                // worksheet, while eligibility rejections point back to upload.
+                let actionLink;
+                if (data.worksheet_url) {
+                    const worksheetUrl = escapeOutcomeText(data.worksheet_url);
+                    actionLink = '<div class="mt-2"><a class="btn btn-primary btn-sm" id="approval-worksheet-link" href="' + worksheetUrl + '">Open the monthly worksheet</a></div>';
+                } else {
+                    const uploadUrl = escapeOutcomeText(data.upload_url || '/payroll');
+                    actionLink = '<div class="mt-2"><a class="btn btn-primary btn-sm" id="approval-upload-link" href="' + uploadUrl + '">Upload the payroll again</a></div>';
+                }
                 renderApprovalOutcome(
                     'danger',
                     '<strong>Approval did not complete.</strong> ' + failureText,
-                    '<div class="mt-2"><a class="btn btn-primary btn-sm" id="approval-upload-link" href="' + uploadUrl + '">Upload the payroll again</a></div>'
+                    actionLink
                 );
                 approveForm.hidden = true;
                 const formCard = approveForm.closest('.card');

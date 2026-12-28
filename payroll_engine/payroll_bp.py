@@ -986,9 +986,23 @@ def payroll_confirm(run_id):
             # approval form again, and the outcome must be visible without JS.
             return render_template('payroll_already_approved.html', run=run)
         if run.status == 'rejected':
-            # An eligibility-blocked run cannot be approved as-is; show the
-            # outcome and point back to upload without an approve form (#194).
-            return render_template('payroll_rejected.html', run=run)
+            # A blocked run cannot be approved as-is; show the outcome without
+            # an approve form. Leave rejections point to the monthly worksheet;
+            # eligibility rejections keep the #194 upload wording.
+            leave_rejection = None
+            from payroll_engine.models import AuditLog
+
+            for entry in (
+                AuditLog.query.filter_by(company_id=_company_id(), action='payroll_rejected')
+                .order_by(AuditLog.id.desc())
+                .limit(20)
+                .all()
+            ):
+                details = entry.details or {}
+                if details.get('run_id') == run.id and details.get('reason') == 'approved_leave_after_upload':
+                    leave_rejection = details
+                    break
+            return render_template('payroll_rejected.html', run=run, leave_rejection=leave_rejection)
         flash('This payroll run is not in review status.', 'danger')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
     identity_scope = f'{_company_id()}:{current_user.id}:{run.id}:{run.version_id}'
@@ -1231,7 +1245,13 @@ def approve_payroll():
         run, _company_id(), current_user.id, current_user.email, request.remote_addr
     )
     if late_leave_message:
-        return _fail(late_leave_message, 409, 'payroll.payroll_runs')
+        return _fail(
+            late_leave_message,
+            409,
+            'payroll.payroll_confirm',
+            run_id=run.id,
+            extra={'rejected': True, 'worksheet_url': url_for('payroll.payroll_spreadsheet')},
+        )
 
     # Trust Architecture — check for blocking issues before approval
     from payroll_engine import models as trust_models

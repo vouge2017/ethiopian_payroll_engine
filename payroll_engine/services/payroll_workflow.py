@@ -224,9 +224,11 @@ def approved_leave_reasons(company_id: int, employee_codes, for_date=None) -> di
 
     from payroll_engine.leave import LeaveType
     from payroll_engine.models import Employee, Leave
+    from payroll_engine.services.start_date_eligibility import month_end
 
     payroll_date = for_date or date.today()
     month_start = payroll_date.replace(day=1)
+    pay_month_end = month_end(payroll_date)
     employees = Employee.query.filter(
         Employee.company_id == company_id,
         Employee.employee_id.in_(codes),
@@ -241,12 +243,12 @@ def approved_leave_reasons(company_id: int, employee_codes, for_date=None) -> di
         Leave.employee_id.in_(employees_by_id),
         Leave.leave_type.in_(list(facts_by_type)),
         Leave.status == 'approved',
-        Leave.start_date <= payroll_date,
+        Leave.start_date <= pay_month_end,
         Leave.end_date >= month_start,
     ).all()
     reasons: dict[str, set[str]] = {}
     for leave in leaves:
-        if max(leave.start_date, month_start) <= min(leave.end_date, payroll_date):
+        if max(leave.start_date, month_start) <= min(leave.end_date, pay_month_end):
             code = employees_by_id[leave.employee_id].employee_id
             reasons.setdefault(code, set()).add(facts_by_type[leave.leave_type])
     return reasons

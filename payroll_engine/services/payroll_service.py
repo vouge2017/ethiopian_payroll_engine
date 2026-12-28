@@ -173,9 +173,11 @@ def refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, reque
 
     draft = PayrollDraft.query.filter_by(payroll_run_id=run.id, company_id=company_id).first()
     rows = draft.employee_data if draft else []
-    # Parsed CSV reviews always carry tax_breakdown; hand-built legacy drafts
-    # without it keep their established approval-time leave adjustment path.
-    if run.source == 'spreadsheet' or not any('tax_breakdown' in row for row in rows):
+    # Parsed CSV reviews carry tax_breakdown; 'Use Last Payroll' full rows carry
+    # identity/preview keys without it. Hand-built legacy drafts used by older
+    # tests have neither and keep their established approval-time leave path.
+    is_preview_draft = any('tax_breakdown' in row or ('fayda_fin' in row and 'department' in row) for row in rows)
+    if run.source == 'spreadsheet' or not is_preview_draft:
         return None
     reasons = approved_leave_reasons(company_id, [row.get('id') for row in rows], run.run_date or date.today())
     if not reasons:
@@ -198,7 +200,9 @@ def refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, reque
             {
                 'run_id': run_id,
                 'reason': 'approved_leave_after_upload',
+                'employee_id': code,
                 'facts': {key: sorted(value) for key, value in reasons.items()},
+                'message': message,
                 'approved_by': user_email,
                 'approval_ip': request_ip,
             },

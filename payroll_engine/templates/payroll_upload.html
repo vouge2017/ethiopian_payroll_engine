@@ -516,6 +516,7 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
                 net: e.net || 0,
                 bank_account: e.bank_account || '',
                 department: e.department || '',
+                is_new: e.is_new || false,
             }));
 
             previewData = {
@@ -607,9 +608,12 @@ EMP001,Dawit Mekonnen,1234567890,10000,2000,cbe:1000123456789,Sales,Sales Manage
         tbody.innerHTML = '';
         data.employees.forEach(emp => {
             const tr = document.createElement('tr');
+            const newBadge = emp.is_new
+                ? `<span class="badge bg-info text-dark ms-1" title="New hire for this payroll period">New</span>`
+                : '';
             tr.innerHTML = `
                 <td data-label="ID">${esc(emp.id)}</td>
-                <td data-label="Name"><strong>${esc(emp.name)}</strong></td>
+                <td data-label="Name"><strong>${esc(emp.name)}</strong>${newBadge}</td>
                 <td data-label="Basic" class="text-end">${Number(emp.basic).toLocaleString('en', {minimumFractionDigits: 2})}</td>
                 <td data-label="Allow." class="text-end">${Number(emp.allowances).toLocaleString('en', {minimumFractionDigits: 2})}</td>
                 <td data-label="Gross" class="text-end">${emp.gross > 0 ? Number(emp.gross).toLocaleString('en', {minimumFractionDigits: 2}) : '—'}</td>

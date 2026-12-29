@@ -64,6 +64,7 @@ from payroll_engine.services.payroll_workflow import (
     csv_review_unsupported_reason,
     get_previous_payslips,
     parse_and_calculate_payroll,
+    worksheet_fact_reasons,
 )
 from payroll_engine.services.salary_changes import SALARY_REASONS
 from payroll_engine.services.start_date_eligibility import month_end
@@ -228,6 +229,16 @@ def api_last_run():
             for fact in facts:
                 _flag(employee, fact)
 
+    # Facts the monthly worksheet owns for this month: a saved bonus, saved
+    # absence days, or overtime entries. Zero values never refuse.
+    for code, facts in worksheet_fact_reasons(
+        company_id, [employee.employee_id for employee in eligible], payroll_date
+    ).items():
+        employee = next((row for row in eligible if row.employee_id == code), None)
+        if employee is not None:
+            for fact in facts:
+                _flag(employee, fact)
+
     for record in EmployeeAllowance.query.filter(
         EmployeeAllowance.company_id == company_id,
         EmployeeAllowance.employee_id.in_(employee_ids),
@@ -288,6 +299,9 @@ def api_last_run():
         )
         # Full-shape row (the keys the CSV upload path produces) so that
         # validation -> draft -> approval works without client round-trips.
+        # The explicit last_run_review marker identifies these rows at
+        # validate and approval: the reviewed figures must be re-verified
+        # when the draft is approved, and worksheet-fact refusals apply.
         full_rows.append(
             {
                 'id': employee.employee_id,
@@ -302,6 +316,7 @@ def api_last_run():
                 'position': employee.position or '',
                 'start_date': employee.start_date.isoformat() if employee.start_date else None,
                 'is_new': is_new,
+                'last_run_review': True,
                 'gross': float(result['gross']),
                 'tax': float(result['tax']),
                 'pension_employee': float(result['pension_employee']),
@@ -524,6 +539,26 @@ def api_validate():
         db.session.delete(preview)
         db.session.commit()
         return jsonify({'ok': False, 'error': unsupported_reason}), 400
+
+    # Issue #202: a Use Last Payroll review cannot include worksheet facts for
+    # the pay month (saved bonus, saved absence days, overtime entries). Check
+    # again at validate in case one was saved after the preview was issued.
+    if any(isinstance(row, dict) and row.get('last_run_review') for row in employees_data):
+        fact_reasons = worksheet_fact_reasons(_company_id(), [row.get('id') for row in employees_data], date.today())
+        if fact_reasons:
+            code = min(fact_reasons)
+            facts = ' and '.join(sorted(fact_reasons[code]))
+            db.session.delete(preview)
+            db.session.commit()
+            return jsonify(
+                {
+                    'ok': False,
+                    'error': (
+                        f'Use Last Payroll cannot include {facts} for {code}. '
+                        'Use the monthly worksheet review instead; no payroll draft was created.'
+                    ),
+                }
+            ), 400
 
     previous_payslips = get_previous_payslips(_company_id())
     validation_results = validate_payroll_data(
@@ -1120,7 +1155,10 @@ def payroll_confirm(run_id):
                 .all()
             ):
                 details = entry.details or {}
-                if details.get('run_id') == run.id and details.get('reason') == 'approved_leave_after_upload':
+                if details.get('run_id') == run.id and details.get('reason') in (
+                    'approved_leave_after_upload',
+                    'worksheet_facts_after_review',
+                ):
                     leave_rejection = details
                     break
             return render_template('payroll_rejected.html', run=run, leave_rejection=leave_rejection)
@@ -1368,6 +1406,22 @@ def approve_payroll():
     if late_leave_message:
         return _fail(
             late_leave_message,
+            409,
+            'payroll.payroll_confirm',
+            run_id=run.id,
+            extra={'rejected': True, 'worksheet_url': url_for('payroll.payroll_spreadsheet')},
+        )
+
+    # Issue #202: a Use Last Payroll review also cannot include worksheet
+    # bonus/absence days or overtime entered after the review was prepared.
+    from payroll_engine.services.payroll_service import refuse_last_run_for_worksheet_facts
+
+    worksheet_message = refuse_last_run_for_worksheet_facts(
+        run, _company_id(), current_user.id, current_user.email, request.remote_addr
+    )
+    if worksheet_message:
+        return _fail(
+            worksheet_message,
             409,
             'payroll.payroll_confirm',
             run_id=run.id,

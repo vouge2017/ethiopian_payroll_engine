@@ -16,7 +16,12 @@ FEATURE_HEAD = 'f4a5b6c7d8f0'
 MAIN_HEAD = 'a9b8c7d6e5f4'
 COMPLIANCE_HEAD = 'zz1a2b3c4d5e'
 MERGE_HEAD = 'f4a5b6c7d8f1'
-HEAD = 'l20261119a02'
+
+
+def alembic_head(cfg):
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1, f'Expected exactly one Alembic head, found {heads}'
+    return heads[0]
 
 
 @pytest.fixture
@@ -87,7 +92,7 @@ def financial_snapshot(engine):
 
 
 def assert_reconciled(engine, cfg, company, original):
-    assert ScriptDirectory.from_config(cfg).get_heads() == [HEAD]
+    head = alembic_head(cfg)
     inspector = sa.inspect(engine)
     assert {'support_ticket', 'support_ticket_message', 'platform_audit_log', 'impersonation_session'} <= set(
         inspector.get_table_names()
@@ -109,7 +114,7 @@ def assert_reconciled(engine, cfg, company, original):
         assert conn.execute(
             sa.text('SELECT compliance_deadlines FROM company WHERE id = :id'), {'id': company}
         ).scalar_one() == {'paye': 10}
-        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == HEAD
+        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == head
 
 
 @pytest.mark.parametrize('baseline', ['fresh', 'feature', 'main'])
@@ -196,7 +201,7 @@ def test_downgrade_preserves_populated_support_history(database):
     with pytest.raises(RuntimeError, match='preserve their history'):
         command.downgrade(cfg, MERGE_HEAD)
     with engine.connect() as conn:
-        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == HEAD
+        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == alembic_head(cfg)
         assert conn.execute(sa.text('SELECT ticket_code FROM support_ticket')).scalar_one() == 'SYNTHETIC-KEEP'
 
 
@@ -220,7 +225,7 @@ def test_approval_retry_history_blocks_downgrade(database):
     with pytest.raises(RuntimeError, match='approval retry records exist'):
         command.downgrade(cfg, 'h1334c2024a1')
     with engine.connect() as conn:
-        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == HEAD
+        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == alembic_head(cfg)
         assert conn.execute(sa.text('SELECT count(*) FROM approval_idempotency')).scalar_one() == 1
 
 
@@ -249,4 +254,4 @@ def test_review_version_upgrade_preserves_unknown_history_and_guards_downgrade(d
         command.downgrade(cfg, 'j20261103a01')
     with engine.connect() as conn:
         assert conn.execute(sa.text('SELECT reviewed_version FROM approval_idempotency')).scalar_one() == 4
-        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == HEAD
+        assert conn.execute(sa.text('SELECT version_num FROM alembic_version')).scalar_one() == alembic_head(cfg)

@@ -5,7 +5,63 @@ Import from this file instead of duplicating setup functions.
 """
 
 from datetime import date
+from pathlib import Path
 from unittest.mock import MagicMock
+
+
+def synthetic_pdf_bytes(text='Payslip Synthetic NET PAY'):
+    """Return minimal structurally valid single-page PDF bytes for tests.
+
+    The bytes are valid enough for real PDF validators/readers (classic xref,
+    complete objects, page tree and a real content stream) while using only
+    synthetic test text.
+    """
+    escaped = text.replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+    stream = f'BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET'.encode('ascii')
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        (
+            b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] '
+            b'/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>'
+        ),
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+        b'<< /Length ' + str(len(stream)).encode('ascii') + b' >>\nstream\n' + stream + b'\nendstream',
+    ]
+    data = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n')
+    offsets = []
+    for index, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data.extend(f'{index} 0 obj\n'.encode('ascii'))
+        data.extend(body)
+        data.extend(b'\nendobj\n')
+    xref_offset = len(data)
+    data.extend(f'xref\n0 {len(objects) + 1}\n'.encode('ascii'))
+    data.extend(b'0000000000 65535 f \n')
+    for offset in offsets:
+        data.extend(f'{offset:010d} 00000 n \n'.encode('ascii'))
+    data.extend(
+        f'trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n'.encode('ascii')
+    )
+    return bytes(data)
+
+
+def write_synthetic_pdf(path, text='Payslip Synthetic NET PAY'):
+    """Write a valid synthetic PDF to *path* and return it as a string."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(synthetic_pdf_bytes(text))
+    return str(target)
+
+
+def terminal_failed_queue(job_id='rq-synthetic-failed'):
+    """Return a fake queue whose deterministic job reports a terminal failure."""
+    queue = MagicMock()
+    job = MagicMock()
+    job.get_status.return_value = 'failed'
+    queue.fetch_job.return_value = job
+    queue.enqueue.return_value = MagicMock(id=job_id)
+    return queue
 
 
 def synthetic_payroll_rules():

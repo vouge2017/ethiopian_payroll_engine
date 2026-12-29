@@ -75,8 +75,18 @@
 **What happens:** New code breaks the application.
 
 **Action:**
-1. Render Dashboard → Service → Rollback (select previous deploy)
-2. Or: `git revert HEAD && git push origin main` (auto-deploys)
+1. Render Dashboard → Service → Rollback (select previous deploy).
+2. Or: revert the bad commit on a branch and open a draft PR; merge only after
+   review. Never push to `main` or deploy from an AI session.
+
+   ```bash
+   git fetch origin
+   git switch -c fix/revert-bad-deploy origin/main
+   git revert <bad-commit-sha>
+   git push -u origin fix/revert-bad-deploy
+   gh pr create --draft --base main --head fix/revert-bad-deploy
+   ```
+
 3. Verify: Login, run health check, test payroll calculation
 
 **No data loss.** Database is unchanged.

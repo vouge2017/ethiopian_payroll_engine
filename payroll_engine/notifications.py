@@ -3,10 +3,16 @@
 Usage:
     from payroll_engine.notifications import notify
     notify(company_id, user_id, "Payroll approved", employee_phone="+251911234567")
+
+Employee salary WhatsApps have exactly one post-commit path:
+`notify_payroll_approved`. They are opt-in per company and their start or
+delivery failures can never affect the approval outcome. Logs contain IDs and
+counts only — never phone numbers, names or provider response payloads.
 """
 
 import logging
 import os
+import threading
 
 from payroll_engine import db
 from payroll_engine.models import Notification
@@ -43,7 +49,7 @@ def send_whatsapp(phone, message):
         return False
 
     if not phone:
-        logger.warning('No phone number provided for WhatsApp')
+        logger.warning('WhatsApp skipped: no recipient')
         return False
 
     # Normalize phone
@@ -69,13 +75,14 @@ def send_whatsapp(phone, message):
             timeout=10,
         )
         if resp.status_code in (200, 201):
-            logger.info(f'WhatsApp sent to {phone}')
+            logger.info('WhatsApp SENT')
             return True
-        else:
-            logger.error(f'WhatsApp API error {resp.status_code}: {resp.text}')
-            return False
-    except Exception as e:
-        logger.error(f'WhatsApp send failed: {e}')
+        # Never log the provider's response body: it can contain recipient
+        # identifiers or message content.
+        logger.error('WhatsApp FAILED status=%s', resp.status_code)
+        return False
+    except Exception as exc:
+        logger.error('WhatsApp EXCEPTION error_type=%s', type(exc).__name__)
         return False
 
 
@@ -100,17 +107,23 @@ def notify(company_id, user_id, message, notif_type='info', link=None, employee_
         send_whatsapp(employee_phone, wa_msg)
 
 
-def notify_payroll_approved(company_id, employees_data, run_reference):
-    """Send notifications when payroll is approved.
+def _employee_log_id(employee):
+    return employee.get('employee_id') or employee.get('payslip_id') or 'unknown'
 
-    Args:
-        company_id: Company ID
-        employees_data: List of dicts with employee info and payslip data
-        run_reference: Payroll run reference (e.g., "PR-2026-07-001")
+
+def _deliver_payroll_approved(company_id, employees_data, run_reference, run_id=None):
+    """Deliver the one post-commit payroll approval notification path.
+
+    In-app owner/accountant notices are always created. Employee salary
+    WhatsApps are sent only when the company explicitly opted in.
     """
-    from payroll_engine.models import User, UserCompany
+    from payroll_engine.models import Company, User, UserCompany
 
-    # Notify all owners/accountants in the company
+    company = db.session.get(Company, company_id)
+    if company is None:
+        logger.error('payroll_notification SKIPPED company_id=%s reason=company_missing', company_id)
+        return
+
     users = (
         User.query.join(UserCompany)
         .filter(UserCompany.company_id == company_id, User.role.in_(['owner', 'accountant']))
@@ -118,28 +131,154 @@ def notify_payroll_approved(company_id, employees_data, run_reference):
     )
 
     for user in users:
-        notify(
-            company_id=company_id,
-            user_id=user.id,
-            message=f'Payroll {run_reference} has been approved for {len(employees_data)} employees. Payment is still pending.',
-            notif_type='success',
-            link='/payroll/runs',  # Will be resolved by the template
-        )
-
-    # Send WhatsApp to each employee
-    for emp_data in employees_data:
-        phone = emp_data.get('phone')
-        name = emp_data.get('name', 'Employee')
-        net_pay = emp_data.get('net', 0)
-
-        if phone:
-            wa_msg = (
-                f'Hello {name},\n\n'
-                f'Your payroll has been approved with net pay of ETB {net_pay:,.2f}. Payment is handled separately.\n'
-                f'Payslip: {run_reference}\n\n'
-                f'Log in to view your detailed payslip.'
+        try:
+            create_in_app_notification(
+                company_id=company_id,
+                user_id=user.id,
+                message=f'Payroll {run_reference} has been approved for {len(employees_data)} employees. Payment is still pending.',
+                notif_type='success',
+                link='/payroll/runs',
             )
-            send_whatsapp(phone, wa_msg)
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            logger.error(
+                'payroll_notification IN_APP_FAILED company_id=%s user_id=%s error_type=%s',
+                company_id,
+                user.id,
+                type(exc).__name__,
+            )
+
+    if not company.salary_notifications_enabled:
+        logger.info(
+            'salary_notification DISABLED company_id=%s employee_count=%s',
+            company_id,
+            len(employees_data),
+        )
+        return
+
+    sent = 0
+    failed = 0
+    for employee in employees_data:
+        employee_id = _employee_log_id(employee)
+        phone = employee.get('phone')
+        name = employee.get('name', 'Employee')
+        net_pay = employee.get('net', 0)
+
+        if not phone:
+            failed += 1
+            logger.info(
+                'salary_notification FAILED company_id=%s employee_id=%s run_id=%s reason=missing_phone',
+                company_id,
+                employee_id,
+                run_id,
+            )
+            continue
+
+        wa_msg = (
+            f'Hello {name},\n\n'
+            f'Your payroll has been approved with net pay of ETB {net_pay:,.2f}. Payment is handled separately.\n'
+            f'Payslip: {run_reference}\n\n'
+            f'Log in to view your detailed payslip.'
+        )
+        try:
+            if send_whatsapp(phone, wa_msg):
+                sent += 1
+                logger.info(
+                    'salary_notification SENT company_id=%s employee_id=%s run_id=%s',
+                    company_id,
+                    employee_id,
+                    run_id,
+                )
+            else:
+                failed += 1
+                logger.info(
+                    'salary_notification FAILED company_id=%s employee_id=%s run_id=%s',
+                    company_id,
+                    employee_id,
+                    run_id,
+                )
+        except Exception as exc:
+            # Provider errors and payloads are deliberately not logged.
+            failed += 1
+            logger.error(
+                'salary_notification EXCEPTION company_id=%s employee_id=%s run_id=%s error_type=%s',
+                company_id,
+                employee_id,
+                run_id,
+                type(exc).__name__,
+            )
+
+    logger.info(
+        'salary_notification SUMMARY company_id=%s run_id=%s sent=%s failed=%s',
+        company_id,
+        run_id,
+        sent,
+        failed,
+    )
+
+
+def notify_payroll_approved(company_id, employees_data, run_reference, synchronous=False, run_id=None):
+    """Send notifications when payroll is approved.
+
+    This is the ONLY path that delivers employee salary WhatsApps. It runs
+    after the approval transaction commits, never from inside the payroll
+    service. In production it starts a daemon thread; in tests it runs inline.
+    Start and delivery failures are contained and never affect approval.
+
+    Args:
+        company_id: Company ID
+        employees_data: List of dicts with employee info and payslip data
+        run_reference: Payroll run reference (e.g., "PR-2026-07-001")
+        synchronous: If True, run in current thread (for testing).
+        run_id: Optional payroll run id for log correlation.
+    """
+    from flask import current_app
+
+    app = current_app._get_current_object()
+
+    if synchronous or app.config.get('TESTING'):
+        try:
+            _deliver_payroll_approved(company_id, employees_data, run_reference, run_id=run_id)
+        except Exception as exc:
+            logger.error(
+                'payroll_notification EXCEPTION company_id=%s run_id=%s error_type=%s',
+                company_id,
+                run_id,
+                type(exc).__name__,
+            )
+        return
+
+    def runner():
+        with app.app_context():
+            try:
+                _deliver_payroll_approved(company_id, employees_data, run_reference, run_id=run_id)
+            except Exception as exc:
+                logger.error(
+                    'payroll_notification EXCEPTION company_id=%s run_id=%s error_type=%s',
+                    company_id,
+                    run_id,
+                    type(exc).__name__,
+                )
+
+    try:
+        thread = threading.Thread(target=runner, daemon=True)
+        thread.start()
+        logger.info(
+            'payroll_notification STARTED company_id=%s run_id=%s employee_count=%s',
+            company_id,
+            run_id,
+            len(employees_data),
+        )
+    except Exception as exc:
+        # A failed thread start must never turn a committed approval into an
+        # error response.
+        logger.error(
+            'payroll_notification START_FAILED company_id=%s run_id=%s error_type=%s',
+            company_id,
+            run_id,
+            type(exc).__name__,
+        )
 
 
 def notify_leave_decision(leave, decision, manager_name=None):

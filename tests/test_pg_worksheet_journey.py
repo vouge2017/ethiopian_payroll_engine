@@ -37,7 +37,7 @@ def run_id(response):
 
 def saved_review(worksheet, monkeypatch, **inputs):
     app, client, ids, engine, _ = worksheet
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', lambda *args: None)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     monkeypatch.setattr('payroll_engine.webhooks.fire_webhook', lambda *args, **kwargs: None)
     assert client.post('/payroll/spreadsheet', data=form(ids, **inputs)).status_code == 302
     rid = run_id(review(client))
@@ -118,6 +118,9 @@ def test_saved_worksheet_review_approval_pdf_and_bank_agree(worksheet, monkeypat
             ).scalar_one()
             == 1
         )
+    from helpers import terminal_failed_queue
+
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: terminal_failed_queue())
     pdf = client.get(f'/payslips/{psid}/download')
     assert pdf.status_code == 200 and pdf.mimetype == 'application/pdf'
     extracted = '\n'.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)
@@ -250,7 +253,7 @@ def test_concurrent_review_and_approval_have_one_effect(worksheet, monkeypatch):
         session['_user_id'] = str(ids['user'])
         session['_fresh'] = True
         session['active_company_id'] = ids['company']
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', lambda *args: None)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     monkeypatch.setattr('payroll_engine.webhooks.fire_webhook', lambda *args, **kwargs: None)
     assert client.post('/payroll/spreadsheet', data=form(ids, advance='500')).status_code == 302
 
@@ -364,7 +367,8 @@ def test_new_key_and_confirmation_reload_show_existing_approval(worksheet, monke
     assert b'This payroll was already approved' in result.data
     assert b'Payment pending' in result.data
     reopened = client.get(f'/payroll/{rid}/confirm', follow_redirects=True)
-    assert b'This payroll was already approved' in reopened.data
+    assert b'This run is already approved.' in reopened.data
+    assert b'id="approve-form"' not in reopened.data
     with engine.connect() as conn:
         assert (
             conn.execute(text('SELECT count(*) FROM payslip WHERE payroll_run_id=:id'), {'id': rid}).scalar_one() == 1
@@ -446,7 +450,7 @@ config.TestingConfig.SQLALCHEMY_DATABASE_URI = os.environ['TEST_DATABASE_URL']
 from payroll_engine import create_app, db
 import payroll_engine.tasks, payroll_engine.webhooks, payroll_engine.notifications
 from sqlalchemy import text
-payroll_engine.tasks.enqueue_batch = lambda *args: None
+payroll_engine.tasks._get_queue = lambda: None
 payroll_engine.webhooks.fire_webhook = lambda *args, **kwargs: None
 payroll_engine.notifications.notify_payroll_approved = lambda *args, **kwargs: None
 app = create_app()
@@ -747,14 +751,14 @@ def test_approval_key_can_retry_after_transaction_failure(worksheet, monkeypatch
 
 def test_queue_failure_preserves_approved_money_and_retry(worksheet, monkeypatch):
     _app, client, ids, engine, rid = saved_review(worksheet, monkeypatch)
-
-    def unavailable(*args):
-        raise ConnectionError('synthetic queue unavailable')
-
-    monkeypatch.setattr('payroll_engine.tasks.enqueue_batch', unavailable)
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: None)
     assert client.post('/payroll/approve', data={'run_id': rid, 'password': 'Synthetic1!'}).status_code == 302
     assert client.post('/payroll/approve', data={'run_id': rid, 'password': 'Synthetic1!'}).status_code == 302
     with engine.connect() as conn:
+        pending = conn.execute(
+            text('SELECT pdf_pending, pdf_batch_id FROM payroll_run WHERE id=:id'), {'id': rid}
+        ).one()
+        assert pending.pdf_pending is True and pending.pdf_batch_id
         assert (
             conn.execute(text('SELECT status FROM payroll_run WHERE id=:id'), {'id': rid}).scalar_one() == 'completed'
         )
@@ -766,6 +770,23 @@ def test_queue_failure_preserves_approved_money_and_retry(worksheet, monkeypatch
             ).scalar_one()
             == 1
         )
+    # While the queue state cannot be verified, a download must not start a
+    # replacement generation or clear the pending batch.
+    blocked = client.get(f'/payslips/{psid}/download')
+    assert blocked.status_code == 302
+    with engine.connect() as conn:
+        still_pending = conn.execute(
+            text('SELECT pdf_pending, pdf_batch_id FROM payroll_run WHERE id=:id'), {'id': rid}
+        ).one()
+        assert still_pending.pdf_pending is True and still_pending.pdf_batch_id
+        assert (
+            conn.execute(text('SELECT pdf_status FROM payslip WHERE payroll_run_id=:id'), {'id': rid}).scalar_one()
+            != 'generated'
+        )
+    # Once the queue confirms a terminal failure, inline recovery is safe.
+    from helpers import terminal_failed_queue
+
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: terminal_failed_queue())
     assert client.get(f'/payslips/{psid}/download').status_code == 200
 
 

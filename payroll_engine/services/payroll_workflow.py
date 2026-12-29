@@ -5,7 +5,7 @@ Routes in main.py delegate to this module so they stay thin.
 
 import math
 import os
-from datetime import date
+from datetime import date, datetime
 
 from payroll_engine.payroll import calculate_payroll
 from payroll_engine.tax import calculate_tax_breakdown
@@ -46,15 +46,27 @@ def _is_comment_or_blank_row(line: str, required_col_count: int = 4) -> bool:
         return True
 
 
-def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
+def parse_and_calculate_payroll(
+    filepath: str, *, company_id=None, warnings: list[str] | None = None
+) -> tuple[list[dict], list[str]]:
     """Parse a CSV or Excel file and calculate payroll for each row.
 
     Returns:
         (employees_data, row_errors) where employees_data is a list of dicts
         with calculated payroll fields, and row_errors is a list of error strings.
+
+    When ``company_id`` is supplied, an unreadable ``start_date`` for an
+    existing saved employee is ignored in favour of the saved start date and
+    reported through the optional non-blocking ``warnings`` collector.  An
+    unreadable date for a new/unknown employee stays a blocking row error and
+    asks for ``YYYY-MM-DD`` instead of guessing day/month order.
     """
+    from payroll_engine.services.start_date_eligibility import coerce_start_date
+
     employees_data = []
     row_errors = []
+    if warnings is None:
+        warnings = []
 
     # Detect file type
     ext = os.path.splitext(filepath)[1].lower()
@@ -128,14 +140,56 @@ def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
                 continue
             result = calculate_payroll(basic, allow)
             tax_bd = calculate_tax_breakdown(result['taxable'])
+            employee_code = str(row.get('employee_id', '')).strip()
+            raw_start_date = row.get('start_date')
+            if isinstance(raw_start_date, datetime):
+                start_date_value = raw_start_date.date().isoformat()
+            elif isinstance(raw_start_date, date):
+                start_date_value = raw_start_date.isoformat()
+            else:
+                start_date_text = str(raw_start_date or '').strip()
+                if not start_date_text:
+                    start_date_value = ''
+                else:
+                    try:
+                        parsed_start = coerce_start_date(start_date_text)
+                    except ValueError:
+                        saved_employee = None
+                        if company_id is not None and employee_code:
+                            from payroll_engine.models import Employee
+
+                            saved_employee = Employee.query.filter_by(
+                                company_id=company_id,
+                                employee_id=employee_code,
+                                is_deleted=False,
+                            ).first()
+                        if saved_employee is None:
+                            row_errors.append(
+                                f'Row {row_idx}: unreadable start_date {start_date_text!r} for '
+                                f'{employee_code or "employee"}; use YYYY-MM-DD (for example 2024-01-15).'
+                            )
+                            continue
+                        try:
+                            saved_start = coerce_start_date(saved_employee.start_date)
+                        except ValueError:
+                            saved_start = None
+                        start_date_value = saved_start.isoformat() if saved_start is not None else ''
+                        warnings.append(
+                            f'Row {row_idx}: unreadable start_date {start_date_text!r} for '
+                            f'{employee_code} was ignored; the saved employee start date '
+                            f'{start_date_value or "(blank)"} was used instead. '
+                            'Use YYYY-MM-DD for dates in the file.'
+                        )
+                    else:
+                        start_date_value = parsed_start.isoformat() if parsed_start is not None else ''
             employees_data.append(
                 {
-                    'id': str(row.get('employee_id', '')).strip(),
+                    'id': employee_code,
                     'name': str(row.get('name', '')).strip(),
                     'phone': str(row.get('phone', '')).strip(),
                     'department': str(row.get('department', '')).strip(),
                     'position': str(row.get('position', '')).strip(),
-                    'start_date': str(row.get('start_date', '')).strip(),
+                    'start_date': start_date_value,
                     'basic': basic,
                     'allowances': allow,
                     'gross': result['gross'],
@@ -158,6 +212,105 @@ def parse_and_calculate_payroll(filepath: str) -> tuple[list[dict], list[str]]:
     return employees_data, row_errors
 
 
+def approved_leave_reasons(company_id: int, employee_codes, for_date=None) -> dict[str, set[str]]:
+    """Return ``employee_code -> {approved sick/unpaid leave facts}`` in the pay month.
+
+    Both CSV upload review and approval of an already-uploaded run use this so
+    sick and unpaid leave get the same treatment and the same wording.
+    """
+    codes = {str(code).strip() for code in employee_codes if str(code).strip()}
+    if not codes:
+        return {}
+
+    from payroll_engine.leave import LeaveType
+    from payroll_engine.models import Employee, Leave
+    from payroll_engine.services.start_date_eligibility import month_end
+
+    payroll_date = for_date or date.today()
+    month_start = payroll_date.replace(day=1)
+    pay_month_end = month_end(payroll_date)
+    employees = Employee.query.filter(
+        Employee.company_id == company_id,
+        Employee.employee_id.in_(codes),
+        Employee.is_deleted.is_(False),
+    ).all()
+    if not employees:
+        return {}
+    employees_by_id = {employee.id: employee for employee in employees}
+    facts_by_type = {LeaveType.SICK: 'approved sick leave', LeaveType.UNPAID: 'approved unpaid leave'}
+    leaves = Leave.query.filter(
+        Leave.company_id == company_id,
+        Leave.employee_id.in_(employees_by_id),
+        Leave.leave_type.in_(list(facts_by_type)),
+        Leave.status == 'approved',
+        Leave.start_date <= pay_month_end,
+        Leave.end_date >= month_start,
+    ).all()
+    reasons: dict[str, set[str]] = {}
+    for leave in leaves:
+        if max(leave.start_date, month_start) <= min(leave.end_date, pay_month_end):
+            code = employees_by_id[leave.employee_id].employee_id
+            reasons.setdefault(code, set()).add(facts_by_type[leave.leave_type])
+    return reasons
+
+
+def worksheet_fact_reasons(company_id: int, employee_codes, for_date=None) -> dict[str, set[str]]:
+    """Return ``employee_code -> {monthly-worksheet facts}`` for the pay month.
+
+    'Use Last Payroll' (and any simple review) cannot include facts the
+    monthly worksheet owns: a saved worksheet bonus, saved absence days
+    (paid as additional unpaid days), or overtime entries dated inside the
+    pay month. Zero values never count — only facts that would change pay.
+    Preview, validate and approval all use this so the same facts get the
+    same treatment and wording everywhere.
+    """
+    codes = {str(code).strip() for code in employee_codes if str(code).strip()}
+    if not codes:
+        return {}
+
+    from payroll_engine.models import Employee, OvertimeEntry, SpreadsheetInput
+    from payroll_engine.services.start_date_eligibility import month_end
+
+    payroll_date = for_date or date.today()
+    month_start = payroll_date.replace(day=1)
+    pay_month_end = month_end(payroll_date)
+    employees = Employee.query.filter(
+        Employee.company_id == company_id,
+        Employee.employee_id.in_(codes),
+        Employee.is_deleted.is_(False),
+    ).all()
+    if not employees:
+        return {}
+    employees_by_id = {employee.id: employee for employee in employees}
+
+    reasons: dict[str, set[str]] = {}
+    saved_inputs = SpreadsheetInput.query.filter(
+        SpreadsheetInput.company_id == company_id,
+        SpreadsheetInput.employee_id.in_(employees_by_id),
+        SpreadsheetInput.period_start == month_start,
+    ).all()
+    for saved in saved_inputs:
+        employee = employees_by_id.get(saved.employee_id)
+        if employee is None:
+            continue
+        if (saved.bonus or 0) > 0:
+            reasons.setdefault(employee.employee_id, set()).add('a saved worksheet bonus')
+        if (saved.absence_days or 0) > 0:
+            reasons.setdefault(employee.employee_id, set()).add('saved worksheet absence days (additional unpaid days)')
+
+    overtime_entries = OvertimeEntry.query.filter(
+        OvertimeEntry.company_id == company_id,
+        OvertimeEntry.employee_id.in_(employees_by_id),
+        OvertimeEntry.date >= month_start,
+        OvertimeEntry.date <= pay_month_end,
+    ).all()
+    for entry in overtime_entries:
+        employee = employees_by_id.get(entry.employee_id)
+        if employee is not None and (entry.hours or 0) > 0:
+            reasons.setdefault(employee.employee_id, set()).add('overtime entered for this month')
+    return reasons
+
+
 def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], for_date=None) -> str | None:
     """Explain when the simple CSV review cannot include existing payroll facts."""
     if not employees_data:
@@ -165,8 +318,7 @@ def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], f
 
     from sqlalchemy import or_
 
-    from payroll_engine.leave import LeaveType
-    from payroll_engine.models import Employee, EmployeeDeduction, Leave
+    from payroll_engine.models import Employee, EmployeeDeduction
     from payroll_engine.models_payroll_elements import (
         PayItemClassification,
         PayItemType,
@@ -174,7 +326,6 @@ def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], f
     )
 
     payroll_date = for_date or date.today()
-    month_start = payroll_date.replace(day=1)
     employee_codes = {str(row.get('id', '')).strip() for row in employees_data}
     employees = Employee.query.filter(
         Employee.company_id == company_id,
@@ -227,17 +378,9 @@ def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], f
             continue
         unsupported.setdefault(assignment.employee_id, set()).add('active deductions')
 
-    unpaid_leave = Leave.query.filter(
-        Leave.company_id == company_id,
-        Leave.employee_id.in_(employee_ids),
-        Leave.leave_type == LeaveType.UNPAID,
-        Leave.status == 'approved',
-        Leave.start_date <= payroll_date,
-        Leave.end_date >= month_start,
-    ).all()
-    for leave in unpaid_leave:
-        if max(leave.start_date, month_start) <= min(leave.end_date, payroll_date):
-            unsupported.setdefault(leave.employee_id, set()).add('approved unpaid leave')
+    for code, facts in approved_leave_reasons(company_id, employee_codes, payroll_date).items():
+        employee = next(row for row in employees if row.employee_id == code)
+        unsupported.setdefault(employee.id, set()).update(facts)
 
     if not unsupported:
         return None
@@ -324,6 +467,11 @@ def create_payroll_run(company_id: int, employees_data: list, validation_results
     """
     from payroll_engine import db
     from payroll_engine.models import PayrollDraft, PayrollRun, PayrollValidationResult
+    from payroll_engine.services.start_date_eligibility import month_end, no_eligible_message, partition_rows
+
+    employees_data, excluded = partition_rows(employees_data, company_id, month_end(date.today()))
+    if not employees_data:
+        raise ValueError(no_eligible_message(excluded))
 
     try:
         run = PayrollRun(
@@ -364,6 +512,7 @@ def create_payroll_run(company_id: int, employees_data: list, validation_results
     return {
         'run_id': run.id,
         'employees_data': employees_data,
+        'excluded_employees': excluded,
         'validation_results': validation_results,
         'total_gross': total_gross,
         'total_tax': total_tax,

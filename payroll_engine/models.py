@@ -427,6 +427,11 @@ class Company(db.Model):
     # }
     compliance_deadlines = db.Column(db.JSON, nullable=True)
 
+    # Salary notification setting for employees (pilot: default OFF).
+    # When enabled, employees receive WhatsApp/push notification on payroll approval.
+    # This is opt-in during the pilot; companies can turn it on in settings.
+    salary_notifications_enabled = db.Column(db.Boolean, nullable=False, server_default='0', default=False)
+
     # Final-settlement leave encashment daily rate (see constants.py):
     # basis 'basic_plus_regular_allowances' (default) or 'basic_only';
     # daily rate = monthly base / leave_rate_divisor (default 30).
@@ -610,6 +615,8 @@ class User(UserMixin, db.Model):
 
     def get_role_for_company(self, company_id):
         """Get user's role for a specific company."""
+        if company_id is None:
+            return None
         uc = UserCompany.query.filter_by(user_id=self.id, company_id=company_id).first()
         if uc is not None:
             return uc.role
@@ -619,6 +626,8 @@ class User(UserMixin, db.Model):
 
     def can_access_company(self, company_id):
         """Check if user can access a specific company."""
+        if company_id is None:
+            return False
         if self.company_id == company_id:
             return True
         return UserCompany.query.filter_by(user_id=self.id, company_id=company_id).first() is not None
@@ -626,7 +635,7 @@ class User(UserMixin, db.Model):
     @property
     def companies(self):
         """List of companies this user can access."""
-        own = [self.company]
+        own = [self.company] if self.company is not None else []
         # Set tenant context so TenantQuery allows the cross-company
         # UserCompany relationship load (user_companies spans companies)
         TenantQuery.set_tenant_context(self.company_id)
@@ -638,7 +647,7 @@ class User(UserMixin, db.Model):
         seen = set()
         result = []
         for c in own + extra:
-            if c.id not in seen:
+            if c is not None and c.id not in seen:
                 seen.add(c.id)
                 result.append(c)
         return result
@@ -1007,6 +1016,12 @@ class PayrollRun(db.Model):
     disbursed_at = db.Column(db.DateTime, nullable=True)
     disbursed_by = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='SET NULL'), nullable=True)
     disbursement_notes = db.Column(db.Text, nullable=True)
+    # PDF batch tracking (issue #161): exactly one active batch per run.
+    # `pdf_batch_id` is set before the RQ job is enqueued (so it is recoverable
+    # if the process dies), and `pdf_pending` stays true until every payslip
+    # in the batch has actually been generated.
+    pdf_batch_id = db.Column(db.String(64), nullable=True)
+    pdf_pending = db.Column(db.Boolean, nullable=False, server_default='0', default=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(UTC))
     version_id = db.Column(db.Integer, nullable=False, default=1)  # Optimistic concurrency lock
 

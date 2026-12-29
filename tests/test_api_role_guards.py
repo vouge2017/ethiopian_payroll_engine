@@ -100,10 +100,11 @@ def ctx(app):
         db.session.add(payslip)
         db.session.commit()
 
+        from helpers import write_synthetic_pdf
+
         pdf_dir = tempfile.mkdtemp()
         pdf_path = os.path.join(pdf_dir, 'payslip.pdf')
-        with open(pdf_path, 'wb') as f:
-            f.write(b'%PDF-1.4 test')
+        write_synthetic_pdf(pdf_path)
         payslip.pdf_file_path = pdf_path
         db.session.commit()
 
@@ -217,3 +218,17 @@ def test_employee_cannot_access_company_payroll_workflow_or_bulk_outputs(client,
     for path in paths:
         response = client.get(path)
         assert response.status_code == 403, f'{path} allowed employee access'
+
+
+@pytest.mark.parametrize(
+    ('phone', 'password', 'expected_status'),
+    [
+        ('0922222222', 'Test1234!', 403),
+        ('0911111111', 'Test1234!', 302),
+        ('0914444444', 'Test1234!', 302),
+    ],
+)
+def test_batch_pdf_download_roles_match_run_download(client, ctx, phone, password, expected_status):
+    _login(client, phone, password)
+    response = client.get('/payroll/batch-pdf/synthetic-batch/download')
+    assert response.status_code == expected_status

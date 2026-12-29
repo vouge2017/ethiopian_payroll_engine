@@ -1,4 +1,4 @@
-"""Validate and persist current-month worksheet inputs, without approval effects."""
+"""Validate and persist allowed-month worksheet inputs, without approval effects."""
 
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -10,16 +10,58 @@ from payroll_engine.models import Employee, SpreadsheetInput
 from payroll_engine.shared import create_audit_log
 
 OT_FIELDS = ('ot_day', 'ot_night', 'ot_holiday', 'ot_rest')
+MAX_PAST_MONTHS = 11
 
 
-def parse_changes(form, company_id):
-    period_start_str = form.get('period_start')
-    if not period_start_str:
-        raise ValueError('Missing period_start in form.')
+def _shift_month(first_of_month: date, months: int) -> date:
+    """Return the first day of the month shifted by ``months``."""
+    month_index = first_of_month.year * 12 + (first_of_month.month - 1) + months
+    year, month_zero = divmod(month_index, 12)
+    return date(year, month_zero + 1, 1)
+
+
+def parse_period_start(raw_value, *, today: date | None = None) -> date:
+    """Validate a worksheet ``period_start`` string.
+
+    Only the first day of a month in canonical ``YYYY-MM-01`` format is
+    accepted, from 11 months before the current month up to the current month
+    (inclusive). Future months, older months, and mid-month dates raise
+    ``ValueError``.
+    """
+    if not isinstance(raw_value, str):
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.')
+    cleaned = raw_value.strip()
+    if not cleaned:
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.')
     try:
-        period_start = date.fromisoformat(period_start_str)
+        period_start = date.fromisoformat(cleaned)
     except ValueError as err:
-        raise ValueError('Invalid period_start format.') from err
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.') from err
+    if period_start.isoformat() != cleaned:
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.')
+    current_month = (today or date.today()).replace(day=1)
+    earliest_month = _shift_month(current_month, -MAX_PAST_MONTHS)
+    if period_start.day != 1:
+        raise ValueError(
+            f'Payroll period must be the first day of a month (for example, {period_start.replace(day=1).isoformat()}). '
+            'No changes were saved.'
+        )
+    if period_start > current_month:
+        raise ValueError(
+            f'Future payroll months are not allowed (latest allowed is {current_month.isoformat()}). '
+            'No changes were saved.'
+        )
+    if period_start < earliest_month:
+        raise ValueError(
+            f'Payroll month {period_start.isoformat()} is too old. '
+            f'You can edit months from {earliest_month.isoformat()} through {current_month.isoformat()}. '
+            'No changes were saved.'
+        )
+    return period_start
+
+
+def parse_changes(form, company_id, *, today: date | None = None):
+    period_start = parse_period_start(form.get('period_start'), today=today)
     try:
         ids = [int(value) for value in form.getlist('emp_id')]
     except ValueError:

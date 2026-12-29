@@ -1,29 +1,118 @@
 """End-to-end Playwright tests for EthioPayroll authentication flows.
 
-Tests the live Render deployment at https://ethiopian-payroll-engine.onrender.com
-for:
-  1. User registration (progressive profiling step 1)
-  2. Onboarding (progressive profiling step 2: setup profile)
-  3. Login (with the credentials from registration)
+Write-capable: requires the controlled scripts/local_e2e_server.py launcher
+lease bound to an explicitly disposable, verified local E2E_DATABASE_URL.
+Refuses remote targets, arbitrary localhost servers and cross-origin requests
+before any browser action. Python Playwright is imported lazily so safety
+tests can collect and run without the optional browser package.
 """
-import os
-import sys
+
+from __future__ import annotations
+
+import contextlib
 import io
-import time
 import random
 import string
+import sys
+import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import urljoin
 
-# Fix Windows console encoding
-if sys.platform == "win32":
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8")
+try:
+    from .target_safety import TargetSafetyError, resolve_launcher_target, validate_same_origin_url
+except ImportError:  # running as `python scripts/e2e_test.py`
+    from target_safety import TargetSafetyError, resolve_launcher_target, validate_same_origin_url
 
-from playwright.sync_api import sync_playwright, expect, Browser, BrowserContext, Page, TimeoutError as PlaywrightTimeoutError
+if TYPE_CHECKING:
+    from playwright.sync_api import Browser, BrowserContext, Page
 
-BASE_URL = "https://ethiopian-payroll-engine.onrender.com"
+try:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+    from playwright.sync_api import sync_playwright
+except ImportError:  # optional dependency; safety tests must still collect
+    sync_playwright = None
+
+    class PlaywrightTimeoutError(Exception):
+        """Placeholder used when Python Playwright is not installed."""
+
+BASE_URL = ''
 SCREENSHOT_DIR = Path("scripts/e2e_screenshots")
-SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def is_allowed_target_url(base_url: str, candidate: str) -> bool:
+    """Allow only URLs on the verified target origin (plus inert local URLs)."""
+    if candidate == 'about:blank' or candidate.startswith(('data:', 'blob:')):
+        return True
+    try:
+        validate_same_origin_url(base_url, candidate)
+        return True
+    except TargetSafetyError:
+        return False
+
+
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def install_same_origin_guard(context: BrowserContext, base_url: str) -> None:
+    """Abort cross-origin requests and unvalidated server redirects.
+
+    The initial request is fetched without following redirects so the target
+    origin is checked before the browser is allowed to follow any Location.
+    Same-origin redirect responses are returned to the browser, whose next
+    intercepted request is validated again; cross-origin redirects are aborted
+    without contacting the other origin.
+    """
+
+    def guard(route):
+        request = route.request
+        if request.url == 'about:blank' or request.url.startswith(('data:', 'blob:')):
+            route.continue_()
+            return
+        if not is_allowed_target_url(base_url, request.url):
+            route.abort()
+            return
+        try:
+            response = route.fetch(max_redirects=0)
+            if response.status in _REDIRECT_STATUSES:
+                location = response.headers.get('location')
+                if not location:
+                    route.abort()
+                    return
+                destination = urljoin(request.url, location)
+                if not is_allowed_target_url(base_url, destination):
+                    route.abort()
+                    return
+            route.fulfill(response=response)
+        except Exception:
+            with contextlib.suppress(Exception):
+                route.abort()
+
+    context.route('**/*', guard)
+
+
+def create_guarded_context(browser: Browser, base_url: str, **context_options) -> BrowserContext:
+    """Create a context with service workers blocked and the origin guard installed."""
+    context = browser.new_context(service_workers="block", **context_options)
+    install_same_origin_guard(context, base_url)
+    return context
+
+
+def assert_page_on_target(page: Page, base_url: str) -> None:
+    url = page.url
+    try:
+        validate_same_origin_url(base_url, url)
+    except TargetSafetyError as exc:
+        raise TargetSafetyError(
+            f'Browser left the verified local E2E target {base_url!r}: {url!r}'
+        ) from exc
+
+
+def _goto(page: Page, path: str, **kwargs):
+    url = validate_same_origin_url(BASE_URL, f'{BASE_URL}{path}')
+    response = page.goto(url, **kwargs)
+    assert_page_on_target(page, BASE_URL)
+    return response
 
 
 def random_phone():
@@ -56,7 +145,7 @@ def test_registration_flow(page: Page, test_report: list):
         password = "TestPass1!Secure"
 
         # Navigate to register page
-        page.goto(f"{BASE_URL}/auth/register", wait_until="domcontentloaded", timeout=60000)
+        _goto(page, "/auth/register", wait_until="domcontentloaded", timeout=60000)
         time.sleep(3)
         page.screenshot(path=SCREENSHOT_DIR / "01_register_page.png", full_page=True)
 
@@ -75,7 +164,7 @@ def test_registration_flow(page: Page, test_report: list):
             log_result(test_name, "FAIL", "first_name exists (progressive profiling not applied)")
             return None, None, None
         if 'name="company_name"' in html:
-            test_report.append({"test": test_name, "status": "FAIL", "details": "company_name field SHOULD NOT exist (progressive profiling)"})
+            test_report.append({"test": test_name, "status": "FAIL", "details": "company_name field SHOULD NOT exist (progressive profiling not applied)"})
             log_result(test_name, "FAIL", "company_name exists (progressive profiling not applied)")
             return None, None, None
 
@@ -91,11 +180,10 @@ def test_registration_flow(page: Page, test_report: list):
         page.click('button[type="submit"]')
 
         # Wait for any URL change (not specific URL)
-        try:
+        with contextlib.suppress(PlaywrightTimeoutError):
             page.wait_for_load_state("networkidle", timeout=30000)
-        except PlaywrightTimeoutError:
-            pass
         time.sleep(3)
+        assert_page_on_target(page, BASE_URL)
 
         current_url = page.url
         page.screenshot(path=SCREENSHOT_DIR / "03_after_register.png", full_page=True)
@@ -129,6 +217,8 @@ def test_registration_flow(page: Page, test_report: list):
             log_result(test_name, "FAIL", f"Got {current_url}, expected /auth/setup-profile. Error: {error_text[:200] if error_text else 'none'}")
             return phone, email, password  # Return credentials anyway so other tests can run
 
+    except TargetSafetyError:
+        raise
     except Exception as e:
         page.screenshot(path=SCREENSHOT_DIR / f"register_exception_{int(time.time())}.png", full_page=True)
         test_report.append({
@@ -146,7 +236,7 @@ def test_onboarding_flow(page: Page, phone: str, email: str, password: str, test
     try:
         # We should already be on /auth/setup-profile from the previous test
         if "/auth/setup-profile" not in page.url:
-            page.goto(f"{BASE_URL}/auth/setup-profile", wait_until="domcontentloaded", timeout=30000)
+            _goto(page, "/auth/setup-profile", wait_until="domcontentloaded", timeout=30000)
             time.sleep(1)
 
         # Generate unique company name
@@ -167,6 +257,7 @@ def test_onboarding_flow(page: Page, phone: str, email: str, password: str, test
         try:
             page.wait_for_url(f"{BASE_URL}/", timeout=30000)
         except PlaywrightTimeoutError:
+            assert_page_on_target(page, BASE_URL)
             current_url = page.url
             page.screenshot(path=SCREENSHOT_DIR / "05_setup_profile_error.png", full_page=True)
             test_report.append({
@@ -177,11 +268,11 @@ def test_onboarding_flow(page: Page, phone: str, email: str, password: str, test
             log_result(test_name, "FAIL", f"Got {current_url}, expected /")
             return False
 
+        assert_page_on_target(page, BASE_URL)
         time.sleep(2)
         page.screenshot(path=SCREENSHOT_DIR / "05_dashboard.png", full_page=True)
 
         # Verify we're logged in (no longer on auth pages)
-        body = page.content()
         if "/auth/login" in page.url or "/auth/register" in page.url:
             test_report.append({
                 "test": test_name,
@@ -199,6 +290,8 @@ def test_onboarding_flow(page: Page, phone: str, email: str, password: str, test
         log_result(test_name, "PASS", f"Profile completed, company '{company_name}', logged in")
         return True
 
+    except TargetSafetyError:
+        raise
     except Exception as e:
         page.screenshot(path=SCREENSHOT_DIR / f"onboarding_exception_{int(time.time())}.png", full_page=True)
         test_report.append({
@@ -218,18 +311,23 @@ def test_logout(page: Page, test_report: list):
         logout_urls = ["/auth/logout", "/logout"]
         for url in logout_urls:
             try:
-                r = page.goto(f"{BASE_URL}{url}", wait_until="domcontentloaded", timeout=10000)
+                r = _goto(page, url, wait_until="domcontentloaded", timeout=10000)
                 if r and r.status == 200:
                     time.sleep(1)
+                    assert_page_on_target(page, BASE_URL)
                     if "/auth/login" in page.url:
                         log_result(test_name, "PASS", f"Logged out via {url}, redirected to login")
                         test_report.append({"test": test_name, "status": "PASS", "details": f"Logged out via {url}"})
                         return True
+            except TargetSafetyError:
+                raise
             except Exception:
                 continue
         log_result(test_name, "WARN", "Could not find logout URL")
         test_report.append({"test": test_name, "status": "WARN", "details": "No logout URL found"})
         return False
+    except TargetSafetyError:
+        raise
     except Exception as e:
         log_result(test_name, "FAIL", f"Exception: {e}")
         test_report.append({"test": test_name, "status": "FAIL", "details": f"Exception: {e}"})
@@ -241,11 +339,11 @@ def test_login_flow(page: Page, phone: str, password: str, test_report: list):
     test_name = "Login with registered credentials"
     try:
         # Make sure we're logged out
-        page.goto(f"{BASE_URL}/auth/logout", timeout=10000)
+        _goto(page, "/auth/logout", timeout=10000)
         time.sleep(1)
 
         # Go to login page
-        page.goto(f"{BASE_URL}/auth/login", wait_until="domcontentloaded", timeout=30000)
+        _goto(page, "/auth/login", wait_until="domcontentloaded", timeout=30000)
         time.sleep(2)
         page.screenshot(path=SCREENSHOT_DIR / "06_login_page.png", full_page=True)
 
@@ -269,6 +367,7 @@ def test_login_flow(page: Page, phone: str, password: str, test_report: list):
             # Wait for URL to NOT be /auth/login
             page.wait_for_url(lambda url: "/auth/login" not in url, timeout=30000)
         except PlaywrightTimeoutError:
+            assert_page_on_target(page, BASE_URL)
             current_url = page.url
             body = page.content()
             page.screenshot(path=SCREENSHOT_DIR / "08_login_error.png", full_page=True)
@@ -288,6 +387,7 @@ def test_login_flow(page: Page, phone: str, password: str, test_report: list):
             log_result(test_name, "FAIL", f"Login failed at {current_url}: {error_text[:100]}")
             return False
 
+        assert_page_on_target(page, BASE_URL)
         time.sleep(2)
         page.screenshot(path=SCREENSHOT_DIR / "09_dashboard_after_login.png", full_page=True)
 
@@ -299,6 +399,8 @@ def test_login_flow(page: Page, phone: str, password: str, test_report: list):
         log_result(test_name, "PASS", f"Logged in, redirected to {page.url}")
         return True
 
+    except TargetSafetyError:
+        raise
     except Exception as e:
         page.screenshot(path=SCREENSHOT_DIR / f"login_exception_{int(time.time())}.png", full_page=True)
         test_report.append({
@@ -314,7 +416,7 @@ def test_login_with_bad_password(page: Page, phone: str, test_report: list):
     """Test login with wrong password — should show error."""
     test_name = "Login with wrong password (negative test)"
     try:
-        page.goto(f"{BASE_URL}/auth/login", wait_until="domcontentloaded", timeout=30000)
+        _goto(page, "/auth/login", wait_until="domcontentloaded", timeout=30000)
         time.sleep(1)
 
         page.fill('input[name="login_id"]', phone)
@@ -323,6 +425,7 @@ def test_login_with_bad_password(page: Page, phone: str, test_report: list):
 
         # Should stay on /auth/login with an error
         time.sleep(3)
+        assert_page_on_target(page, BASE_URL)
         if "/auth/login" in page.url:
             body = page.content()
             has_error = any(word in body.lower() for word in ["incorrect", "invalid", "wrong", "failed"])
@@ -338,6 +441,8 @@ def test_login_with_bad_password(page: Page, phone: str, test_report: list):
             test_report.append({"test": test_name, "status": "FAIL", "details": f"Redirected to {page.url} with wrong password"})
             log_result(test_name, "FAIL", f"Wrong password didn't keep user on login, got {page.url}")
             return False
+    except TargetSafetyError:
+        raise
     except Exception as e:
         test_report.append({"test": test_name, "status": "FAIL", "details": f"Exception: {e}"})
         log_result(test_name, "FAIL", f"Exception: {e}")
@@ -348,7 +453,7 @@ def test_login_form_ux(page: Page, test_report: list):
     """Test login form UX: tabs, prefix, placeholders."""
     test_name = "Login form UX (tabs, prefix, placeholders)"
     try:
-        page.goto(f"{BASE_URL}/auth/login", wait_until="domcontentloaded", timeout=30000)
+        _goto(page, "/auth/login", wait_until="domcontentloaded", timeout=30000)
         time.sleep(1)
         page.screenshot(path=SCREENSHOT_DIR / "10_login_ux.png", full_page=True)
 
@@ -389,6 +494,8 @@ def test_login_form_ux(page: Page, test_report: list):
             test_report.append({"test": test_name, "status": "PASS", "details": "All UX elements present and functional"})
             log_result(test_name, "PASS", "All UX elements present")
             return True
+    except TargetSafetyError:
+        raise
     except Exception as e:
         test_report.append({"test": test_name, "status": "FAIL", "details": f"Exception: {e}"})
         log_result(test_name, "FAIL", f"Exception: {e}")
@@ -396,8 +503,17 @@ def test_login_form_ux(page: Page, test_report: list):
 
 
 def main():
+    global BASE_URL
+    target = resolve_launcher_target()
+    BASE_URL = target.base_url
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    if sync_playwright is None:
+        raise RuntimeError(
+            'Python Playwright is required to run scripts/e2e_test.py; '
+            'install the optional playwright package first'
+        )
     print(f"\n{'='*70}")
-    print(f"E2E Test Suite for EthioPayroll Authentication")
+    print("E2E Test Suite for EthioPayroll Authentication")
     print(f"Target: {BASE_URL}")
     print(f"Screenshots: {SCREENSHOT_DIR.absolute()}")
     print(f"{'='*70}\n")
@@ -406,7 +522,11 @@ def main():
 
     with sync_playwright() as p:
         browser: Browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-        context: BrowserContext = browser.new_context(viewport={"width": 1280, "height": 900})
+        context: BrowserContext = create_guarded_context(
+            browser,
+            BASE_URL,
+            viewport={"width": 1280, "height": 900},
+        )
         page: Page = context.new_page()
 
         # Run tests in sequence (since they depend on each other)
@@ -455,5 +575,13 @@ def main():
 
 
 if __name__ == "__main__":
-    report = main()
+    if sys.platform == "win32":
+        # Fix Windows console encoding for direct CLI use only.
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
+        sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8")
+    try:
+        report = main()
+    except TargetSafetyError as exc:
+        print(f"Refusing unsafe write-capable E2E run: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
     sys.exit(0 if all(r["status"] != "FAIL" for r in report) else 1)

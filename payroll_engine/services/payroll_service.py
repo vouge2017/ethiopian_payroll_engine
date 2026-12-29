@@ -14,10 +14,12 @@ from payroll_engine.models import (
     Company,
     Employee,
     PayrollDraft,
+    PayrollRun,
     PayrollValidationResult,
     Payslip,
 )
 from payroll_engine.models_payroll_elements import PayrollItemAssignment
+from payroll_engine.services.leave_reductions import calculate_leave_reductions
 from payroll_engine.services.salary_changes import (
     SalaryChangeRefusedError,
     authorize_salary_change,
@@ -33,13 +35,25 @@ from payroll_engine.shared import create_audit_log, create_notification
 class ApprovalResult:
     """Result of a payroll approval attempt."""
 
-    def __init__(self, success, message=None, error=None, employee_count=0, compliance_score=None, redirect_to=None):
+    def __init__(
+        self,
+        success,
+        message=None,
+        error=None,
+        employee_count=0,
+        compliance_score=None,
+        redirect_to=None,
+        rejected=False,
+        worksheet_url=None,
+    ):
         self.success = success
         self.message = message
         self.error = error
         self.employee_count = employee_count
         self.compliance_score = compliance_score
         self.redirect_to = redirect_to  # 'detail', 'runs', or 'upload'
+        self.rejected = rejected
+        self.worksheet_url = worksheet_url
 
 
 class ReviewedPayrollMismatchError(ValueError):
@@ -117,9 +131,10 @@ def _ensure_basic_assignment(employee, company_id):
 
 def _assert_review_matches_calculation(employee_data, gross, tax, employee_pension, employer_pension, net):
     """Reject CSV approval if recalculated money differs from what was reviewed."""
-    # CSV parser output always includes tax_breakdown; older hand-built drafts
-    # without it keep their established compatibility path.
-    if 'tax_breakdown' not in employee_data:
+    # CSV parser output always includes tax_breakdown; Use Last Payroll rows
+    # carry the explicit last_run_review marker. Older hand-built drafts
+    # without either keep their established compatibility path.
+    if 'tax_breakdown' not in employee_data and not employee_data.get('last_run_review'):
         return
     totals = {
         'gross': gross,
@@ -148,6 +163,103 @@ def _assert_review_matches_calculation(employee_data, gross, tax, employee_pensi
                 f'ETB {actual:.2f} does not match the reviewed amount ETB {reviewed_amount:.2f}. '
                 'Refresh the payroll review before approving; no changes were saved.'
             )
+
+
+def refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, request_ip):
+    """Refuse an uploaded CSV run when approved sick/unpaid leave appeared after upload.
+
+    Rejects the run in a fresh transaction so it no longer blocks monthly
+    worksheet preparation for the same month. Returns the clear refusal message,
+    or None when the run has no late-leave conflict.
+    """
+    from payroll_engine.services.payroll_workflow import approved_leave_reasons
+
+    draft = PayrollDraft.query.filter_by(payroll_run_id=run.id, company_id=company_id).first()
+    rows = draft.employee_data if draft else []
+    # Parsed CSV reviews carry tax_breakdown; 'Use Last Payroll' full rows carry
+    # identity/preview keys without it. Hand-built legacy drafts used by older
+    # tests have neither and keep their established approval-time leave path.
+    is_preview_draft = any('tax_breakdown' in row or ('fayda_fin' in row and 'department' in row) for row in rows)
+    if run.source == 'spreadsheet' or not is_preview_draft:
+        return None
+    reasons = approved_leave_reasons(company_id, [row.get('id') for row in rows], run.run_date or date.today())
+    if not reasons:
+        return None
+    code = min(reasons)
+    facts = ' and '.join(sorted(reasons[code]))
+    message = (
+        f'CSV payroll approval is refused: {facts} for {code} was approved after the payroll file was uploaded. '
+        'Use the monthly worksheet review instead; this payroll run was rejected and no payslips were changed.'
+    )
+    run_id = run.id
+    db.session.rollback()
+    locked = PayrollRun.query.filter_by(id=run_id, company_id=company_id).with_for_update().populate_existing().first()
+    if locked is not None and locked.status not in ('completed', 'locked', 'processing', 'rejected'):
+        locked.status = 'rejected'
+        create_audit_log(
+            company_id,
+            user_id,
+            'payroll_rejected',
+            {
+                'run_id': run_id,
+                'reason': 'approved_leave_after_upload',
+                'employee_id': code,
+                'facts': {key: sorted(value) for key, value in reasons.items()},
+                'message': message,
+                'approved_by': user_email,
+                'approval_ip': request_ip,
+            },
+        )
+        db.session.commit()
+    return message
+
+
+def refuse_last_run_for_worksheet_facts(run, company_id, user_id, user_email, request_ip):
+    """Refuse a Use Last Payroll run when worksheet facts appeared after review.
+
+    A saved worksheet bonus, saved worksheet absence days, or overtime entered
+    in the pay month cannot be represented in a Use Last Payroll run. Reject
+    the run in a fresh transaction so it no longer blocks monthly worksheet
+    preparation for the same month, and return the clear refusal message (or
+    None when the run is not a Use Last review or has no such facts).
+    """
+    from payroll_engine.services.payroll_workflow import worksheet_fact_reasons
+
+    draft = PayrollDraft.query.filter_by(payroll_run_id=run.id, company_id=company_id).first()
+    rows = draft.employee_data if draft else []
+    if not any(isinstance(row, dict) and row.get('last_run_review') for row in rows):
+        return None
+    reasons = worksheet_fact_reasons(company_id, [row.get('id') for row in rows], run.run_date or date.today())
+    if not reasons:
+        return None
+    code = min(reasons)
+    facts = ' and '.join(sorted(reasons[code]))
+    message = (
+        f'Use Last Payroll approval is refused: the monthly worksheet now has {facts} for {code}, '
+        'saved after the payroll review was prepared. Use the monthly worksheet review instead; '
+        'this payroll run was rejected and no payslips were changed.'
+    )
+    run_id = run.id
+    db.session.rollback()
+    locked = PayrollRun.query.filter_by(id=run_id, company_id=company_id).with_for_update().populate_existing().first()
+    if locked is not None and locked.status not in ('completed', 'locked', 'processing', 'rejected'):
+        locked.status = 'rejected'
+        create_audit_log(
+            company_id,
+            user_id,
+            'payroll_rejected',
+            {
+                'run_id': run_id,
+                'reason': 'worksheet_facts_after_review',
+                'employee_id': code,
+                'facts': {key: sorted(value) for key, value in reasons.items()},
+                'message': message,
+                'approved_by': user_email,
+                'approval_ip': request_ip,
+            },
+        )
+        db.session.commit()
+    return message
 
 
 def _ensure_general_allowance(employee, company_id):
@@ -366,6 +478,26 @@ def process_payroll(
 
     employees_data = draft.employee_data
 
+    late_leave_message = refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, request_ip)
+    if late_leave_message:
+        return ApprovalResult(
+            success=False,
+            message=late_leave_message,
+            redirect_to='confirm',
+            rejected=True,
+            worksheet_url='/payroll/spreadsheet',
+        )
+
+    worksheet_message = refuse_last_run_for_worksheet_facts(run, company_id, user_id, user_email, request_ip)
+    if worksheet_message:
+        return ApprovalResult(
+            success=False,
+            message=worksheet_message,
+            redirect_to='confirm',
+            rejected=True,
+            worksheet_url='/payroll/spreadsheet',
+        )
+
     from payroll_engine.pension import _get_rates
     from payroll_engine.tax import _get_brackets_and_relief
 
@@ -429,6 +561,10 @@ def process_payroll(
                 type='success',
                 link=f'/payroll/runs/{run.id}',
             )
+            # Delivery intent is part of the approval transaction. The route
+            # dispatches the single PDF batch after this commit; if it dies
+            # first, the run still shows "Payslips pending, retry".
+            run.pdf_pending = True
             # Retain the reviewed facts for lazy PDFs, workers and exports.
             db.session.commit()
         except ValueError as error:
@@ -437,16 +573,6 @@ def process_payroll(
         except Exception as error:
             db.session.rollback()
             return ApprovalResult(success=False, error=str(error), redirect_to='detail')
-        # Delivery is outside the money transaction. On-demand download can recover.
-        try:
-            from payroll_engine.tasks import enqueue_batch
-
-            enqueue_batch(run.id, company_id)
-        except Exception:
-            db.session.rollback()
-            import logging
-
-            logging.getLogger('payroll_engine').exception('PDF delivery pending for approved run %s', run.id)
         return ApprovalResult(
             success=True,
             message='Payroll approved. Payslips and bank files are ready to generate; payment is still pending.',
@@ -475,6 +601,70 @@ def process_payroll(
         )
         emp_by_eid = {e.employee_id: e for e in existing_emps}
 
+        from payroll_engine.services.start_date_eligibility import month_end, partition_rows_for_saved
+
+        approval_period_end = month_end(run.run_date or date.today())
+        _eligible_rows, stale_rows = partition_rows_for_saved(employees_data, existing_emps, approval_period_end)
+        if stale_rows:
+            reasons = ' '.join(entry['reason'] for entry in stale_rows)
+            run_id = run.id
+            rejected_reasons = [entry['reason'] for entry in stale_rows]
+            db.session.rollback()
+            # The rollback released the approval row lock. Re-read the run
+            # under a fresh row lock and only record the rejection if another
+            # transaction has not already moved it forward.
+            rejected_run = (
+                PayrollRun.query.filter_by(id=run_id, company_id=company_id)
+                .with_for_update()
+                .populate_existing()
+                .first()
+            )
+            rejected = rejected_run is not None and rejected_run.status not in (
+                'completed',
+                'locked',
+                'processing',
+                'rejected',
+            )
+            if rejected:
+                rejected_run.status = 'rejected'
+                create_audit_log(
+                    company_id,
+                    user_id,
+                    'payroll_rejected',
+                    {
+                        'run_id': run_id,
+                        'reason': 'start_date_eligibility',
+                        'reasons': rejected_reasons,
+                        'approved_by': user_email,
+                        'approval_ip': request_ip,
+                    },
+                )
+                db.session.commit()
+            else:
+                db.session.rollback()
+            prefix = (
+                f'Payroll approval is blocked because the prepared payroll includes employees who are no longer '
+                f'eligible: {reasons} '
+            )
+            if rejected:
+                return ApprovalResult(
+                    success=False,
+                    message=(
+                        prefix + 'This payroll run was rejected. Upload the payroll again to prepare a fresh '
+                        'review. No payslips or balances were changed.'
+                    ),
+                    redirect_to='confirm',
+                    rejected=True,
+                )
+            return ApprovalResult(
+                success=False,
+                message=(
+                    prefix + 'This payroll run was not changed by this request because its status changed during '
+                    'approval. Refresh and check the run before uploading the payroll again.'
+                ),
+                redirect_to='detail',
+            )
+
         # The spreadsheet approval path may auto-create employees that are not
         # on file yet. Check the whole set of new employees against the plan cap
         # before creating any of them.
@@ -489,74 +679,18 @@ def process_payroll(
                     db.session.rollback()
                     return ApprovalResult(success=False, message=slot_error, redirect_to='detail')
 
-        # --- BUG FIX: Compute leave reductions from actual Leave records ---
-        # The draft has stale values; we need real leave data at approval time.
-        from payroll_engine.leave import DEFAULT_SICK_TIER_1_DAYS, LeaveType
-        from payroll_engine.models import EmployeeDeduction, Leave
+        # --- Compute leave reductions from actual Leave records ---
+        # The draft has stale values; real leave data at approval time uses the
+        # same shared calculation as the monthly worksheet (issue #201).
+        from payroll_engine.models import EmployeeDeduction
 
         # A delayed approval must use the selected run date, not the click date.
         today = run.run_date or date.today()
         month_start = today.replace(day=1)
 
-        # Pre-compute leave reductions per employee
-        leave_reductions = {}  # emp_id -> (sick_reduction, unpaid_reduction)
-        for emp in existing_emps:
-            sick_reduction = Decimal('0')
-            unpaid_reduction = Decimal('0')
-
-            # Fetch approved leave for this employee in current month
-            emp_leave = Leave.query.filter(
-                Leave.employee_id == emp.id,
-                Leave.company_id == company_id,
-                Leave.status == 'approved',
-                Leave.start_date <= today,
-                Leave.end_date >= month_start,
-            ).all()
-
-            for lv in emp_leave:
-                overlap_start = max(lv.start_date, month_start)
-                overlap_end = min(lv.end_date, today)
-                if overlap_start > overlap_end:
-                    continue
-                overlap_days = (overlap_end - overlap_start).days + 1
-                daily_rate = (Decimal(str(emp.basic_salary)) + Decimal(str(emp.allowances))) / Decimal('30')
-
-                if lv.leave_type == LeaveType.UNPAID:
-                    unpaid_reduction += daily_rate * Decimal(str(overlap_days))
-                elif lv.leave_type == LeaveType.SICK:
-                    # Tiered: first SICK_TIER_1_DAYS at 100%, next at 50%, rest unpaid
-                    # We need cumulative sick days in the 12-month period
-                    import calendar
-
-                    year_ago = today.replace(
-                        year=today.year - 1, day=min(today.day, calendar.monthrange(today.year - 1, today.month)[1])
-                    )
-                    sick_history = Leave.query.filter(
-                        Leave.employee_id == emp.id,
-                        Leave.company_id == company_id,
-                        Leave.leave_type == LeaveType.SICK,
-                        Leave.status == 'approved',
-                        Leave.start_date >= year_ago,
-                    ).all()
-                    cumulative_sick = sum(lv2.days_requested for lv2 in sick_history)
-                    tier1 = DEFAULT_SICK_TIER_1_DAYS
-
-                    # Days in this leave that fall into each tier
-                    days_at_100 = min(max(0, tier1 - (cumulative_sick - lv.days_requested)), overlap_days)
-                    days_at_50 = min(
-                        max(0, overlap_days - days_at_100),
-                        max(0, (tier1 * 2) - (cumulative_sick - lv.days_requested) - days_at_100),
-                    )
-                    # Remaining are unpaid (100% reduction)
-                    days_unpaid = overlap_days - days_at_100 - days_at_50
-
-                    sick_reduction += daily_rate * Decimal(str(days_at_50)) * Decimal('0.5')
-                    sick_reduction += daily_rate * Decimal(str(days_unpaid))  # unpaid portion
-
-            leave_reductions[emp.id] = (
-                sick_reduction.quantize(Decimal('0.01')),
-                unpaid_reduction.quantize(Decimal('0.01')),
-            )
+        leave_reductions = {
+            emp.id: calculate_leave_reductions(emp, month_start, today, period_end=today) for emp in existing_emps
+        }
 
         # Pre-compute active deductions (advances, loans, etc.) per employee
         active_deductions = {}  # emp_id -> list of deduction dicts
@@ -834,7 +968,6 @@ def process_payroll(
         from payroll_engine.notifications import create_in_app_notification
 
         all_payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).all()
-        whatsapp_messages = []
         for ps in all_payslips:
             emp = ps.employee
             if emp and emp.user_id:
@@ -845,10 +978,6 @@ def process_payroll(
                     notif_type='success',
                     link=f'/my/payslips/{ps.id}',
                 )
-                if emp.phone:
-                    whatsapp_messages.append(
-                        (emp.phone, f'Hello {emp.name}, your payslip is ready. Log in to view it.')
-                    )
 
         # Clean up draft
         PayrollDraft.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).delete()
@@ -862,33 +991,14 @@ def process_payroll(
             link=f'/payroll/runs/{run.id}',
         )
 
+        # Delivery intent is part of the approval transaction. The route
+        # dispatches the single post-commit notification path and the single
+        # PDF batch. Employee WhatsApps are never sent from this service, so
+        # the legacy service and the approval route cannot both send them.
+        run.pdf_pending = True
+
         # Single commit — all or nothing
         db.session.commit()
-
-        for phone, message in whatsapp_messages:
-            try:
-                from payroll_engine.notifications import send_whatsapp
-
-                send_whatsapp(phone, message)
-            except Exception:
-                import logging
-
-                logging.getLogger('payroll_engine').exception(
-                    'Employee notification delivery failed for run %s', run.id
-                )
-
-        # Trigger background PDF generation via RQ (or fall back to inline on download)
-        try:
-            from payroll_engine.tasks import enqueue_batch
-
-            enqueue_batch(run.id, company_id)
-        except Exception:
-            # Payroll money has committed. Delivery failure must never mark it
-            # failed or enable another run for the same period.
-            db.session.rollback()
-            import logging
-
-            logging.getLogger('payroll_engine').exception('PDF delivery pending for approved run %s', run.id)
 
         # Fire webhook — payroll completed
         try:

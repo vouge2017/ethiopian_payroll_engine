@@ -15,14 +15,50 @@ Handles:
 import re
 from decimal import Decimal, InvalidOperation
 
+HEADER_ALIASES = {
+    'emp_id': 'employee_id',
+    'emp_code': 'employee_id',
+    'staff_id': 'employee_id',
+    'id': 'employee_id',
+    'full_name': 'name',
+    'employee_name': 'name',
+    'first_name': 'name',
+    'fname': 'name',
+    'mobile': 'phone',
+    'tel': 'phone',
+    'telephone': 'phone',
+    'mobile_number': 'phone',
+    'phone_number': 'phone',
+    'salary': 'basic_salary',
+    'basic': 'basic_salary',
+    'base_salary': 'basic_salary',
+    'monthly_salary': 'basic_salary',
+    'allowance': 'allowances',
+    'total_allowance': 'allowances',
+    'dept': 'department',
+    'dep': 'department',
+    'pos': 'position',
+    'job_title': 'position',
+    'designation': 'position',
+    'bank': 'bank_account',
+    'account': 'bank_account',
+    'bank_account_number': 'bank_account',
+    'account_no': 'bank_account',
+    'tin_number': 'tin',
+    'tax_id': 'tin',
+    'tax_identification_number': 'tin',
+}
 
-def read_xlsx(file_path_or_bytes, sheet_name=None):
+
+def read_xlsx(file_path_or_bytes, sheet_name=None, *, return_headers=False):
     """
     Read an Excel file and return rows as list of dicts.
 
     Args:
         file_path_or_bytes: file path (str) or file-like object
         sheet_name: specific sheet to read (default: first sheet)
+        return_headers: when True, return ``(rows, headers)`` where headers maps
+            each normalized column key to the header text as written in the file
 
     Returns:
         list of dicts with normalized column names as keys
@@ -38,14 +74,18 @@ def read_xlsx(file_path_or_bytes, sheet_name=None):
 
     rows = list(ws.iter_rows(values_only=True))
     if not rows:
-        return []
+        return ([], {}) if return_headers else []
 
     # Normalize headers
     headers = []
+    display_headers = []
     for h in rows[0]:
         if h is None:
             headers.append('')
+            display_headers.append('')
         else:
+            original = str(h).strip()
+            display_headers.append(original)
             # Normalize: lowercase, strip, replace spaces with underscores
             h = str(h).strip().lower()
             h = re.sub(r'[^a-z0-9_]', '_', h)
@@ -53,43 +93,16 @@ def read_xlsx(file_path_or_bytes, sheet_name=None):
             headers.append(h)
 
     # Map common header variations
-    header_map = {
-        'emp_id': 'employee_id',
-        'emp_code': 'employee_id',
-        'staff_id': 'employee_id',
-        'id': 'employee_id',
-        'full_name': 'name',
-        'employee_name': 'name',
-        'first_name': 'name',
-        'fname': 'name',
-        'mobile': 'phone',
-        'tel': 'phone',
-        'telephone': 'phone',
-        'mobile_number': 'phone',
-        'phone_number': 'phone',
-        'salary': 'basic_salary',
-        'basic': 'basic_salary',
-        'base_salary': 'basic_salary',
-        'monthly_salary': 'basic_salary',
-        'allowance': 'allowances',
-        'total_allowance': 'allowances',
-        'dept': 'department',
-        'dep': 'department',
-        'pos': 'position',
-        'job_title': 'position',
-        'designation': 'position',
-        'bank': 'bank_account',
-        'account': 'bank_account',
-        'bank_account_number': 'bank_account',
-        'account_no': 'bank_account',
-        'tin_number': 'tin',
-        'tax_id': 'tin',
-        'tax_identification_number': 'tin',
-    }
+    header_map = HEADER_ALIASES
 
     normalized_headers = []
     for h in headers:
         normalized_headers.append(header_map.get(h, h))
+
+    original_headers = {}
+    for original, normalized in zip(display_headers, normalized_headers, strict=False):
+        if normalized and original and normalized not in original_headers:
+            original_headers[normalized] = original
 
     # Read data rows
     result = []
@@ -118,6 +131,8 @@ def read_xlsx(file_path_or_bytes, sheet_name=None):
             result.append(row_dict)
 
     wb.close()
+    if return_headers:
+        return result, original_headers
     return result
 
 

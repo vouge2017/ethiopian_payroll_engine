@@ -57,6 +57,7 @@ from payroll_engine.payroll import calculate_payroll
 from payroll_engine.pdf import _ensure_pdf, pdf_bytes_are_readable, pdf_file_is_readable
 from payroll_engine.security import log_and_flash_error, prevent_csv_injection
 from payroll_engine.services.payroll_workflow import (
+    UnrecognisedPayrollColumnError,
     build_period_string,
     check_csv_row_limit,
     check_duplicate_period,
@@ -1110,6 +1111,9 @@ def payroll_upload():
                 year=date.today().year,
             )
 
+        except UnrecognisedPayrollColumnError as e:
+            flash(str(e), 'danger')
+            return redirect(request.url)
         except ValueError as e:
             from payroll_engine.rule_errors import MissingPayrollRuleError, PayrollRuleLookupError
 

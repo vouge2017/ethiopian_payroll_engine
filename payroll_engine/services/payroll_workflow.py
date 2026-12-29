@@ -5,10 +5,106 @@ Routes in main.py delegate to this module so they stay thin.
 
 import math
 import os
+import re
 from datetime import date, datetime
 
+from payroll_engine.excel_import import HEADER_ALIASES
 from payroll_engine.payroll import calculate_payroll
 from payroll_engine.tax import calculate_tax_breakdown
+
+_PAYROLL_HEADERS = frozenset(
+    {
+        'employee_id',
+        'name',
+        'phone',
+        'department',
+        'position',
+        'start_date',
+        'basic_salary',
+        'allowances',
+        'bank_account',
+        'bank_or_telebirr',
+        'tin',
+        'fayda_fin',
+        *HEADER_ALIASES,
+    }
+)
+
+
+class UnrecognisedPayrollColumnError(ValueError):
+    """An uploaded file has an unrecognised column holding non-zero amounts."""
+
+
+def _header_key(name: str) -> str:
+    text = str(name or '').strip().lower()
+    text = re.sub(r'[^a-z0-9_]', '_', text)
+    return re.sub(r'_+', '_', text).strip('_')
+
+
+_KNOWN_HEADER_KEYS = frozenset(_header_key(name) for name in _PAYROLL_HEADERS)
+
+
+def _is_row_number_header(name: str) -> bool:
+    raw = str(name or '').strip().lower()
+    if not raw:
+        return False
+    if raw == '#':
+        return True
+    compact = re.sub(r'[\s._/#-]+', '', raw)
+    return compact in {
+        'no',
+        'nr',
+        'sn',
+        'sno',
+        'number',
+        'serial',
+        'serialno',
+        'serialnumber',
+        'seq',
+        'seqno',
+        'sequence',
+        'rowno',
+        'rownumber',
+    }
+
+
+def _is_recognised_header(name: str) -> bool:
+    raw = str(name or '').strip()
+    if not raw:
+        return True
+    if _is_row_number_header(raw):
+        return True
+    key = _header_key(raw)
+    if not key:
+        return True
+    return key in _KNOWN_HEADER_KEYS
+
+
+def _holds_nonzero_number(value) -> bool:
+    if value is None or isinstance(value, bool):
+        return False
+    text = str(value).strip()
+    if not text:
+        return False
+    from payroll_engine.excel_import import parse_salary
+
+    try:
+        amount = parse_salary(value)
+    except (ValueError, TypeError):
+        return False
+    return amount != 0
+
+
+def _looks_like_payroll_header(line: str) -> bool:
+    import csv as csv_module
+
+    try:
+        row = next(csv_module.reader([line]))
+    except Exception:
+        return False
+    keys = {_header_key(cell) for cell in row}
+    required = {'employee_id', 'name', 'basic_salary', 'allowances'}
+    return required.issubset(keys)
 
 
 def _template_comment_or_blank(line: str) -> bool:
@@ -60,6 +156,11 @@ def parse_and_calculate_payroll(
     reported through the optional non-blocking ``warnings`` collector.  An
     unreadable date for a new/unknown employee stays a blocking row error and
     asks for ``YYYY-MM-DD`` instead of guessing day/month order.
+
+    Unrecognised columns that hold any non-zero amount block the file (bonuses
+    and other extra pay belong in the monthly worksheet).  Unrecognised columns
+    holding only text, blanks or zeros are accepted and named in ``warnings``.
+    Row-number columns such as ``No``, ``S/N`` and ``#`` are never money.
     """
     from payroll_engine.services.start_date_eligibility import coerce_start_date
 
@@ -75,7 +176,7 @@ def parse_and_calculate_payroll(
     if is_excel:
         from payroll_engine.excel_import import parse_salary, read_xlsx
 
-        rows = read_xlsx(filepath)
+        rows, header_map = read_xlsx(filepath, return_headers=True)
         if not rows:
             raise ValueError('Excel file is empty or has no data')
         required = ['employee_id', 'name', 'basic_salary', 'allowances']
@@ -83,6 +184,7 @@ def parse_and_calculate_payroll(
         missing = [col for col in required if col not in available]
         if missing:
             raise ValueError(f'Missing required columns: {", ".join(missing)}')
+        header_items = list(header_map.items())
         reader_iter = enumerate(rows, start=2)
     else:
         import csv as csv_module
@@ -97,7 +199,7 @@ def parse_and_calculate_payroll(
         header_found = False
         for line in f_handle:
             if not header_found:
-                if _template_comment_or_blank(line):
+                if _template_comment_or_blank(line) and not _looks_like_payroll_header(line):
                     continue
                 header_found = True
                 csv_lines.append(line)
@@ -114,10 +216,23 @@ def parse_and_calculate_payroll(
         if missing:
             f_handle.close()
             raise ValueError(f'Missing required columns: {", ".join(missing)}')
+        header_items = [(name, str(name).strip()) for name in reader.fieldnames]
         reader_iter = enumerate(reader, start=2)
+
+    unknown_columns = []
+    for key, display in header_items:
+        if not key:
+            continue
+        if _is_recognised_header(key) or _is_recognised_header(display):
+            continue
+        unknown_columns.append((key, display or str(key).strip()))
+    offending_unknown_columns = {}
 
     try:
         for row_idx, row in reader_iter:
+            for key, display in unknown_columns:
+                if key not in offending_unknown_columns and _holds_nonzero_number(row.get(key)):
+                    offending_unknown_columns[key] = display
             try:
                 if is_excel:
                     basic_raw = row.get('basic_salary', 0) or 0
@@ -208,6 +323,21 @@ def parse_and_calculate_payroll(
     finally:
         if not is_excel:
             f_handle.close()
+
+    if offending_unknown_columns:
+        columns = ', '.join(offending_unknown_columns.values())
+        raise UnrecognisedPayrollColumnError(
+            f'Unrecognised column(s) with non-zero amounts: {columns}. '
+            'Bonuses and other extra pay must be entered in the monthly worksheet; '
+            'remove or blank these columns before uploading.'
+        )
+    if unknown_columns:
+        columns = ', '.join(display for _key, display in unknown_columns)
+        warnings.append(
+            f'Unrecognised column(s) ignored: {columns}. '
+            'They contain only text, blanks or zeros; if any hold pay such as bonuses, '
+            'enter it in the monthly worksheet.'
+        )
 
     return employees_data, row_errors
 

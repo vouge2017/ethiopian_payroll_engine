@@ -607,6 +607,7 @@ def create_app():
     from .cron_bp import cron_bp
 
     app.register_blueprint(cron_bp)
+    csrf.exempt(cron_bp)
 
     from .admin_bp import admin_bp, support_bp
 

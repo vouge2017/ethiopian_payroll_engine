@@ -2291,19 +2291,19 @@ def payroll_spreadsheet():
     from decimal import Decimal, InvalidOperation
 
     from payroll_engine.overtime import DEFAULT_MAX_HOURS_MONTH as MAX_OVERTIME_HOURS_MONTH
-    from payroll_engine.services.worksheet import parse_changes, save_inputs
+    from payroll_engine.services.worksheet import parse_changes, parse_period_start, save_inputs
     from payroll_engine.services.worksheet_review import lock_active_worksheet_run, refresh_open_review
 
     if request.method == 'POST':
         action = request.form.get('action', 'save')
+        today = date.today()
 
         try:
-            month_start, changes = parse_changes(request.form, _company_id())
+            month_start, changes = parse_changes(request.form, _company_id(), today=today)
         except ValueError as error:
             db.session.rollback()
             flash(str(error), 'danger')
             return render_template('worksheet_error.html'), 400
-        today = date.today()
         active_run = lock_active_worksheet_run(_company_id(), month_start)
         if active_run and active_run.status != 'review':
             flash('This payroll has already been submitted or completed. No worksheet changes were saved.', 'warning')
@@ -2384,21 +2384,20 @@ def payroll_spreadsheet():
             flash('Changes saved. Review calculations below.', 'success')
         else:
             flash(f'{len(changes)} employee records updated.', 'success')
+        if month_start != today.replace(day=1):
+            return redirect(url_for('payroll.payroll_spreadsheet', period_start=month_start.isoformat()))
         return redirect(url_for('payroll.payroll_spreadsheet'))
 
     # GET uses the same pure calculation that is frozen into a review.
     from payroll_engine.services.start_date_eligibility import partition_employees
     from payroll_engine.services.worksheet_review import calculate_rows, month_end
 
-    # Allow selecting a month via query parameter; default to current month.
-    period_start_param = request.args.get('period_start')
-    if period_start_param:
-        try:
-            month_start = date.fromisoformat(period_start_param)
-        except ValueError:
-            month_start = date.today().replace(day=1)
-    else:
-        month_start = date.today().replace(day=1)
+    # Allow selecting a month within the shared allowed range; fall back to current month.
+    today = date.today()
+    try:
+        month_start = parse_period_start(request.args.get('period_start'), today=today)
+    except ValueError:
+        month_start = today.replace(day=1)
     employees = Employee.query.filter_by(company_id=_company_id(), is_deleted=False).order_by(Employee.id).all()
     rows, review_error = [], None
     excluded_employees = []
@@ -2449,16 +2448,14 @@ def payroll_spreadsheet():
 @login_required
 @role_required('owner', 'accountant')
 def worksheet_review():
+    from payroll_engine.services.worksheet import parse_period_start
     from payroll_engine.services.worksheet_review import create_review
 
-    period_start_str = request.form.get('period_start')
-    if not period_start_str:
-        flash('Missing period_start.', 'danger')
-        return render_template('worksheet_error.html'), 400
     try:
-        start = date.fromisoformat(period_start_str)
-    except ValueError:
-        flash('Invalid period_start format.', 'danger')
+        start = parse_period_start(request.form.get('period_start'), today=date.today())
+    except ValueError as error:
+        db.session.rollback()
+        flash(str(error), 'danger')
         return render_template('worksheet_error.html'), 400
     refresh_id = request.form.get('refresh_run_id')
     try:
@@ -2509,12 +2506,12 @@ def payroll_spreadsheet_autosave():
     from payroll_engine.services.worksheet import parse_changes
     from payroll_engine.services.worksheet_review import lock_active_worksheet_run, refresh_open_review
 
+    today = date.today()
     try:
-        month_start, changes = parse_changes(request.form, _company_id())
+        month_start, changes = parse_changes(request.form, _company_id(), today=today)
     except ValueError as error:
         db.session.rollback()
         return jsonify({'status': 'error', 'message': str(error)}), 400
-    today = date.today()
     saved = 0
     active_run = lock_active_worksheet_run(_company_id(), month_start)
     if active_run and active_run.status != 'review':

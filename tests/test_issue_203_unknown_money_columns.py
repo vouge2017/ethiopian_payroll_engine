@@ -353,3 +353,160 @@ def test_decimal_money_unchanged_in_preview_for_unknown_zero_column(app):
     body = response.get_json()
     assert response.status_code == 200, body
     assert Decimal(str(body['employees'][0]['gross'])) == Decimal('11000')
+
+
+def _assert_refused_everywhere(app, tmp_path, kind, headers, rows, expected_names):
+    path = _write_file(tmp_path, kind, headers, rows, name=f'refuse-{uuid.uuid4().hex[:8]}')
+    with pytest.raises(ValueError) as exc_info:
+        parse_and_calculate_payroll(path)
+    message = str(exc_info.value)
+    for name in expected_names:
+        assert name in message
+    assert 'monthly worksheet' in message.lower()
+
+    company_id, user_id = _seed_company(app)
+    client = _client(app, company_id, user_id)
+    payload = _file_bytes(kind, headers, rows)
+    filename = f'synthetic.{kind}'
+
+    preview = client.post('/payroll/api/preview', data={'file': (io.BytesIO(payload), filename)})
+    body = preview.get_json()
+    assert preview.status_code == 400, body
+    assert body['ok'] is False
+    for name in expected_names:
+        assert name in body['error']
+    assert 'monthly worksheet' in body['error'].lower()
+    with app.app_context():
+        assert PayrollPreview.query.filter_by(company_id=company_id).count() == 0
+        assert PayrollRun.query.filter_by(company_id=company_id).count() == 0
+
+    upload = client.post(
+        '/payroll',
+        data={'file': (io.BytesIO(payload), filename)},
+        content_type='multipart/form-data',
+    )
+    assert upload.status_code == 302
+    flash_message = _flash_text(client)
+    for name in expected_names:
+        assert name in flash_message
+    assert 'monthly worksheet' in flash_message.lower()
+    with app.app_context():
+        assert PayrollRun.query.filter_by(company_id=company_id).count() == 0
+        assert PayrollPreview.query.filter_by(company_id=company_id).count() == 0
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize('extra_header', ['total_allowance', 'Allowance', 'Allowances', 'Salary'])
+def test_refuses_alias_or_duplicate_columns_with_amounts(app, tmp_path, kind, extra_header):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances', extra_header]
+    rows = [['EMP-203-ALIAS', 'Synthetic Alias Amount', 10000, 1000, 3000]]
+    canonical = 'basic_salary' if extra_header == 'Salary' else 'allowances'
+    _assert_refused_everywhere(app, tmp_path, kind, headers, rows, [extra_header, canonical])
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize('extra_header', ['ቦነስ', '+'])
+def test_refuses_headers_that_normalise_to_nothing_with_money(app, tmp_path, kind, extra_header):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances', extra_header]
+    rows = [['EMP-203-EMPTY-NORM', 'Synthetic Empty Normalised', 10000, 1000, 3000]]
+    _assert_refused_everywhere(app, tmp_path, kind, headers, rows, [extra_header])
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+def test_refuses_blank_header_column_with_money(app, tmp_path, kind):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances', '']
+    rows = [['EMP-203-BLANK', 'Synthetic Blank Header', 10000, 1000, 3000]]
+    _assert_refused_everywhere(app, tmp_path, kind, headers, rows, ['column 5'])
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+def test_refuses_extra_cells_past_header_with_money(app, tmp_path, kind):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances']
+    rows = [['EMP-203-EXTRA', 'Synthetic Extra Cell', 10000, 1000, 3000]]
+    _assert_refused_everywhere(app, tmp_path, kind, headers, rows, ['column 5'])
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize(
+    'headers',
+    [
+        ['employee_id', 'name', 'basic_salary', 'allowances', 'Salary'],
+        ['employee_id', 'name', 'Salary', 'basic_salary', 'allowances'],
+        ['employee_id', 'name', 'basic_salary', 'allowances', 'total_allowance'],
+        ['employee_id', 'name', 'basic_salary', 'total_allowance', 'allowances'],
+    ],
+)
+def test_refuses_duplicate_mapped_columns_with_amounts_in_either_order(app, tmp_path, kind, headers):
+    def _row_for(header):
+        return {
+            'employee_id': 'EMP-203-DUP',
+            'name': 'Synthetic Duplicate',
+            'basic_salary': 10000,
+            'allowances': 1000,
+            'Salary': 3000,
+            'total_allowance': 2000,
+        }[header]
+
+    rows = [[_row_for(header) for header in headers]]
+    expected = ['basic_salary', 'Salary'] if 'Salary' in headers else ['allowances', 'total_allowance']
+    _assert_refused_everywhere(app, tmp_path, kind, headers, rows, expected)
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize('extra_header, canonical', [('Salary', 'basic_salary'), ('total_allowance', 'allowances')])
+def test_duplicate_extra_column_with_zero_does_not_overwrite_primary(app, tmp_path, kind, extra_header, canonical):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances', extra_header]
+    rows = [['EMP-203-ZERO-DUP', 'Synthetic Zero Duplicate', 10000, 1000, 0]]
+    path = _write_file(tmp_path, kind, headers, rows, name=f'zero-dup-{uuid.uuid4().hex[:8]}')
+    warnings = []
+    data, errors = parse_and_calculate_payroll(path, warnings=warnings)
+    assert errors == []
+    assert len(data) == 1
+    assert data[0]['basic'] == 10000.0
+    assert data[0]['allowances'] == 1000.0
+    assert data[0]['gross'] == 11000.0
+    assert any(extra_header in warning and canonical in warning for warning in warnings), warnings
+
+
+CURRENCY_MARKED_AMOUNTS = [
+    '3,000 Br',
+    'Br 3000',
+    'BIRR 3000',
+    '3000/-',
+    '$300',
+    '3\u00a0000',
+    '3\u202f000',
+]
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize('amount', CURRENCY_MARKED_AMOUNTS)
+def test_refuses_currency_marked_amounts_in_unrecognised_column(app, tmp_path, kind, amount):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances', 'Bonus']
+    rows = [['EMP-203-CURRENCY', 'Synthetic Currency Person', 10000, 1000, amount]]
+    _assert_refused_everywhere(app, tmp_path, kind, headers, rows, ['Bonus'])
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+def test_currency_zero_and_plain_text_unknown_columns_still_warn_not_refuse(app, tmp_path, kind):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances', 'Bonus', 'Reference', 'Notes']
+    rows = [['EMP-203-TEXT', 'Synthetic Text Person', 10000, 1000, '0 Br', 'REF-A', 'Synthetic note']]
+    path = _write_file(tmp_path, kind, headers, rows, name=f'currency-text-{uuid.uuid4().hex[:8]}')
+    warnings = []
+    data, errors = parse_and_calculate_payroll(path, warnings=warnings)
+    assert errors == []
+    assert [row['id'] for row in data] == ['EMP-203-TEXT']
+    joined = ' '.join(warnings)
+    for name in ('Bonus', 'Reference', 'Notes'):
+        assert name in joined
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+def test_recognised_money_columns_keep_existing_parsing(app, tmp_path, kind):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances']
+    rows = [['EMP-203-CANON', 'Synthetic Canonical', '3,000 Br', '1,000 Br']]
+    path = _write_file(tmp_path, kind, headers, rows, name=f'canonical-{uuid.uuid4().hex[:8]}')
+    data, errors = parse_and_calculate_payroll(path)
+    assert data == []
+    assert len(errors) == 1
+    assert 'invalid numeric value' in errors[0]

@@ -33,6 +33,7 @@ from payroll_engine import db, limiter, trust_cache
 from payroll_engine.change_summary import compute_change_summary
 from payroll_engine.cockpit import build_cockpit
 from payroll_engine.cockpits import build_role_cockpit
+from payroll_engine.constants import COMPANY_TEMPLATE_ITEM_KEYS, SYSTEM_ITEM_KEYS
 from payroll_engine.dashboard_api import get_dashboard_data
 from payroll_engine.ethiopian_calendar import format_ethiopian_period
 from payroll_engine.evidence import collect_evidence
@@ -63,6 +64,7 @@ from payroll_engine.services.payroll_workflow import (
     csv_review_unsupported_reason,
     get_previous_payslips,
     parse_and_calculate_payroll,
+    worksheet_fact_reasons,
 )
 from payroll_engine.services.salary_changes import SALARY_REASONS
 from payroll_engine.services.start_date_eligibility import month_end
@@ -89,61 +91,59 @@ from payroll_engine.shared import (
 @login_required
 @role_required('owner', 'accountant')
 def api_last_run():
-    """Return the most recent completed payroll run's employee data as JSON.
-    Used by the 'Use Last Payroll' button to pre-fill the wizard."""
-    from payroll_engine.models import PayrollDraft, PayrollRun
+    """Build the 'Use Last Payroll' preview from the CURRENT employee records.
 
-    last_run = (
-        PayrollRun.query.filter_by(company_id=_company_id(), status='completed')
-        .order_by(PayrollRun.run_date.desc())
-        .first()
+    Issue #202: offer the active employees eligible for the new pay period —
+    including new hires, never deleted employees or future hires — with their
+    current basic pay, allowances and bank account, never the previous run's
+    figures. People who were not in the previous run are flagged as new.
+    A locked run counts as the previous payroll as well as a completed one.
+
+    When a payroll fact applies that this simple review cannot include
+    (loans or deductions, approved sick or unpaid leave, other pay items,
+    daily workers) the request is refused with a clear message pointing at
+    the monthly worksheet, so the preview never shows an amount that
+    approval would not pay.
+    """
+    from sqlalchemy import or_
+
+    from payroll_engine.models import EmployeeAllowance, EmployeeDeduction
+    from payroll_engine.models_payroll_elements import PayItemClassification, PayrollItemAssignment
+    from payroll_engine.services.payroll_workflow import approved_leave_reasons
+    from payroll_engine.services.start_date_eligibility import (
+        no_eligible_message,
+        partition_employees,
     )
 
+    company_id = _company_id()
+
+    # The latest completed OR locked run counts as the previous payroll.
+    last_run = (
+        PayrollRun.query.filter_by(company_id=company_id)
+        .filter(PayrollRun.status.in_(['completed', 'locked']))
+        .order_by(PayrollRun.run_date.desc(), PayrollRun.id.desc())
+        .first()
+    )
     if not last_run:
         return jsonify({'ok': False, 'error': 'No previous payroll run found.'}), 404
 
-    draft = PayrollDraft.query.filter_by(company_id=_company_id(), payroll_run_id=last_run.id).first()
-    if not draft or not draft.employee_data:
-        # Fallback: build from payslips
-        employees_data = []
-        for p in last_run.payslips:
-            emp = p.employee
-            if not emp:
-                continue
-            employees_data.append(
-                {
-                    'id': emp.employee_id or '',
-                    'name': emp.name or '',
-                    'tin': emp.tin or '',
-                    'fayda_fin': emp.fayda_fin or '',
-                    'basic': float(emp.basic_salary or 0),
-                    'allowances': float(emp.allowances or 0),
-                    'bank_account': emp.bank_account or emp.bank_or_telebirr or '',
-                    'department': emp.department or '',
-                    'position': emp.position or '',
-                }
-            )
-    else:
-        employees_data = []
-        for row in draft.employee_data:
-            employees_data.append(
-                {
-                    'id': row.get('id', ''),
-                    'name': row.get('name', ''),
-                    'tin': row.get('tin', ''),
-                    'fayda_fin': row.get('fayda_fin', ''),
-                    'basic': row.get('basic', 0),
-                    'allowances': row.get('allowances', 0),
-                    'bank_account': row.get('bank_account', ''),
-                    'department': row.get('department', ''),
-                    'position': row.get('position', ''),
-                }
-            )
+    # Who was paid in that run? Payslips, plus the draft rows a completed
+    # worksheet run retains. Used ONLY to flag new people — never amounts.
+    prior_codes = set()
+    for payslip in last_run.payslips:
+        if payslip.employee is not None:
+            prior_codes.add(payslip.employee.employee_id)
+    prior_draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=last_run.id).first()
+    for row in prior_draft.employee_data if prior_draft else []:
+        code = str(row.get('id') or row.get('employee_id') or '').strip()
+        if code:
+            prior_codes.add(code)
 
-    from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
-
-    employees_data, excluded_employees = partition_rows(employees_data, _company_id(), month_end(date.today()))
-    if not employees_data:
+    # Offer the active employees eligible for the new pay period.
+    period_end = month_end(date.today())
+    employees = Employee.query.filter_by(company_id=company_id, is_deleted=False).order_by(Employee.id).all()
+    eligible, excluded_employees = partition_employees(employees, period_end)
+    if not eligible:
         return jsonify(
             {
                 'ok': False,
@@ -152,37 +152,171 @@ def api_last_run():
             }
         ), 400
 
-    # Calculate payroll for preview display + build FULL rows for validation
+    # Refuse when a fact applies that this simple review cannot include;
+    # approval must never pay something the preview did not show.
+    payroll_date = date.today()
+    by_pk = {employee.id: employee for employee in eligible}
+    unsupported: dict[str, set[str]] = {}
+
+    def _flag(employee, fact):
+        unsupported.setdefault(employee.employee_id, set()).add(fact)
+
+    employee_ids = [employee.id for employee in eligible]
+
+    for deduction in EmployeeDeduction.query.filter(
+        EmployeeDeduction.company_id == company_id,
+        EmployeeDeduction.employee_id.in_(employee_ids),
+        EmployeeDeduction.is_active.is_(True),
+    ).all():
+        if deduction.tracking_mode == 'date_bounded' and deduction.end_date and deduction.end_date < payroll_date:
+            continue
+        if (
+            deduction.tracking_mode == 'declining'
+            and deduction.remaining_balance is not None
+            and deduction.remaining_balance <= 0
+        ):
+            continue
+        _flag(by_pk[deduction.employee_id], 'active deductions')
+
+    assignments = PayrollItemAssignment.query.filter(
+        PayrollItemAssignment.company_id == company_id,
+        PayrollItemAssignment.employee_id.in_(employee_ids),
+        PayrollItemAssignment.is_active.is_(True),
+        or_(
+            PayrollItemAssignment.effective_date.is_(None),
+            PayrollItemAssignment.effective_date <= payroll_date,
+        ),
+        or_(PayrollItemAssignment.end_date.is_(None), PayrollItemAssignment.end_date >= payroll_date),
+    ).all()
+    mirrored_keys = (SYSTEM_ITEM_KEYS.BASIC_SALARY.value, COMPANY_TEMPLATE_ITEM_KEYS.GENERAL_ALLOWANCE.value)
+    mirrored_counts: dict[int, dict[str, int]] = {}
+    for assignment in assignments:
+        employee = by_pk.get(assignment.employee_id)
+        item_type = assignment.item_type
+        if employee is None or item_type is None:
+            continue
+        if item_type.key in mirrored_keys:
+            # basic_salary and the general allowance are mirrored from the
+            # employee record at approval, so they are supported — unless
+            # there are two active rows of the same kind, which approval
+            # would refuse; refuse here with the same clarity.
+            counts = mirrored_counts.setdefault(assignment.employee_id, {})
+            counts[item_type.key] = counts.get(item_type.key, 0) + 1
+            continue
+        if item_type.classification == PayItemClassification.DEDUCTION:
+            if (
+                assignment.tracking_mode == 'declining'
+                and assignment.remaining_balance is not None
+                and assignment.remaining_balance <= 0
+            ):
+                continue
+            _flag(employee, 'active deductions')
+        else:
+            _flag(employee, 'other pay items')
+    for employee_id, counts in mirrored_counts.items():
+        for key, count in counts.items():
+            if count > 1:
+                _flag(by_pk[employee_id], f'multiple active {key.replace("_", " ")} assignments')
+
+    for employee in eligible:
+        if employee.employee_type == 'daily':
+            _flag(employee, 'daily-worker attendance')
+
+    leave_reasons = approved_leave_reasons(company_id, [employee.employee_id for employee in eligible], payroll_date)
+    for code, facts in leave_reasons.items():
+        employee = next((row for row in eligible if row.employee_id == code), None)
+        if employee is not None:
+            for fact in facts:
+                _flag(employee, fact)
+
+    # Facts the monthly worksheet owns for this month: a saved bonus, saved
+    # absence days, or overtime entries. Zero values never refuse.
+    for code, facts in worksheet_fact_reasons(
+        company_id, [employee.employee_id for employee in eligible], payroll_date
+    ).items():
+        employee = next((row for row in eligible if row.employee_id == code), None)
+        if employee is not None:
+            for fact in facts:
+                _flag(employee, fact)
+
+    for record in EmployeeAllowance.query.filter(
+        EmployeeAllowance.company_id == company_id,
+        EmployeeAllowance.employee_id.in_(employee_ids),
+        EmployeeAllowance.is_active.is_(True),
+        or_(EmployeeAllowance.effective_date.is_(None), EmployeeAllowance.effective_date <= period_end),
+        or_(EmployeeAllowance.end_date.is_(None), EmployeeAllowance.end_date >= period_end),
+    ).all():
+        employee = by_pk.get(record.employee_id)
+        if employee is not None:
+            _flag(employee, 'itemised allowance records')
+
+    if unsupported:
+        code = min(unsupported)
+        facts = ' and '.join(sorted(unsupported[code]))
+        return jsonify(
+            {
+                'ok': False,
+                'error': (
+                    f'Use Last Payroll cannot include {facts} for {code}. '
+                    'Use the monthly worksheet review instead; no payroll preview was created.'
+                ),
+                'unsupported_employees': sorted(unsupported),
+                'excluded_employees': excluded_employees,
+            }
+        ), 400
+
+    # Preview rows from current employee facts. The undifferentiated
+    # allowance is stamped the same way the CSV upload path does, so
+    # approval mirrors it into a General Allowance assignment.
     preview_employees = []
     full_rows = []
-    total_gross = total_tax = total_pension = total_net = 0
-    for e in employees_data:
-        result = calculate_payroll(e['basic'], e['allowances'])
+    total_gross = total_tax = total_pension = total_net = Decimal('0')
+    for employee in eligible:
+        basic = float(employee.basic_salary or 0)
+        allowances = float(employee.allowances or 0)
+        result = calculate_payroll(basic, allowances)
         total_gross += result['gross']
         total_tax += result['tax']
         total_pension += result['pension_employee']
         total_net += result['net']
+        is_new = employee.employee_id not in prior_codes
+        bank_account = employee.bank_account or employee.bank_or_telebirr or ''
         preview_employees.append(
             {
-                'id': e['id'],
-                'name': e['name'],
-                'tin': e.get('tin', ''),
-                'basic': e['basic'],
-                'allowances': e['allowances'],
+                'id': employee.employee_id,
+                'name': employee.name or '',
+                'tin': employee.tin or '',
+                'basic': basic,
+                'allowances': allowances,
                 'gross': result['gross'],
                 'tax': result['tax'],
                 'pension': result['pension_employee'],
                 'net': result['net'],
-                'bank_account': e.get('bank_account', ''),
-                'department': e.get('department', ''),
+                'bank_account': bank_account,
+                'department': employee.department or '',
+                'is_new': is_new,
             }
         )
-        # Full-shape row (same keys the CSV upload path produces) so that
-        # validation → draft → approval works without client round-trips.
+        # Full-shape row (the keys the CSV upload path produces) so that
+        # validation -> draft -> approval works without client round-trips.
+        # The explicit last_run_review marker identifies these rows at
+        # validate and approval: the reviewed figures must be re-verified
+        # when the draft is approved, and worksheet-fact refusals apply.
         full_rows.append(
             {
-                **e,
-                'bank': e.get('bank_account', ''),
+                'id': employee.employee_id,
+                'name': employee.name or '',
+                'tin': employee.tin or '',
+                'fayda_fin': employee.fayda_fin or '',
+                'basic': basic,
+                'allowances': allowances,
+                'bank_account': bank_account,
+                'bank': bank_account,
+                'department': employee.department or '',
+                'position': employee.position or '',
+                'start_date': employee.start_date.isoformat() if employee.start_date else None,
+                'is_new': is_new,
+                'last_run_review': True,
                 'gross': float(result['gross']),
                 'tax': float(result['tax']),
                 'pension_employee': float(result['pension_employee']),
@@ -190,15 +324,16 @@ def api_last_run():
                 'net': float(result['net']),
             }
         )
+    _annotate_general_allowance(company_id, full_rows)
 
     # Store server-side and issue a single-use token (same flow as file upload)
     now = datetime.now(UTC).replace(tzinfo=None)
     token = uuid.uuid4().hex
-    PayrollPreview.query.filter_by(user_id=current_user.id, company_id=_company_id()).delete()
+    PayrollPreview.query.filter_by(user_id=current_user.id, company_id=company_id).delete()
     db.session.add(
         PayrollPreview(
             token=token,
-            company_id=_company_id(),
+            company_id=company_id,
             user_id=current_user.id,
             employee_data=full_rows,
             filename=f'Last Payroll ({last_run.reference})',
@@ -215,6 +350,7 @@ def api_last_run():
             'run_date': str(last_run.run_date),
             'period': last_run.period or '',
             'employee_count': len(preview_employees),
+            'new_employee_count': sum(1 for row in preview_employees if row['is_new']),
             'employees': preview_employees,
             'excluded_employees': excluded_employees,
             'totals': {
@@ -403,6 +539,26 @@ def api_validate():
         db.session.delete(preview)
         db.session.commit()
         return jsonify({'ok': False, 'error': unsupported_reason}), 400
+
+    # Issue #202: a Use Last Payroll review cannot include worksheet facts for
+    # the pay month (saved bonus, saved absence days, overtime entries). Check
+    # again at validate in case one was saved after the preview was issued.
+    if any(isinstance(row, dict) and row.get('last_run_review') for row in employees_data):
+        fact_reasons = worksheet_fact_reasons(_company_id(), [row.get('id') for row in employees_data], date.today())
+        if fact_reasons:
+            code = min(fact_reasons)
+            facts = ' and '.join(sorted(fact_reasons[code]))
+            db.session.delete(preview)
+            db.session.commit()
+            return jsonify(
+                {
+                    'ok': False,
+                    'error': (
+                        f'Use Last Payroll cannot include {facts} for {code}. '
+                        'Use the monthly worksheet review instead; no payroll draft was created.'
+                    ),
+                }
+            ), 400
 
     previous_payslips = get_previous_payslips(_company_id())
     validation_results = validate_payroll_data(
@@ -999,7 +1155,10 @@ def payroll_confirm(run_id):
                 .all()
             ):
                 details = entry.details or {}
-                if details.get('run_id') == run.id and details.get('reason') == 'approved_leave_after_upload':
+                if details.get('run_id') == run.id and details.get('reason') in (
+                    'approved_leave_after_upload',
+                    'worksheet_facts_after_review',
+                ):
                     leave_rejection = details
                     break
             return render_template('payroll_rejected.html', run=run, leave_rejection=leave_rejection)
@@ -1247,6 +1406,22 @@ def approve_payroll():
     if late_leave_message:
         return _fail(
             late_leave_message,
+            409,
+            'payroll.payroll_confirm',
+            run_id=run.id,
+            extra={'rejected': True, 'worksheet_url': url_for('payroll.payroll_spreadsheet')},
+        )
+
+    # Issue #202: a Use Last Payroll review also cannot include worksheet
+    # bonus/absence days or overtime entered after the review was prepared.
+    from payroll_engine.services.payroll_service import refuse_last_run_for_worksheet_facts
+
+    worksheet_message = refuse_last_run_for_worksheet_facts(
+        run, _company_id(), current_user.id, current_user.email, request.remote_addr
+    )
+    if worksheet_message:
+        return _fail(
+            worksheet_message,
             409,
             'payroll.payroll_confirm',
             run_id=run.id,

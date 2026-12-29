@@ -131,9 +131,10 @@ def _ensure_basic_assignment(employee, company_id):
 
 def _assert_review_matches_calculation(employee_data, gross, tax, employee_pension, employer_pension, net):
     """Reject CSV approval if recalculated money differs from what was reviewed."""
-    # CSV parser output always includes tax_breakdown; older hand-built drafts
-    # without it keep their established compatibility path.
-    if 'tax_breakdown' not in employee_data:
+    # CSV parser output always includes tax_breakdown; Use Last Payroll rows
+    # carry the explicit last_run_review marker. Older hand-built drafts
+    # without either keep their established compatibility path.
+    if 'tax_breakdown' not in employee_data and not employee_data.get('last_run_review'):
         return
     totals = {
         'gross': gross,
@@ -202,6 +203,54 @@ def refuse_upload_run_for_late_leave(run, company_id, user_id, user_email, reque
             {
                 'run_id': run_id,
                 'reason': 'approved_leave_after_upload',
+                'employee_id': code,
+                'facts': {key: sorted(value) for key, value in reasons.items()},
+                'message': message,
+                'approved_by': user_email,
+                'approval_ip': request_ip,
+            },
+        )
+        db.session.commit()
+    return message
+
+
+def refuse_last_run_for_worksheet_facts(run, company_id, user_id, user_email, request_ip):
+    """Refuse a Use Last Payroll run when worksheet facts appeared after review.
+
+    A saved worksheet bonus, saved worksheet absence days, or overtime entered
+    in the pay month cannot be represented in a Use Last Payroll run. Reject
+    the run in a fresh transaction so it no longer blocks monthly worksheet
+    preparation for the same month, and return the clear refusal message (or
+    None when the run is not a Use Last review or has no such facts).
+    """
+    from payroll_engine.services.payroll_workflow import worksheet_fact_reasons
+
+    draft = PayrollDraft.query.filter_by(payroll_run_id=run.id, company_id=company_id).first()
+    rows = draft.employee_data if draft else []
+    if not any(isinstance(row, dict) and row.get('last_run_review') for row in rows):
+        return None
+    reasons = worksheet_fact_reasons(company_id, [row.get('id') for row in rows], run.run_date or date.today())
+    if not reasons:
+        return None
+    code = min(reasons)
+    facts = ' and '.join(sorted(reasons[code]))
+    message = (
+        f'Use Last Payroll approval is refused: the monthly worksheet now has {facts} for {code}, '
+        'saved after the payroll review was prepared. Use the monthly worksheet review instead; '
+        'this payroll run was rejected and no payslips were changed.'
+    )
+    run_id = run.id
+    db.session.rollback()
+    locked = PayrollRun.query.filter_by(id=run_id, company_id=company_id).with_for_update().populate_existing().first()
+    if locked is not None and locked.status not in ('completed', 'locked', 'processing', 'rejected'):
+        locked.status = 'rejected'
+        create_audit_log(
+            company_id,
+            user_id,
+            'payroll_rejected',
+            {
+                'run_id': run_id,
+                'reason': 'worksheet_facts_after_review',
                 'employee_id': code,
                 'facts': {key: sorted(value) for key, value in reasons.items()},
                 'message': message,
@@ -434,6 +483,16 @@ def process_payroll(
         return ApprovalResult(
             success=False,
             message=late_leave_message,
+            redirect_to='confirm',
+            rejected=True,
+            worksheet_url='/payroll/spreadsheet',
+        )
+
+    worksheet_message = refuse_last_run_for_worksheet_facts(run, company_id, user_id, user_email, request_ip)
+    if worksheet_message:
+        return ApprovalResult(
+            success=False,
+            message=worksheet_message,
             redirect_to='confirm',
             rejected=True,
             worksheet_url='/payroll/spreadsheet',

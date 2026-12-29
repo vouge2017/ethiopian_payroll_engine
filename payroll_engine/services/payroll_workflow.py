@@ -254,6 +254,63 @@ def approved_leave_reasons(company_id: int, employee_codes, for_date=None) -> di
     return reasons
 
 
+def worksheet_fact_reasons(company_id: int, employee_codes, for_date=None) -> dict[str, set[str]]:
+    """Return ``employee_code -> {monthly-worksheet facts}`` for the pay month.
+
+    'Use Last Payroll' (and any simple review) cannot include facts the
+    monthly worksheet owns: a saved worksheet bonus, saved absence days
+    (paid as additional unpaid days), or overtime entries dated inside the
+    pay month. Zero values never count — only facts that would change pay.
+    Preview, validate and approval all use this so the same facts get the
+    same treatment and wording everywhere.
+    """
+    codes = {str(code).strip() for code in employee_codes if str(code).strip()}
+    if not codes:
+        return {}
+
+    from payroll_engine.models import Employee, OvertimeEntry, SpreadsheetInput
+    from payroll_engine.services.start_date_eligibility import month_end
+
+    payroll_date = for_date or date.today()
+    month_start = payroll_date.replace(day=1)
+    pay_month_end = month_end(payroll_date)
+    employees = Employee.query.filter(
+        Employee.company_id == company_id,
+        Employee.employee_id.in_(codes),
+        Employee.is_deleted.is_(False),
+    ).all()
+    if not employees:
+        return {}
+    employees_by_id = {employee.id: employee for employee in employees}
+
+    reasons: dict[str, set[str]] = {}
+    saved_inputs = SpreadsheetInput.query.filter(
+        SpreadsheetInput.company_id == company_id,
+        SpreadsheetInput.employee_id.in_(employees_by_id),
+        SpreadsheetInput.period_start == month_start,
+    ).all()
+    for saved in saved_inputs:
+        employee = employees_by_id.get(saved.employee_id)
+        if employee is None:
+            continue
+        if (saved.bonus or 0) > 0:
+            reasons.setdefault(employee.employee_id, set()).add('a saved worksheet bonus')
+        if (saved.absence_days or 0) > 0:
+            reasons.setdefault(employee.employee_id, set()).add('saved worksheet absence days (additional unpaid days)')
+
+    overtime_entries = OvertimeEntry.query.filter(
+        OvertimeEntry.company_id == company_id,
+        OvertimeEntry.employee_id.in_(employees_by_id),
+        OvertimeEntry.date >= month_start,
+        OvertimeEntry.date <= pay_month_end,
+    ).all()
+    for entry in overtime_entries:
+        employee = employees_by_id.get(entry.employee_id)
+        if employee is not None and (entry.hours or 0) > 0:
+            reasons.setdefault(employee.employee_id, set()).add('overtime entered for this month')
+    return reasons
+
+
 def csv_review_unsupported_reason(company_id: int, employees_data: list[dict], for_date=None) -> str | None:
     """Explain when the simple CSV review cannot include existing payroll facts."""
     if not employees_data:

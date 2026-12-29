@@ -2209,7 +2209,9 @@ class LoginAttempt(db.Model):
         from datetime import datetime, timedelta
 
         cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)
-        cls.query.filter(cls.created_at < cutoff).delete()
+        deleted = cls.query.filter(cls.created_at < cutoff).delete()
+        db.session.commit()
+        return deleted
 
 
 class FilingRecord(db.Model):

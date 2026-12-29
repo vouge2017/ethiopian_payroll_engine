@@ -7,6 +7,28 @@ this file, this file wins. Keep it short. Update it at the end of every session.
 
 ## 1. Status
 
+### Issue #206: PostgreSQL reconciliation tests read the current Alembic head (branch `fix/issue-206-pg-reconciliation-head`, 2026-12-29)
+
+- State: implemented, locally tested on a disposable PostgreSQL 16.15 cluster and
+  SQLite. Branch cut from `origin/main` @
+  `5231e0ce490b4c36eb7e204aa04e4c19a0ec0af5`; test commit
+  `8c6c3360578cde4b318adc2050ed8cd977c90cbd`. Draft PR open; not merged.
+- What changed: `tests/test_pg_pr8_reconciliation.py` only. Removed the hard-coded
+  `HEAD = 'l20261119a02'`; added `alembic_head(cfg)`, which reads the heads from
+  `ScriptDirectory.from_config(cfg)`, asserts there is exactly one head, and
+  returns it. Every expected-version assertion now uses that helper, so a new
+  migration no longer breaks the file while a forked migration history still
+  fails. No migration or application code changed.
+- Tests: clean main @ `5231e0c` on disposable PostgreSQL: **6 failed, 2 passed**
+  (`['m20261214a01'] == ['l20261119a02']`). After the change: **8 passed**.
+  All `tests/test_pg_*.py` (same PG cluster): **268 passed, 1 failed**; the one
+  failure is the expected #207 stale worksheet-month test
+  `test_pg_spreadsheet_inputs.py::test_stale_month_and_daily_worker_adjustments_are_rejected`.
+  Full suite (`$env:PYTHONUTF8='1'; python run_tests.py --continue`, Python 3.12,
+  SQLite): **2712 passed, 0 failed, 0 errors, 286 skipped** (2421.5s).
+  `ruff check` and `ruff format --check` clean on the changed file.
+- Limits: #207 remains open; no merge.
+
 ### Wave 2: sign-in, dashboard, directory and payslip Stitch restyle (branch `feat/design-wave-2`, 2026-12-10; fidelity pass 2026-12-11)
 
 - State: implemented, locally tested on SQLite, screenshots taken in headless
@@ -2521,3 +2543,4 @@ AI sessions put new ideas here, one line each, with the reason they are parked.
   the untracked migration z7a8b9c0d1e0_add_webhook_tables.py creates a second
   alembic head; Main CI is green. See PR CI. ruff check/format clean. Locally
   tested only; not merged, deployed, or practitioner accepted.
+- 2026-12-29 - OpenCode - Issue #206: removed hard-coded HEAD from tests/test_pg_pr8_reconciliation.py; alembic_head(cfg) reads the single head from the Alembic script directory and asserts exactly one head. Branch fix/issue-206-pg-reconciliation-head from origin/main @ 5231e0c, test commit 8c6c336. Clean main PG: 6 failed, 2 passed; after: 8 passed. All tests/test_pg_*.py: 268 passed, 1 failed (expected #207 stale worksheet month). Full SQLite suite: 2712 passed, 0 failed, 0 errors, 286 skipped. Ruff clean on changed file. Draft PR open, not merged.

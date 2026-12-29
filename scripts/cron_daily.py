@@ -16,6 +16,7 @@ Behaviour:
       that may contain URLs.
 """
 
+import http.client
 import json
 import os
 import sys
@@ -37,11 +38,27 @@ def _build_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(NoRedirect())
 
 
+def _has_unsafe_chars(value: str) -> bool:
+    """Return True if value contains whitespace or ASCII control characters."""
+    return any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def validate_cron_secret(raw: str | None) -> str:
+    """Validate CRON_SECRET without ever echoing its value in errors."""
+    if not raw:
+        raise ValueError('CRON_SECRET is missing')
+    if _has_unsafe_chars(raw):
+        raise ValueError('CRON_SECRET is invalid')
+    return raw
+
+
 def build_target_url(raw: str) -> str:
     """Normalize a bare hostname or https URL to <origin>[<path>]/internal/cron/daily."""
-    value = (raw or '').strip()
-    if not value:
+    if not raw:
         raise ValueError('CRON_TARGET_URL is missing')
+    if _has_unsafe_chars(raw):
+        raise ValueError('CRON_TARGET_URL is invalid')
+    value = raw
     if '://' not in value:
         value = f'https://{value}'
     parsed = urllib.parse.urlsplit(value)
@@ -59,12 +76,13 @@ def build_target_url(raw: str) -> str:
 
 def build_healthcheck_url(raw: str, *, failed: bool = False) -> str | None:
     """Validate HEALTHCHECK_URL and optionally append /fail."""
-    value = (raw or '').strip()
-    if not value:
+    if not raw:
         return None
-    parsed = urllib.parse.urlsplit(value)
-    if parsed.scheme != 'https' or not parsed.netloc:
-        raise ValueError('HEALTHCHECK_URL must be an https URL')
+    if _has_unsafe_chars(raw):
+        raise ValueError('HEALTHCHECK_URL is invalid')
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme != 'https' or not parsed.netloc or parsed.username or parsed.password:
+        raise ValueError('HEALTHCHECK_URL is invalid')
     path = parsed.path.rstrip('/')
     if failed:
         path = f'{path}/fail'
@@ -76,9 +94,10 @@ def _ping_healthcheck(raw_healthcheck_url: str, *, failed: bool) -> None:
     try:
         ping_url = build_healthcheck_url(raw_healthcheck_url, failed=failed)
     except ValueError:
-        print('Healthcheck ping skipped: invalid configuration', file=sys.stderr)
+        print('Healthcheck ping skipped: HEALTHCHECK_URL is invalid', file=sys.stderr)
         return
     if ping_url is None:
+        print('Warning: HEALTHCHECK_URL is missing; skipping healthcheck ping', file=sys.stderr)
         return
     req = urllib.request.Request(
         ping_url,
@@ -91,7 +110,7 @@ def _ping_healthcheck(raw_healthcheck_url: str, *, failed: bool) -> None:
                 print(f'Healthcheck ping returned HTTP {resp.status}', file=sys.stderr)
     except urllib.error.HTTPError as exc:
         print(f'Healthcheck ping failed with HTTP {exc.code}', file=sys.stderr)
-    except (urllib.error.URLError, OSError):
+    except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError):
         print('Healthcheck ping failed due to network error', file=sys.stderr)
 
 
@@ -113,7 +132,7 @@ def _call_daily(target_url: str, secret: str) -> tuple[bool, str]:
             body = resp.read()
     except urllib.error.HTTPError as exc:
         return False, f'HTTP {exc.code}'
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, ValueError, OSError) as exc:
         return False, f'network error ({type(exc).__name__})'
 
     if status != 200:
@@ -139,9 +158,9 @@ def _call_daily(target_url: str, secret: str) -> tuple[bool, str]:
 
 def main(env: dict[str, str] | None = None) -> int:
     source = os.environ if env is None else env
-    raw_target = source.get('CRON_TARGET_URL', '')
-    secret = (source.get('CRON_SECRET', '') or '').strip()
-    raw_healthcheck = source.get('HEALTHCHECK_URL', '')
+    raw_target = source.get('CRON_TARGET_URL', '') or ''
+    raw_secret = source.get('CRON_SECRET')
+    raw_healthcheck = source.get('HEALTHCHECK_URL', '') or ''
 
     try:
         target_url = build_target_url(raw_target)
@@ -150,8 +169,10 @@ def main(env: dict[str, str] | None = None) -> int:
         _ping_healthcheck(raw_healthcheck, failed=True)
         return 1
 
-    if not secret:
-        print('Daily cron failed: CRON_SECRET is missing', file=sys.stderr)
+    try:
+        secret = validate_cron_secret(raw_secret)
+    except ValueError as exc:
+        print(f'Daily cron failed: {exc}', file=sys.stderr)
         _ping_healthcheck(raw_healthcheck, failed=True)
         return 1
 

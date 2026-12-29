@@ -606,6 +606,117 @@ def test_cron_script_no_redirect_handler_returns_none():
     assert handler.redirect_request(MagicMock(), MagicMock(), 302, 'Found', {}, 'https://evil.test/') is None
 
 
+@pytest.mark.parametrize(
+    'bad_secret',
+    [
+        'secret with spaces',
+        'secret\nX-Injected: true',
+        'secret\r\ninjected',
+        'secret\twith\ttab',
+        ' leading-space-secret',
+        'trailing-newline-secret\n',
+    ],
+)
+def test_cron_script_rejects_malformed_secret_without_printing_it(monkeypatch, capsys, bad_secret):
+    """Malformed CRON_SECRET (spaces, line breaks, control chars) is rejected with fixed message and never printed."""
+    from scripts import cron_daily
+
+    called = []
+    monkeypatch.setattr(cron_daily, '_call_daily', lambda *a, **kw: called.append(a) or (True, 'ok'))
+    monkeypatch.setattr(cron_daily, '_ping_healthcheck', lambda *a, **kw: None)
+
+    code = cron_daily.main(
+        {'CRON_TARGET_URL': 'example.onrender.com', 'CRON_SECRET': bad_secret, 'HEALTHCHECK_URL': ''}
+    )
+    assert code == 1
+    assert called == []
+
+    out = capsys.readouterr()
+    combined = out.out + out.err
+    assert 'CRON_SECRET is invalid' in combined
+    for fragment in bad_secret.split():
+        assert fragment not in combined
+    assert bad_secret not in combined
+
+
+@pytest.mark.parametrize(
+    'bad_hc',
+    [
+        'https://hc-ping.com/bad uuid with spaces',
+        'https://hc-ping.com/bad-uuid\nnewline',
+        'https://hc-ping.com/bad-uuid\r\ncrlf',
+        'https://hc-ping.com/bad-uuid\ttab',
+        ' https://hc-ping.com/leading-space',
+        'http://hc-ping.com/not-https-secret',
+    ],
+)
+def test_cron_script_rejects_malformed_healthcheck_url_without_printing_it(monkeypatch, capsys, bad_hc):
+    """Malformed HEALTHCHECK_URL (spaces, line breaks, non-https) is rejected with fixed message and never printed."""
+    from scripts import cron_daily
+
+    class _FakeResp:
+        status = 200
+
+        def read(self):
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            return _FakeResp()
+
+    monkeypatch.setattr(cron_daily, '_build_opener', lambda: _FakeOpener())
+
+    code = cron_daily.main(
+        {'CRON_TARGET_URL': 'example.onrender.com', 'CRON_SECRET': 'valid-secret-no-spaces', 'HEALTHCHECK_URL': bad_hc}
+    )
+    assert code == 0
+
+    out = capsys.readouterr()
+    combined = out.out + out.err
+    assert 'HEALTHCHECK_URL is invalid' in combined
+    assert bad_hc not in combined
+    assert bad_hc.strip() not in combined
+    for token in ('bad-uuid', 'not-https-secret', 'leading-space'):
+        assert token not in combined
+
+
+def test_cron_script_warns_when_healthcheck_url_missing(monkeypatch, capsys):
+    """Missing HEALTHCHECK_URL prints a warning to stderr."""
+    from scripts import cron_daily
+
+    class _FakeResp:
+        status = 200
+
+        def read(self):
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            return _FakeResp()
+
+    monkeypatch.setattr(cron_daily, '_build_opener', lambda: _FakeOpener())
+
+    code = cron_daily.main(
+        {'CRON_TARGET_URL': 'example.onrender.com', 'CRON_SECRET': 'valid-secret-no-spaces', 'HEALTHCHECK_URL': ''}
+    )
+    assert code == 0
+    out = capsys.readouterr()
+    assert 'warning' in out.err.lower()
+    assert 'HEALTHCHECK_URL' in out.err
+
+
 def test_render_yaml_cron_blueprint_spec():
     """render.yaml defines a valid Docker cron service with proper fromService refs and no DATABASE_URL."""
     blueprint = yaml.safe_load((Path(__file__).resolve().parents[1] / 'render.yaml').read_text(encoding='utf-8'))

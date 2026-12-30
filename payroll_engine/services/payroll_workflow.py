@@ -31,6 +31,30 @@ _CANONICAL_PAYROLL_FIELDS = frozenset(
 )
 _PAY_FIELDS = frozenset({'basic_salary', 'allowances'})
 
+# Alias precedence for identity, name and bank columns. Ranks are fixed by
+# meaning, never by header order, so two files with the same columns always pick
+# the same winning column regardless of where the columns sit.
+_EMPLOYEE_ID_ALIAS_PRIORITY = {
+    'staff_id': 1,
+    'emp_id': 2,
+    'emp_code': 3,
+}
+_EMPLOYEE_ID_SPECIFIC_ALIASES = frozenset(_EMPLOYEE_ID_ALIAS_PRIORITY)
+_NAME_ALIAS_PRIORITY = {
+    'full_name': 1,
+    'employee_name': 2,
+    'first_name': 3,
+    'fname': 3,
+}
+_BANK_ACCOUNT_ALIAS_PRIORITY = {
+    'bank_account_number': 1,
+    'account_no': 2,
+    'account': 3,
+    'bank': 4,
+}
+_CSV_READABLE_FIELDS = frozenset({'employee_id', 'name'})
+_CSV_BANK_ACCOUNT_ALIASES = frozenset({'bank_account', 'bank_account_number', 'account_no', 'account'})
+
 _CURRENCY_CODE_RE = re.compile(r'(?i)(?<![a-z])(?:etb|birr|br)\.?(?![a-z])')
 _TRAILING_SLASH_DASH_RE = re.compile(r'/\-\s*$')
 _MONEY_SEPARATOR_RE = re.compile(r'[\s,\u00a0\u202f\u2009\u2007]+')
@@ -38,6 +62,10 @@ _MONEY_SEPARATOR_RE = re.compile(r'[\s,\u00a0\u202f\u2009\u2007]+')
 
 class UnrecognisedPayrollColumnError(ValueError):
     """An uploaded file has an unrecognised column holding non-zero amounts."""
+
+
+class ConflictingEmployeeIdColumnsError(ValueError):
+    """Specific employee ID columns disagree and there is no employee_id column."""
 
 
 def _header_key(name: str) -> str:
@@ -114,18 +142,16 @@ def _build_column_specs(headers, *, is_excel: bool) -> list[dict]:
         mapped_field = None
         can_read = False
         if not row_number:
-            if is_excel:
-                mapped = HEADER_ALIASES.get(normalized, normalized) if normalized else ''
-                if mapped in _CANONICAL_PAYROLL_FIELDS:
-                    mapped_field = mapped
+            mapped = HEADER_ALIASES.get(normalized, normalized) if normalized else ''
+            if mapped in _CANONICAL_PAYROLL_FIELDS:
+                mapped_field = mapped
+                if is_excel or raw_header in _CANONICAL_PAYROLL_FIELDS:
                     can_read = True
-            elif raw_header in _CANONICAL_PAYROLL_FIELDS:
-                mapped_field = raw_header
-                can_read = True
-            else:
-                mapped = HEADER_ALIASES.get(normalized, normalized) if normalized else ''
-                if mapped in _CANONICAL_PAYROLL_FIELDS:
-                    mapped_field = mapped
+                elif mapped in _CSV_READABLE_FIELDS:
+                    # Identity and name aliases are read in CSV too so column
+                    # precedence works for both supported upload formats. Other
+                    # CSV aliases keep today's unread/warn behaviour.
+                    can_read = True
         specs.append(
             {
                 'position': index + 1,
@@ -140,6 +166,76 @@ def _build_column_specs(headers, *, is_excel: bool) -> list[dict]:
     return specs
 
 
+def _column_priority(spec: dict) -> tuple:
+    """Order columns with the same mapped field by meaning, then position."""
+    field = spec['mapped_field']
+    normalized = spec['normalized']
+    exact_rank = 0 if spec['display'] == field else 1
+    if field == 'employee_id':
+        if normalized == 'employee_id':
+            tier = (0, exact_rank)
+        elif normalized in _EMPLOYEE_ID_SPECIFIC_ALIASES:
+            tier = (1, _EMPLOYEE_ID_ALIAS_PRIORITY[normalized])
+        elif normalized == 'id':
+            tier = (2, 0)
+        else:
+            tier = (3, 0)
+    elif field == 'name':
+        if normalized == 'name':
+            tier = (0, exact_rank)
+        elif normalized in _NAME_ALIAS_PRIORITY:
+            tier = (1, _NAME_ALIAS_PRIORITY[normalized])
+        else:
+            tier = (2, 0)
+    elif field == 'bank_account':
+        if normalized == 'bank_account':
+            tier = (0, exact_rank)
+        elif normalized in _BANK_ACCOUNT_ALIAS_PRIORITY:
+            tier = (1, _BANK_ACCOUNT_ALIAS_PRIORITY[normalized])
+        else:
+            tier = (2, 0)
+    else:
+        tier = (0 if spec['display'] == field else 1, 0 if normalized == field else 1)
+    return (*tier, spec['position'])
+
+
+def _check_employee_id_column_conflicts(header_specs: list[dict], data_rows: list[list]) -> None:
+    """Refuse files where specific employee ID columns disagree.
+
+    The check only applies when there is no canonical ``employee_id`` column;
+    an explicit canonical column always wins.
+    """
+    canonical = [
+        spec
+        for spec in header_specs
+        if spec['mapped_field'] == 'employee_id' and spec['can_read'] and spec['normalized'] == 'employee_id'
+    ]
+    if canonical:
+        return
+    specific = [
+        spec
+        for spec in header_specs
+        if spec['mapped_field'] == 'employee_id'
+        and spec['can_read']
+        and spec['normalized'] in _EMPLOYEE_ID_SPECIFIC_ALIASES
+    ]
+    if len(specific) < 2:
+        return
+    for row_idx, row in enumerate(data_rows, start=2):
+        values = []
+        for spec in specific:
+            index = spec['position'] - 1
+            raw = row[index] if index < len(row) else None
+            values.append((spec, '' if _is_blank_cell(raw) else str(raw).strip()))
+        nonblank = {value for _spec, value in values if value}
+        if len(nonblank) > 1:
+            columns = ', '.join(f'{_column_label(spec)} (column {spec["position"]})' for spec, _value in values)
+            raise ConflictingEmployeeIdColumnsError(
+                f'Employee ID columns disagree on row {row_idx}: {columns}. '
+                'Keep one employee ID column, or include an employee_id column to choose the winner.'
+            )
+
+
 def _assign_column_roles(specs: list[dict]) -> dict[str, dict]:
     groups: dict[str, list[dict]] = {}
     for spec in specs:
@@ -152,6 +248,11 @@ def _assign_column_roles(specs: list[dict]) -> dict[str, dict]:
     unread_by_field: dict[int, str] = {}
     for field, group in groups.items():
         readable = [spec for spec in group if spec['can_read']]
+        if field == 'bank_account' and any(spec['normalized'] == 'bank' for spec in group):
+            # When a Bank (bank-name) column is present alongside an account
+            # number spelling in CSV, read the account column and let the
+            # precedence rule prefer it. A lone CSV spelling stays unread.
+            readable = [spec for spec in group if spec['can_read'] or spec['normalized'] in _CSV_BANK_ACCOUNT_ALIASES]
         if not readable:
             # CSV aliases/spellings of canonical fields are not read today.
             # Keep that behaviour; they must not be mistaken for unknown money
@@ -159,9 +260,12 @@ def _assign_column_roles(specs: list[dict]) -> dict[str, dict]:
             for spec in group:
                 unread_by_field[spec['position']] = field
             continue
-        exact = [spec for spec in readable if spec['display'] == field]
-        canonical = [spec for spec in readable if spec['normalized'] == field]
-        primary = exact[0] if exact else (canonical[0] if canonical else readable[0])
+        if field in {'employee_id', 'name', 'bank_account'}:
+            primary = min(readable, key=_column_priority)
+        else:
+            exact = [spec for spec in readable if spec['display'] == field]
+            canonical = [spec for spec in readable if spec['normalized'] == field]
+            primary = exact[0] if exact else (canonical[0] if canonical else readable[0])
         primary_by_field[field] = primary
         primary_positions.add(primary['position'])
         for spec in group:
@@ -334,12 +438,13 @@ def parse_and_calculate_payroll(
         if not raw_headers:
             raise ValueError('CSV file is empty or has no headers')
         header_specs = _build_column_specs(raw_headers, is_excel=False)
-        available = {spec['raw'] for spec in header_specs if spec['can_read']}
+        available = {spec['mapped_field'] for spec in header_specs if spec['can_read']}
         missing = [col for col in required if col not in available]
         if missing:
             raise ValueError(f'Missing required columns: {", ".join(missing)}')
         data_rows = list(csv_reader)
 
+    _check_employee_id_column_conflicts(header_specs, data_rows)
     primary_by_field = _assign_column_roles(header_specs)
     all_specs = header_specs + _extra_column_specs(len(header_specs), data_rows)
     # Only unknown columns and duplicates of pay fields may block the upload.
@@ -376,6 +481,11 @@ def parse_and_calculate_payroll(
             # A row may still carry notes in an unknown/extra column; do not
             # turn it into a blank employee.
             continue
+        raw_employee_code = row.get('employee_id', '')
+        employee_code = '' if _is_blank_cell(raw_employee_code) else str(raw_employee_code).strip()
+        if not employee_code:
+            row_errors.append(f'Row {row_idx}: employee_id is required; blank employee IDs are not accepted.')
+            continue
         try:
             if is_excel:
                 basic_raw = row.get('basic_salary', 0) or 0
@@ -398,7 +508,6 @@ def parse_and_calculate_payroll(
             continue
         result = calculate_payroll(basic, allow)
         tax_bd = calculate_tax_breakdown(result['taxable'])
-        employee_code = str(row.get('employee_id', '')).strip()
         raw_start_date = row.get('start_date')
         if isinstance(raw_start_date, datetime):
             start_date_value = raw_start_date.date().isoformat()

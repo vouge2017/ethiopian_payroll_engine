@@ -601,7 +601,11 @@ def process_payroll(
         )
         emp_by_eid = {e.employee_id: e for e in existing_emps}
 
-        from payroll_engine.services.start_date_eligibility import month_end, partition_rows_for_saved
+        from payroll_engine.services.start_date_eligibility import (
+            coerce_start_date,
+            month_end,
+            partition_rows_for_saved,
+        )
 
         approval_period_end = month_end(run.run_date or date.today())
         _eligible_rows, stale_rows = partition_rows_for_saved(employees_data, existing_emps, approval_period_end)
@@ -735,6 +739,10 @@ def process_payroll(
                 else:
                     check_salary_target(actor, emp)
             if not emp:
+                try:
+                    start_date_val = coerce_start_date(emp_data.get('start_date'))
+                except ValueError:
+                    start_date_val = None
                 emp = Employee(
                     employee_id=emp_data['id'],
                     name=emp_data['name'],
@@ -742,6 +750,7 @@ def process_payroll(
                     allowances=allowances,
                     bank_or_telebirr=emp_data.get('bank', ''),
                     tin=emp_data.get('tin') or None,
+                    start_date=start_date_val,
                     company_id=company_id,
                 )
                 db.session.add(emp)

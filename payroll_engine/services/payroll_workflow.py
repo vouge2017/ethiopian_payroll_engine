@@ -29,6 +29,7 @@ _CANONICAL_PAYROLL_FIELDS = frozenset(
         'fayda_fin',
     }
 )
+_PAY_FIELDS = frozenset({'basic_salary', 'allowances'})
 
 _CURRENCY_CODE_RE = re.compile(r'(?i)(?<![a-z])(?:etb|birr|br)\.?(?![a-z])')
 _TRAILING_SLASH_DASH_RE = re.compile(r'/\-\s*$')
@@ -148,9 +149,15 @@ def _assign_column_roles(specs: list[dict]) -> dict[str, dict]:
     primary_by_field: dict[str, dict] = {}
     primary_positions = set()
     duplicates: dict[int, dict] = {}
+    unread_by_field: dict[int, str] = {}
     for field, group in groups.items():
         readable = [spec for spec in group if spec['can_read']]
         if not readable:
+            # CSV aliases/spellings of canonical fields are not read today.
+            # Keep that behaviour; they must not be mistaken for unknown money
+            # columns (especially non-pay fields such as TIN or phone).
+            for spec in group:
+                unread_by_field[spec['position']] = field
             continue
         exact = [spec for spec in readable if spec['display'] == field]
         canonical = [spec for spec in readable if spec['normalized'] == field]
@@ -169,9 +176,16 @@ def _assign_column_roles(specs: list[dict]) -> dict[str, dict]:
         elif spec['position'] in duplicates:
             spec['role'] = 'duplicate'
             spec['primary'] = duplicates[spec['position']]
+        elif spec['position'] in unread_by_field:
+            spec['role'] = 'unread'
+            spec['mapped_field'] = unread_by_field[spec['position']]
         else:
             spec['role'] = 'unknown'
     return primary_by_field
+
+
+def _is_blank_cell(value) -> bool:
+    return value is None or (isinstance(value, str) and value.strip() == '')
 
 
 def _extra_column_specs(header_count: int, rows: list[list]) -> list[dict]:
@@ -328,8 +342,15 @@ def parse_and_calculate_payroll(
 
     primary_by_field = _assign_column_roles(header_specs)
     all_specs = header_specs + _extra_column_specs(len(header_specs), data_rows)
-    scan_specs = [spec for spec in all_specs if spec['role'] in ('unknown', 'duplicate')]
+    # Only unknown columns and duplicates of pay fields may block the upload.
+    # Aliases/duplicates of non-pay fields are ignored with a warning.
+    scan_specs = [
+        spec
+        for spec in all_specs
+        if spec['role'] == 'unknown' or (spec['role'] == 'duplicate' and spec['primary']['mapped_field'] in _PAY_FIELDS)
+    ]
     unknown_columns = [spec for spec in all_specs if spec['role'] == 'unknown']
+    unread_columns = [spec for spec in all_specs if spec['role'] == 'unread']
     offending_unknown_columns: dict[int, dict] = {}
     offending_duplicates: dict[tuple[int, int], tuple[dict, dict]] = {}
 
@@ -351,6 +372,10 @@ def parse_and_calculate_payroll(
                 row[field] = original_row[index]
             else:
                 row[field] = '' if is_excel else None
+        if all(_is_blank_cell(value) for value in row.values()):
+            # A row may still carry notes in an unknown/extra column; do not
+            # turn it into a blank employee.
+            continue
         try:
             if is_excel:
                 basic_raw = row.get('basic_salary', 0) or 0
@@ -465,7 +490,14 @@ def parse_and_calculate_payroll(
                 f'{_column_label(primary)} at column {primary["position"]} was used)'
             )
         warnings.append(
-            'Duplicate column(s) ignored: ' + ', '.join(details) + '. Remove duplicated columns to avoid confusion.'
+            'Duplicate column(s) ignored; extra column(s) not read: '
+            + ', '.join(details)
+            + '. Remove duplicated columns to avoid confusion.'
+        )
+    if unread_columns:
+        columns = ', '.join(_column_label(spec) for spec in unread_columns)
+        warnings.append(
+            f'Column(s) not read: {columns}. These are non-pay fields; use the canonical header names to import them.'
         )
     if unknown_columns:
         columns = ', '.join(_column_label(spec) for spec in unknown_columns)

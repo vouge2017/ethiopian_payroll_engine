@@ -1021,7 +1021,7 @@ def payroll_upload():
         if not is_excel and mime_header and mime_header[:1] not in (b'\xef', b'#', b'"', b'\r', b'\n', b' '):
             decoded = mime_header.decode('utf-8', errors='replace')
             first_non_space = decoded.lstrip()[:1]
-            if first_non_space and first_non_space not in ('e', 'n', 'b', 'a', 'p', 'd', ',', '"', '#', '\ufeff'):
+            if first_non_space and not (first_non_space.isalpha() or first_non_space in (',', '"', '#', '\ufeff')):
                 flash('File does not appear to be a valid CSV.', 'danger')
                 return redirect(request.url)
 

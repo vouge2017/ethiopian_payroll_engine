@@ -139,7 +139,7 @@
                                 <div class="row mb-3">
                                     <div class="col-md-6">
                                         <label for="start_date" class="form-label">{{ _('start_date') }}</label>
-                                        <input type="date" class="form-control" id="start_date" name="start_date" value="{{ request.form.get('start_date', '') }}">
+                                        <input type="date" class="form-control" id="start_date" name="start_date" min="1950-01-01" value="{{ request.form.get('start_date', '') }}">
                                     </div>
                                     <div class="col-md-6">
                                         <label for="bank_account" class="form-label">{{ _('bank_account') }}</label>

@@ -18,7 +18,7 @@ import hashlib
 import hmac
 import logging
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
 
@@ -58,8 +58,9 @@ def daily():
         logger.warning('cron/daily called without valid secret from %s', request.remote_addr)
         return jsonify({'ok': False, 'error': 'unauthorized'}), 401
 
+    now = datetime.now(UTC)
     report = {
-        'started_at': datetime.utcnow().isoformat() + 'Z',
+        'started_at': now.isoformat().replace('+00:00', 'Z'),
         'tasks': {},
     }
 
@@ -75,12 +76,12 @@ def daily():
             purge_old_login_attempts,
         )
 
-        with current_app.app_context():
-            n_pdfs = purge_expired_payslip_pdfs(current_app._get_current_object())
-            n_drafts = purge_expired_drafts(current_app._get_current_object())
-            n_previews = purge_expired_previews(current_app._get_current_object())
-            n_uploads = purge_expired_uploads(current_app._get_current_object())
-            n_attempts = purge_old_login_attempts()
+        app_obj = current_app._get_current_object()
+        n_pdfs = purge_expired_payslip_pdfs(app_obj)
+        n_drafts = purge_expired_drafts(app_obj)
+        n_previews = purge_expired_previews(app_obj)
+        n_uploads = purge_expired_uploads(app_obj)
+        n_attempts = purge_old_login_attempts(app_obj)
         report['tasks']['retention'] = {
             'payslip_pdfs': n_pdfs,
             'drafts': n_drafts,
@@ -104,7 +105,7 @@ def daily():
 
     # 3. Monthly ERCA reminder (only on 20th)
     try:
-        if datetime.utcnow().day == 20:
+        if now.day == 20:
             from payroll_engine.scheduled import generate_monthly_erca_reminder
 
             generate_monthly_erca_reminder()
@@ -115,19 +116,10 @@ def daily():
         logger.exception('cron/daily: erca reminder failed')
         report['tasks']['erca_reminder'] = {'error': str(e)}
 
-    # 4. Worker heartbeat (force a write so /readyz reflects activity)
-    try:
-        from payroll_engine.worker_health import heartbeat
-
-        heartbeat()
-        report['tasks']['worker_heartbeat'] = {'ok': True}
-    except Exception as e:  # pragma: no cover
-        logger.debug('cron/daily: worker heartbeat skipped: %s', e)
-        report['tasks']['worker_heartbeat'] = {'skipped': str(e)}
-
-    report['finished_at'] = datetime.utcnow().isoformat() + 'Z'
-    report['ok'] = True
-    return jsonify(report), 200
+    any_failed = any(isinstance(task, dict) and 'error' in task for task in report['tasks'].values())
+    report['finished_at'] = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+    report['ok'] = not any_failed
+    return jsonify(report), (500 if any_failed else 200)
 
 
 @cron_bp.route('/health', methods=['GET'])

@@ -39,6 +39,8 @@ services:
         fromService:
           name: ethiopian-payroll-redis
           property: connectionString
+      - key: CRON_SECRET
+        generateValue: true
     autoDeploy: true
 
   - type: worker
@@ -66,20 +68,23 @@ services:
   # P0-E: Render Cron Job -- runs /internal/cron/daily once per day at 06:00 UTC.
   - type: cron
     name: ethiopian-payroll-cron
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python scripts/cron_daily.py
     schedule: "0 6 * * *"
     envVars:
       - key: CRON_TARGET_URL
         fromService:
           name: ethiopian-payroll-web
-          property: host
+          type: web
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
       - key: CRON_SECRET
         fromService:
           name: ethiopian-payroll-web
-          property: envVarKey
-      - key: DATABASE_URL
-        fromDatabase:
-          name: ethiopian-payroll-db
-          property: connectionString
+          type: web
+          envVarKey: CRON_SECRET
+      - key: HEALTHCHECK_URL
+        sync: false
 
 databases:
   - name: ethiopian-payroll-db

@@ -36,24 +36,27 @@ def purge_expired_payslip_pdfs(app):
                 Payslip.generated_at < cutoff,
             ).all()
         purged = 0
+        per_company: dict[int, int] = {}
         for p in expired:
             if p.pdf_file_path and os.path.exists(p.pdf_file_path):
                 try:
                     os.remove(p.pdf_file_path)
                     purged += 1
+                    per_company[p.company_id] = per_company.get(p.company_id, 0) + 1
                 except OSError as e:
                     logger.error('Failed to purge PDF %s: %s', p.pdf_file_path, e)
             p.pdf_file_path = None
             p.pdf_status = 'not_generated'
         if purged:
-            db.session.commit()
-            log = AuditLog(
-                company_id=0,
-                user_id=None,
-                action='retention_purge_pdfs',
-                details={'count': purged, 'cutoff': cutoff.isoformat()},
-            )
-            db.session.add(log)
+            for cid, n in sorted(per_company.items()):
+                db.session.add(
+                    AuditLog(
+                        company_id=cid,
+                        user_id=None,
+                        action='retention_purge_pdfs',
+                        details={'count': n, 'cutoff': cutoff.isoformat()},
+                    )
+                )
             db.session.commit()
             logger.info('Purged %d expired PDF payslips older than %s', purged, cutoff.date())
         return purged
@@ -74,16 +77,19 @@ def purge_expired_drafts(app):
             ).all()
         count = len(expired)
         if count:
+            per_company: dict[int, int] = {}
             for d in expired:
+                per_company[d.company_id] = per_company.get(d.company_id, 0) + 1
                 db.session.delete(d)
-            db.session.commit()
-            log = AuditLog(
-                company_id=0,
-                user_id=None,
-                action='retention_purge_drafts',
-                details={'count': count, 'cutoff': cutoff.isoformat()},
-            )
-            db.session.add(log)
+            for cid, n in sorted(per_company.items()):
+                db.session.add(
+                    AuditLog(
+                        company_id=cid,
+                        user_id=None,
+                        action='retention_purge_drafts',
+                        details={'count': n, 'cutoff': cutoff.isoformat()},
+                    )
+                )
             db.session.commit()
             logger.info('Purged %d expired payroll drafts older than %s', count, cutoff.date())
         return count
@@ -100,7 +106,7 @@ def purge_expired_uploads(app, upload_folder=None):
     for fname in os.listdir(upload_folder):
         fpath = os.path.join(upload_folder, fname)
         if os.path.isfile(fpath):
-            mtime = datetime.fromtimestamp(os.path.getmtime(fpath))
+            mtime = datetime.fromtimestamp(os.path.getmtime(fpath), tz=UTC).replace(tzinfo=None)
             if mtime < cutoff:
                 try:
                     os.remove(fpath)

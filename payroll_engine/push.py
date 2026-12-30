@@ -63,7 +63,7 @@ def save_subscription(user_id, subscription_info):
     return True
 
 
-def send_push_notification(user_id, title, body, url='/', notif_type='info'):
+def send_push_notification(user_id, title, body, url='/', notif_type='info', company_id=None):
     """Send a push notification to all user's registered devices.
 
     Also creates an in-app notification as fallback.
@@ -71,9 +71,10 @@ def send_push_notification(user_id, title, body, url='/', notif_type='info'):
     from payroll_engine import db
     from payroll_engine.models import Notification, PushSubscription, User
 
-    # Fetch user to get company_id
-    user = db.session.get(User, user_id)
-    company_id = user.company_id if user else None
+    # Use explicit company_id when provided (e.g. multi-company owners)
+    if company_id is None:
+        user = db.session.get(User, user_id)
+        company_id = user.company_id if user else None
 
     # Always create in-app notification
     notif = Notification(
@@ -165,7 +166,7 @@ def notify_leave_request(user_id, employee_name, leave_type, days):
     )
 
 
-def notify_deadline_approaching(user_id, deadline_name, days_left):
+def notify_deadline_approaching(user_id, deadline_name, days_left, company_id=None):
     """Notify user of approaching compliance deadline."""
     send_push_notification(
         user_id=user_id,
@@ -173,4 +174,5 @@ def notify_deadline_approaching(user_id, deadline_name, days_left):
         body=f'{deadline_name} is due in {days_left} days. Confirm with your tax centre.',
         url='/reports',
         notif_type='deadline',
+        company_id=company_id,
     )

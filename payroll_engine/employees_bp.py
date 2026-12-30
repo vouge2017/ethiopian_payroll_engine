@@ -477,6 +477,19 @@ def edit_employee(emp_id):
         fayda_fin = request.form.get('fayda_fin', '').strip() or None
         bank_account = request.form.get('bank_account', '').strip() or None
 
+        if 'start_date' in request.form:
+            start_date_str = request.form.get('start_date', '').strip()
+            if start_date_str:
+                try:
+                    start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
+                except ValueError:
+                    flash('Invalid hire date format. Use YYYY-MM-DD.', 'danger')
+                    return render_edit(400)
+            else:
+                start_date = None
+        else:
+            start_date = emp.start_date
+
         # Validate and normalize phone
         from payroll_engine.models import validate_ethiopian_phone, validate_fayda_fin
 
@@ -567,6 +580,15 @@ def edit_employee(emp_id):
                 'new': name,
             }
 
+        # Hire date (start_date) change
+        old_start_date = emp.start_date.isoformat() if emp.start_date else ''
+        new_start_date = start_date.isoformat() if start_date else ''
+        if old_start_date != new_start_date:
+            changes['start_date_changed'] = {
+                'old': old_start_date,
+                'new': new_start_date,
+            }
+
         # Apply changes
         emp.name = name
         emp.first_name = first_name or None
@@ -577,6 +599,7 @@ def edit_employee(emp_id):
         emp.allowances = allow
         emp.department = department
         emp.position = position
+        emp.start_date = start_date
         emp.tin = tin
         emp.fayda_fin = fayda_fin
         emp.bank_account = bank_account
@@ -1541,8 +1564,7 @@ def terminate_employee(emp_id):
     emp = Employee.query.filter_by(id=emp_id, company_id=_company_id(), is_deleted=False).first_or_404()
 
     if not emp.start_date:
-        flash('A hire date (start date) is required before a settlement can be previewed or saved. Please edit the employee to add their hire date.', 'warning')
-        return redirect(url_for('employees.edit_employee', emp_id=emp.id))
+        return _render_terminate_form(emp, status=400 if request.method == 'POST' else 200)
 
     if request.method == 'POST':
         reason = request.form.get('termination_reason', '').strip()
@@ -1778,9 +1800,10 @@ def _render_terminate_form(emp, preview=None, form_values=None, block_message=No
     start = emp.start_date
 
     previews = {}
-    for r in TerminationReason.ALL:
-        result = calculate_severance(emp.basic_salary, start, today, r)
-        previews[r] = result
+    if start is not None:
+        for r in TerminationReason.ALL:
+            result = calculate_severance(emp.basic_salary, start, today, r)
+            previews[r] = result
 
     return (
         render_template(

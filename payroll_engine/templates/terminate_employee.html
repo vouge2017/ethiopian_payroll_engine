@@ -26,6 +26,7 @@
                         {{ _('years_of_service') }}: {{ '%.1f'|format((today - start_date).days / 365.25) if start_date else 'Unknown' }}
                     </div>
 
+                    {% if employee.start_date %}
                     <!-- Severance Preview -->
                     <h6 class="mt-4 mb-3">{{ _('severance_preview') }}</h6>
                     <div class="table-responsive mb-4">
@@ -65,6 +66,7 @@
                         Severance: monthly salary &times; years of service, capped at 12 months.
                         Per Labor Proclamation 1156/2019, Articles 40-42.
                     </p>
+                    {% endif %}
 
                     <hr>
 
@@ -205,10 +207,10 @@
                         </div>
 
                         <div class="d-grid gap-2 d-md-flex">
-                            <button type="submit" name="action" value="preview" class="btn btn-outline-primary" formnovalidate data-testid="preview-settlement">
+                            <button type="submit" name="action" value="preview" class="btn btn-outline-primary" formnovalidate data-testid="preview-settlement" {% if not employee.start_date %}disabled{% endif %}>
                                 <i class="bi bi-eye me-1"></i>Preview settlement
                             </button>
-                            <button type="submit" name="action" value="terminate" class="btn btn-danger" data-confirm="Confirm termination? This action cannot be easily undone.">
+                            <button type="submit" name="action" value="terminate" class="btn btn-danger" data-confirm="Confirm termination? This action cannot be easily undone." {% if not employee.start_date %}disabled{% endif %}>
                                 <i class="bi bi-person-dash me-1"></i>{{ _('terminate_employee') }}
                             </button>
                             <a href="{{ url_for('employees.employee_detail', emp_id=employee.id) }}" class="btn btn-outline-secondary">{{ _('cancel') }}</a>

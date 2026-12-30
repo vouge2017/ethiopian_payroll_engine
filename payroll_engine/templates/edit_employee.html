@@ -128,6 +128,11 @@
 
                         <div class="row mb-3">
                             <div class="col-md-6">
+                                <label for="start_date" class="form-label">{{ _('start_date') }}</label>
+                                <input type="date" class="form-control" id="start_date" name="start_date"
+                                       value="{{ request.form.get('start_date', employee.start_date.isoformat() if employee.start_date else '') }}">
+                            </div>
+                            <div class="col-md-6">
                                 <label for="bank_account" class="form-label">{{ _('bank_account') }}</label>
                                 <input type="text" class="form-control" id="bank_account" name="bank_account"
                                        value="{{ request.form.get('bank_account', employee.bank_account or '') }}"

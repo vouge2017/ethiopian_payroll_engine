@@ -487,6 +487,7 @@ def test_edit_employee_preserves_upload_bank_or_telebirr_and_allows_intentional_
     """
     app.config['UPLOAD_FOLDER'] = str(tmp_path)
     company, owner = _make_company_and_user(app, phone='911000907', role='owner')
+    db.session.commit()
 
     csv_body = (
         b'employee_id,name,basic_salary,allowances,bank_or_telebirr,start_date\n'

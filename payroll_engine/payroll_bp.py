@@ -57,6 +57,8 @@ from payroll_engine.payroll import calculate_payroll
 from payroll_engine.pdf import _ensure_pdf, pdf_bytes_are_readable, pdf_file_is_readable
 from payroll_engine.security import log_and_flash_error, prevent_csv_injection
 from payroll_engine.services.payroll_workflow import (
+    ConflictingEmployeeIdColumnsError,
+    UnrecognisedPayrollColumnError,
     build_period_string,
     check_csv_row_limit,
     check_duplicate_period,
@@ -1020,7 +1022,7 @@ def payroll_upload():
         if not is_excel and mime_header and mime_header[:1] not in (b'\xef', b'#', b'"', b'\r', b'\n', b' '):
             decoded = mime_header.decode('utf-8', errors='replace')
             first_non_space = decoded.lstrip()[:1]
-            if first_non_space and first_non_space not in ('e', 'n', 'b', 'a', 'p', 'd', ',', '"', '#', '\ufeff'):
+            if first_non_space and not (first_non_space.isalpha() or first_non_space in (',', '"', '#', '\ufeff')):
                 flash('File does not appear to be a valid CSV.', 'danger')
                 return redirect(request.url)
 
@@ -1110,6 +1112,9 @@ def payroll_upload():
                 year=date.today().year,
             )
 
+        except (UnrecognisedPayrollColumnError, ConflictingEmployeeIdColumnsError) as e:
+            flash(str(e), 'danger')
+            return redirect(request.url)
         except ValueError as e:
             from payroll_engine.rule_errors import MissingPayrollRuleError, PayrollRuleLookupError
 

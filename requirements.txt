@@ -30,4 +30,4 @@ Flask-CORS>=4.0.0
 # NotoSansEthiopic as a subset CID font, so text extraction needs a real PDF
 # reader (pypdf reconstructs via the ToUnicode CMap). Not imported by
 # production code.
-pypdf==6.19.0
+pypdf==7.2.0

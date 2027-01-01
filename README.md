@@ -25,6 +25,7 @@ pip install -r requirements-lock.txt
 export DATABASE_URL="sqlite:///app.db"
 export SECRET_KEY="dev-change-in-production"
 export DB_ENCRYPTION_KEY="dev-key-not-secure"
+export FLASK_APP=run.py
 
 # 4. Initialize database
 # SQLite (local development): create the tables and stamp the migration head.

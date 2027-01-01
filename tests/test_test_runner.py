@@ -94,3 +94,40 @@ def test_failed_child_reason_is_visible_without_verbose(monkeypatch, capsys):
         runner.main()
     assert error.value.code == 1
     assert diagnostic in capsys.readouterr().out
+
+
+def test_parallel_jobs_run_every_file_and_report_failures(monkeypatch, capsys):
+    monkeypatch.setattr(runner, 'get_test_files', lambda: ['tests/test_a.py', 'tests/test_b.py', 'tests/test_c.py'])
+    seen = []
+
+    def child(path, verbose=False):
+        seen.append(path)
+        if path.endswith('test_b.py'):
+            return (0, 1, 0, 0, 'test_b failure detail', 1)
+        return (2, 0, 0, 0, '2 passed', 0)
+
+    monkeypatch.setattr(runner, 'run_test_file', child)
+    monkeypatch.setattr(runner.sys, 'argv', ['run_tests.py', '--jobs', '3'])
+    with pytest.raises(SystemExit) as exc:
+        runner.main()
+    output = capsys.readouterr().out
+    assert exc.value.code == 1
+    assert sorted(seen) == ['tests/test_a.py', 'tests/test_b.py', 'tests/test_c.py']
+    assert 'TOTAL: 4 passed, 1 failed' in output
+    assert 'FAILED FILES: test_b.py' in output
+    assert 'test_b failure detail' in output
+
+
+@pytest.mark.parametrize('argv', [['--jobs'], ['--jobs', '0'], ['--jobs', 'many'], ['--jobs=-2']])
+def test_invalid_jobs_value_is_rejected(argv, capsys):
+    with pytest.raises(SystemExit) as exc:
+        runner.parse_jobs(argv)
+    assert exc.value.code == 2
+    assert 'jobs' in capsys.readouterr().err
+
+
+def test_jobs_default_is_sequential():
+    assert runner.parse_jobs([]) == 1
+    assert runner.parse_jobs(['--continue']) == 1
+    assert runner.parse_jobs(['--jobs', '4']) == 4
+    assert runner.parse_jobs(['--jobs=4']) == 4

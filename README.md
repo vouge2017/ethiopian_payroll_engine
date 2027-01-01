@@ -27,9 +27,18 @@ export SECRET_KEY="dev-change-in-production"
 export DB_ENCRYPTION_KEY="dev-key-not-secure"
 
 # 4. Initialize database
-flask db upgrade
+# SQLite (local development): create the tables and stamp the migration head.
+# Use `flask db upgrade` instead when DATABASE_URL points at PostgreSQL; several
+# migrations use ALTER TABLE forms that SQLite cannot run.
+flask init-db
 
-# 5. Run
+# 5. Seed the 2025 tax rule (required before any payroll calculation)
+flask seed-tax-rules
+
+# 6. Optional: load demo data (company + owner login admin@demo.com / password123)
+flask seed-db
+
+# 7. Run
 flask run
 # → http://localhost:5000
 ```
@@ -90,8 +99,9 @@ Required environment variables in the Render dashboard:
 pip install -r requirements-lock.txt -r requirements-test.txt
 
 # Run the full suite in isolated subprocesses (native PostgreSQL cases skip
-# without TEST_DATABASE_URL)
+# without TEST_DATABASE_URL). --jobs N runs N test files at a time.
 python run_tests.py --continue
+python run_tests.py --continue --jobs 4
 
 # Run with coverage
 python -m pytest --cov=payroll_engine

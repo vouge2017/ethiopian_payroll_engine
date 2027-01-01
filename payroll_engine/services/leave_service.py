@@ -158,13 +158,15 @@ def get_leave_balance(employee: Employee, company_id: int, leave_type: str, year
         balance = accrue_annual_leave(employee, company_id, year, db_session)
         taken = get_leave_taken(company_id, employee.id, leave_type, year, db_session)
         balance.taken = taken
+        accrual_date = date(year, 12, 31)
+        years_of_service = (accrual_date - (employee.start_date or employee.created_at.date())).days // 365
 
         return {
             'leave_type': leave_type,
             'entitled': balance.entitled,
             'taken': taken,
             'remaining': balance.remaining,
-            'years_of_service': (date.today() - (employee.start_date or employee.created_at.date())).days // 365,
+            'years_of_service': years_of_service,
         }
 
     elif leave_type == LeaveType.SICK:
@@ -228,8 +230,9 @@ def request_leave(
     if days_requested <= 0:
         return {'success': False, 'errors': ['End date must be after start date.'], 'warnings': []}
 
-    # Get current balance
-    balance = get_leave_balance(employee, company_id, leave_type, date.today().year, db_session)
+    # Leave accrual balances are keyed by the year containing the leave start.
+    leave_year = start_date.year
+    balance = get_leave_balance(employee, company_id, leave_type, leave_year, db_session)
 
     # Validate
     validation = validate_leave_request(
@@ -285,11 +288,12 @@ def approve_leave(leave: Leave, approved_by: int, db_session) -> dict:
     db_session.flush()  # Flush so the DB sum below includes this leave
 
     # Derive balance.taken from the authoritative source (Leave table)
+    leave_year = leave.start_date.year
     balance = get_or_create_balance(
-        leave.company_id, leave.employee_id, leave.leave_type, date.today().year, db_session
+        leave.company_id, leave.employee_id, leave.leave_type, leave_year, db_session
     )
     balance.taken = get_leave_taken(
-        leave.company_id, leave.employee_id, leave.leave_type, date.today().year, db_session
+        leave.company_id, leave.employee_id, leave.leave_type, leave_year, db_session
     )
 
     return {'success': True, 'message': f'Leave approved: {leave.days_requested} days.'}

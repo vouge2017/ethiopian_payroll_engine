@@ -52,6 +52,13 @@ from payroll_engine.severance import TerminationReason
 
 ACCRUAL_YEAR = 2026
 END_DATE = date(2026, 12, 31)
+FROZEN_TODAY = date(2026, 12, 31)
+
+
+class _Dec31Date(date):
+    @classmethod
+    def today(cls):
+        return FROZEN_TODAY
 
 # Explicit synthetic leave values (statutory-shaped, obviously test data).
 SYNTHETIC_LEAVE = {
@@ -71,8 +78,20 @@ SYNTHETIC_LEAVE = {
 
 
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
     from helpers import seed_synthetic_payroll_rule
+
+    import payroll_engine.employees_bp as employees_bp
+
+    for target in (
+        sys.modules[__name__],
+        sys.modules['payroll_engine.leave'],
+        sys.modules['payroll_engine.models'],
+        sys.modules['payroll_engine.services.leave_service'],
+        sys.modules['payroll_engine.services.settlement_service'],
+        employees_bp,
+    ):
+        monkeypatch.setattr(target, 'date', _Dec31Date)
 
     application = create_app()
     application.config.update(

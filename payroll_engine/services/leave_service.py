@@ -228,8 +228,8 @@ def request_leave(
     if days_requested <= 0:
         return {'success': False, 'errors': ['End date must be after start date.'], 'warnings': []}
 
-    # Get current balance
-    balance = get_leave_balance(employee, company_id, leave_type, date.today().year, db_session)
+    # Get the balance for the leave year, not the wall-clock year.
+    balance = get_leave_balance(employee, company_id, leave_type, start_date.year, db_session)
 
     # Validate
     validation = validate_leave_request(
@@ -284,12 +284,14 @@ def approve_leave(leave: Leave, approved_by: int, db_session) -> dict:
     leave.approved_at = datetime.now(UTC).replace(tzinfo=None)
     db_session.flush()  # Flush so the DB sum below includes this leave
 
-    # Derive balance.taken from the authoritative source (Leave table)
+    # Derive balance.taken from the authoritative source (Leave table),
+    # using the year of the approved leave rather than today's year.
+    leave_year = leave.start_date.year
     balance = get_or_create_balance(
-        leave.company_id, leave.employee_id, leave.leave_type, date.today().year, db_session
+        leave.company_id, leave.employee_id, leave.leave_type, leave_year, db_session
     )
     balance.taken = get_leave_taken(
-        leave.company_id, leave.employee_id, leave.leave_type, date.today().year, db_session
+        leave.company_id, leave.employee_id, leave.leave_type, leave_year, db_session
     )
 
     return {'success': True, 'message': f'Leave approved: {leave.days_requested} days.'}

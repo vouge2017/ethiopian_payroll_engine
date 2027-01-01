@@ -1,8 +1,11 @@
 """Quick Start wizard blueprint — import employees from pasted data."""
 
+import csv
+import io
+import re
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from flask import Blueprint, jsonify, render_template, request, url_for
+from flask import Blueprint, jsonify, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
 
 from payroll_engine import db, limiter
@@ -20,8 +23,15 @@ from payroll_engine.shared import _company_id, role_required
 
 wizard_bp = Blueprint('wizard', __name__)
 
-# Keep the response usable when a pasted file has hundreds of bad rows.
-MAX_ROW_ERRORS = 200
+_PLAIN_SALARY_RE = re.compile(r'^-?\d+(\.\d+)?$')
+_GROUPED_SALARY_RE = re.compile(r'^-?\d{1,3}(,\d{3})+(\.\d+)?$')
+
+EMPLOYEE_CSV_COLUMNS = ('name', 'phone', 'salary')
+EMPLOYEE_CSV_TEMPLATE_ROWS = (
+    ('Abebe Kebede', '911234567', '8000'),
+    ('Tigist Hailu', '922345678', '12000'),
+    ('Dawit Tesfaye', '933456789', '6000'),
+)
 
 
 def _row_error(row, column, message):
@@ -33,29 +43,85 @@ def _format_row_error(error):
 
 
 def _error_payload(errors, message, *, skipped=0):
-    """Build a 422 body with every row error, capped at MAX_ROW_ERRORS."""
-    total = len(errors)
-    shown = errors[:MAX_ROW_ERRORS]
-    omitted = total - len(shown)
-    note = None
-    if omitted:
-        note = f'{omitted} more row error(s) not shown. Fix the first {len(shown)} and try again.'
-        message = f'{message} {omitted} more row error(s) are not shown.'
+    """Build a 422 body with every row error.
+
+    Imports are capped at 500 rows, so returning every error is bounded and
+    avoids truncating realistic batches.
+    """
     return {
         'status': 'error',
         'message': message,
         'imported': 0,
         'skipped': skipped,
         'total_basic_salary': '0.00',
-        'errors': [_format_row_error(error) for error in shown],
-        'total_errors': total,
-        'row_errors': shown,
-        'errors_truncated': bool(omitted),
-        'errors_omitted': omitted,
-        'errors_note': note,
+        'errors': [_format_row_error(error) for error in errors],
+        'total_errors': len(errors),
+        'row_errors': errors,
+        'errors_truncated': False,
+        'errors_omitted': 0,
+        'errors_note': None,
         'warnings': [],
         'total_warnings': 0,
     }
+
+
+def _phone_key(phone):
+    """Return a stable comparison key for a stored or submitted phone."""
+    if phone is None:
+        return None
+    raw = str(phone).strip()
+    if not raw:
+        return None
+    candidate = raw[1:] if raw.startswith('0') else raw
+    from payroll_engine.models import validate_ethiopian_phone
+
+    is_valid, normalized, _ = validate_ethiopian_phone(candidate)
+    return normalized if is_valid else raw
+
+
+def _existing_identity_index(company_id):
+    rows = (
+        Employee.query.filter_by(company_id=company_id, is_deleted=False)
+        .with_entities(Employee.name, Employee.phone)
+        .all()
+    )
+    index = {'phones': {}}
+    for name, phone in rows:
+        label = name or 'existing employee'
+        phone_key = _phone_key(phone)
+        if phone_key:
+            index['phones'][phone_key] = label
+    return index
+
+
+def _batch_identity_index():
+    return {'phones': {}}
+
+
+def _duplicate_error(row, existing, batch):
+    """Return a row error if the row's phone duplicates an existing/batch employee."""
+    row_number = row['row']
+    phone_key = row['phone_key']
+    if phone_key and phone_key in existing['phones']:
+        return _row_error(
+            row_number,
+            'phone',
+            f'Duplicate phone number {row["phone"]} matches existing employee '
+            f'"{existing["phones"][phone_key]}". Each employee can only be imported once.',
+        )
+    if phone_key and phone_key in batch['phones']:
+        return _row_error(
+            row_number,
+            'phone',
+            f'Duplicate phone number {row["phone"]} also appears on row {batch["phones"][phone_key]}.',
+        )
+    return None
+
+
+def _register_batch_identity(row, batch):
+    phone_key = row['phone_key']
+    if phone_key:
+        batch['phones'][phone_key] = row['row']
 
 
 def _validate_row(index, emp_data):
@@ -72,49 +138,69 @@ def _validate_row(index, emp_data):
     if not isinstance(name_raw, str) or not name_raw.strip():
         return None, _row_error(row_number, 'name', "Name is required. Enter the employee's full name.")
     name = name_raw.strip()
+    if len(name) > 100:
+        return None, _row_error(row_number, 'name', 'Name must be 100 characters or fewer.')
 
     phone_raw = emp_data.get('phone')
     if phone_raw is None:
         phone_raw = ''
     elif not isinstance(phone_raw, str):
-        phone_raw = str(phone_raw)
+        if isinstance(phone_raw, (int, float)) and not isinstance(phone_raw, bool):
+            phone_raw = str(phone_raw)
+        else:
+            return None, _row_error(row_number, 'phone', 'Phone must be a single number, like 911234567.')
     phone_raw = phone_raw.strip()
 
-    # Validate phone if provided. Accept the 10-digit form people paste from
-    # phones (e.g. 0911234567) by stripping the leading 0 first. An unfixable
-    # phone must not block the row: save the employee without a phone and warn.
     phone = None
-    phone_error_msg = None
     if phone_raw:
         from payroll_engine.models import validate_ethiopian_phone
 
+        # Accept the 10-digit form people paste from phones (e.g. 0911234567)
+        # by stripping the leading 0 before validating.
         candidate = phone_raw[1:] if phone_raw.startswith('0') else phone_raw
         is_valid, normalized_phone, phone_error = validate_ethiopian_phone(candidate)
-        if is_valid:
-            phone = normalized_phone
-        else:
-            phone_error_msg = phone_error
+        if not is_valid:
+            return None, _row_error(
+                row_number,
+                'phone',
+                f'"{phone_raw}" is not a valid phone number. {phone_error}',
+            )
+        phone = normalized_phone
 
     salary_raw = emp_data.get('salary', 0)
+    salary_display = str(salary_raw).strip()
+    if _PLAIN_SALARY_RE.fullmatch(salary_display):
+        salary_text = salary_display
+    elif _GROUPED_SALARY_RE.fullmatch(salary_display):
+        salary_text = salary_display.replace(',', '')
+    else:
+        return None, _row_error(
+            row_number,
+            'salary',
+            f'"{salary_display}" is not a number in a valid format. '
+            'Enter digits like 12000 or valid thousands separators like 12,000.',
+        )
     try:
-        salary = Decimal(str(salary_raw))
+        salary = Decimal(salary_text)
     except (InvalidOperation, ValueError):
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_raw}" is not a number. Enter digits only, like 12000.',
+            f'"{salary_display}" is not a number in a valid format. '
+            'Enter digits like 12000 or valid thousands separators like 12,000.',
         )
     if not salary.is_finite():
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_raw}" is not a number. Enter digits only, like 12000.',
+            f'"{salary_display}" is not a number in a valid format. '
+            'Enter digits like 12000 or valid thousands separators like 12,000.',
         )
     if salary < 0:
         return None, _row_error(
             row_number,
             'salary',
-            f'{salary_raw} is negative. Enter 0 or more.',
+            f'{salary_display} is negative. Enter 0 or more.',
         )
     try:
         salary = salary_amount(salary)
@@ -122,14 +208,14 @@ def _validate_row(index, emp_data):
         return None, _row_error(
             row_number,
             'salary',
-            f'"{salary_raw}" is too large. Enter an amount below 10,000,000,000.',
+            f'"{salary_display}" is too large. Enter an amount below 10,000,000,000.',
         )
 
     return {
         'row': row_number,
         'name': name,
         'phone': phone,
-        'phone_error_msg': phone_error_msg,
+        'phone_key': _phone_key(phone) if phone else None,
         'salary': salary,
     }, None
 
@@ -143,6 +229,23 @@ def quick_start():
     employee_count = Employee.query.filter_by(company_id=_company_id(), is_deleted=False).count()
     return render_template(
         'quick_start.html', company=company, employee_count=employee_count, salary_reasons=SALARY_REASONS
+    )
+
+
+@wizard_bp.route('/quick-start/import/template.csv')
+@login_required
+@role_required('owner', 'accountant')
+def employee_import_template():
+    """Download the Employee CSV template with synthetic example rows."""
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(EMPLOYEE_CSV_COLUMNS)
+    writer.writerows(EMPLOYEE_CSV_TEMPLATE_ROWS)
+    return send_file(
+        io.BytesIO(output.getvalue().encode('utf-8-sig')),
+        mimetype='text/csv',
+        as_attachment=True,
+        download_name='employee_import_template.csv',
     )
 
 
@@ -210,6 +313,9 @@ def quick_import():
         return jsonify({'status': 'error', 'message': 'Maximum 500 employees per import'}), 400
 
     skip_bad_rows = data.get('skip_bad_rows') in (True, 1, '1', 'true', 'True')
+    company_id = _company_id()
+    existing_identities = _existing_identity_index(company_id)
+    batch_identities = _batch_identity_index()
 
     # Validate the whole file before writing anything. Without the explicit
     # skip flag, one bad row means the import saves nothing.
@@ -219,15 +325,20 @@ def quick_import():
         row, error = _validate_row(index, emp_data)
         if error:
             errors.append(error)
-        else:
-            valid_rows.append(row)
+            continue
+        duplicate_error = _duplicate_error(row, existing_identities, batch_identities)
+        if duplicate_error:
+            errors.append(duplicate_error)
+            continue
+        _register_batch_identity(row, batch_identities)
+        valid_rows.append(row)
 
     if errors and not skip_bad_rows:
         return jsonify(
             _error_payload(
                 errors,
-                f'{len(errors)} row(s) have errors. Nothing was imported. '
-                'Fix the file and try again, or choose to skip the bad rows.',
+                f'{len(errors)} row(s) have errors. 0 imported. Nothing was imported. '
+                'Fix the file and try again, or explicitly choose to skip the bad rows.',
             )
         ), 422
 
@@ -235,12 +346,11 @@ def quick_import():
         return jsonify(
             _error_payload(
                 errors,
-                f'No employees were imported. All {len(errors)} row(s) had errors.',
+                f'No employees were imported. 0 imported, {len(errors)} skipped. All {len(errors)} row(s) had errors.',
                 skipped=len(errors) if skip_bad_rows else 0,
             )
         ), 422
 
-    company_id = _company_id()
     salary_reason = None
 
     # Whole-batch plan cap: check every employee that would be created before
@@ -306,9 +416,6 @@ def quick_import():
         used_ids.add(emp_id)
         next_num += 1
 
-        if row['phone_error_msg']:
-            warnings.append(f'Row {row["row"]}: imported without phone ({row["phone_error_msg"]})')
-
         emp = Employee(
             employee_id=emp_id,
             name=row['name'],
@@ -336,29 +443,25 @@ def quick_import():
     db.session.commit()
 
     total_basic_salary = total_basic_salary.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-    total_errors = len(errors)
-    shown_errors = errors[:MAX_ROW_ERRORS]
-    omitted = total_errors - len(shown_errors)
-    errors_note = None
-    if omitted:
-        errors_note = f'{omitted} more row error(s) not shown. Fix the first {len(shown_errors)} and try again.'
-
+    skipped = len(errors) if skip_bad_rows else 0
     response = {
         'status': 'ok',
+        'message': f'{imported} imported, {skipped} skipped.',
         'imported': imported,
-        'skipped': total_errors if skip_bad_rows else 0,
+        'skipped': skipped,
+        'total_rows': len(employees),
         'total_basic_salary': format(total_basic_salary, '.2f'),
         'redirect_url': url_for(
             'wizard.quick_start_check',
             imported=','.join(employee.employee_id for employee in new_employees),
         ),
-        'errors': [_format_row_error(error) for error in shown_errors],
-        'total_errors': total_errors,
-        'row_errors': shown_errors,
-        'errors_truncated': bool(omitted),
-        'errors_omitted': omitted,
-        'errors_note': errors_note,
-        'warnings': warnings[:10],
+        'errors': [_format_row_error(error) for error in errors],
+        'total_errors': len(errors),
+        'row_errors': errors,
+        'errors_truncated': False,
+        'errors_omitted': 0,
+        'errors_note': None,
+        'warnings': warnings,
         'total_warnings': len(warnings),
     }
     return jsonify(response)

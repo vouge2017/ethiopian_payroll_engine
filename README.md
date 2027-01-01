@@ -25,16 +25,51 @@ pip install -r requirements-lock.txt
 export DATABASE_URL="sqlite:///app.db"
 export SECRET_KEY="dev-change-in-production"
 export DB_ENCRYPTION_KEY="dev-key-not-secure"
+export FLASK_APP=run.py
 
 # 4. Initialize database
-flask db upgrade
+# SQLite (local development): create the tables and stamp the migration head.
+# Use `flask db upgrade` instead when DATABASE_URL points at PostgreSQL; several
+# migrations use ALTER TABLE forms that SQLite cannot run.
+flask init-db
 
-# 5. Run
+# 5. Seed the 2025 tax rule (required before any payroll calculation)
+flask seed-tax-rules
+
+# 6. Seed the national holiday calendar (current year and next)
+flask seed-holidays
+
+# 7. Optional: load demo data (company + owner login admin@demo.com / password123)
+flask seed-db
+
+# 8. Run
 flask run
 # → http://localhost:5000
 ```
 
 Open `http://localhost:5000`, create an account, and start adding employees.
+
+## Year rollover
+
+Nothing in the code is tied to a particular year; these are the only yearly
+tasks:
+
+- **Holidays** — run `flask seed-holidays` once a year to add the coming
+  year's national holidays. The dates are computed from the calendar rules,
+  not a fixed table: Enkutatash is 11 Sep or 12 Sep (in 2027, before the 2028
+  leap year), Meskel follows 16 days later, Timket is 19 Jan or 20 Jan in
+  Gregorian leap years, Genna is always 7 Jan, and Orthodox Easter comes from
+  the Julian computus. Lunar holidays (Mawlid, Eid al-Fitr, Eid al-Adha) are
+  not guessed; record each announced date with `add_national_holiday()`.
+- **Tax and leave rules** — dated rule versions. Payroll and leave accrual
+  use the rule effective on the date being calculated, so a new proclamation
+  is added as a new rule with its own effective date and old payrolls keep
+  the rule they ran under. The 2025 rule (Proclamation 1395/2025) stays
+  active until a newer one is seeded.
+- **Leave balances** — annual entitlement is accrued on first use for the
+  year requested (seniority and rule taken at 31 December of that year), and
+  approved leave is always booked to the leave's own year, so a new calendar
+  year needs no manual rollover.
 
 ## Features
 
@@ -58,19 +93,30 @@ Open `http://localhost:5000`, create an account, and start adding employees.
 - **Auth:** Flask-Login + pyotp (MFA)
 - **Monitoring:** Sentry (optional)
 
-## Production Deployment
+## Deployment and release flow
 
-Deploy to Render using the included `render.yaml`:
+`render.yaml` deploys the `main` branch. Never push directly to `main` and never
+deploy from an AI session. Use a branch, a draft pull request and review:
 
 ```bash
-# Push to GitHub — auto-deploys via Render
-git push origin main
+# Start from the accepted baseline on a named branch
+git fetch origin
+git switch -c fix/short-description origin/main
+
+# Make and test one bounded change, then push the branch
+git push -u origin fix/short-description
+
+# Open a draft PR; a human reviews and merges it
+gh pr create --draft --base main --head fix/short-description
 ```
 
-Required environment variables in Render dashboard:
-- `SECRET_KEY` — auto-generated
-- `DB_ENCRYPTION_KEY` — auto-generated
-- `SENTRY_DSN` — optional, for error monitoring
+Only a reviewed merge to `main` may trigger Render. The owner's explicit
+go-ahead is required before merging, force-pushing or deploying.
+
+Required environment variables in the Render dashboard:
+- `SECRET_KEY` - auto-generated
+- `DB_ENCRYPTION_KEY` - auto-generated
+- `SENTRY_DSN` - optional, for error monitoring
 
 ## Testing
 
@@ -78,15 +124,49 @@ Required environment variables in Render dashboard:
 # Install the runtime pins and test-only PDF reader
 pip install -r requirements-lock.txt -r requirements-test.txt
 
-# Run tests (native PostgreSQL cases skip without TEST_DATABASE_URL)
-pytest -q
+# Run the full suite in isolated subprocesses (native PostgreSQL cases skip
+# without TEST_DATABASE_URL). --jobs N runs N test files at a time.
+python run_tests.py --continue
+python run_tests.py --continue --jobs 4
 
 # Run with coverage
-pytest --cov=payroll_engine
+python -m pytest --cov=payroll_engine
 
-# Verify features
-python3 verify_status.py
+# Write-capable browser tests require the controlled local launcher
+# (scripts/local_e2e_server.py), an explicit loopback target and an explicitly
+# disposable, verified empty SQLite test database (PostgreSQL and other
+# database targets are refused). The launcher validates the database before
+# importing the app, writes a credential-free lease file bound to the database
+# fingerprint and serves a per-launch database identity endpoint. Standalone
+# scripts refuse missing leases, arbitrary localhost servers, production
+# targets, inherited mismatched databases and cross-origin redirects. Browser
+# contexts block service workers and validate redirects before following them.
+#
+# Terminal 1: start the controlled launcher; it prints E2E_LAUNCHER_LEASE=...
+E2E_BASE_URL=http://127.0.0.1:5000 \
+E2E_DATABASE_URL=sqlite:///C:/Temp/payroll_e2e_test.db \
+python scripts/local_e2e_server.py --port 5000
+
+# Terminal 2: run a standalone write-capable script with the printed lease
+E2E_BASE_URL=http://127.0.0.1:5000 \
+E2E_DATABASE_URL=sqlite:///C:/Temp/payroll_e2e_test.db \
+E2E_LAUNCHER_LEASE=<printed-lease-file> \
+python scripts/e2e_test.py
 ```
+
+The Playwright config starts the controlled launcher itself and refuses an
+existing server on the target port:
+
+```bash
+cd playwright
+npm install
+BASE_URL=http://127.0.0.1:5000 \
+E2E_DATABASE_URL=sqlite:///C:/Temp/payroll_e2e_playwright_test.db \
+npm test
+```
+
+`pytest` must be invoked as `python -m pytest` (or through `run_tests.py`), never
+as a bare `pytest` command.
 
 ## UI/UX Quality Audits
 

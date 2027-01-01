@@ -75,6 +75,7 @@
                 <div class="card-footer bg-white">
                     <div class="d-flex gap-2">
                         <form method="POST" action="{{ url_for('main.switch_company', company_id=card.company.id) }}">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="btn btn-sm btn-outline-primary">
                                 <i class="bi bi-arrow-right-circle"></i> Switch
                             </button>

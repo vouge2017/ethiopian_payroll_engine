@@ -16,6 +16,7 @@ Two employees:
 
 import csv
 import io
+import os
 from datetime import date
 from decimal import Decimal
 
@@ -253,13 +254,15 @@ def _generate_everything(client, ctx):
     out['payslip_export'] = list(csv.reader(io.StringIO(resp.data.decode())))
 
     # Payslip PDF regeneration: capture the data the PDF would render.
+    from helpers import write_synthetic_pdf
+
     captured = {}
 
     def _fake_generate(emp_data, company=None, output_dir=None, file_key=None):
         captured[emp_data['id']] = {
             k: emp_data.get(k) for k in ('basic', 'allowances', 'gross', 'tax', 'net', 'taxable')
         }
-        return '/tmp/fake.pdf'
+        return write_synthetic_pdf(os.path.join(output_dir, f'fake_{file_key}.pdf'))
 
     original = pdf_mod.generate_payslip
     pdf_mod.generate_payslip = _fake_generate
@@ -289,7 +292,8 @@ def _raise_salaries(ctx):
     db.session.commit()
 
 
-def test_locked_month_reports_unchanged_after_salary_change(client, locked_month):
+def test_locked_month_reports_unchanged_after_salary_change(client, locked_month, app, tmp_path):
+    app.config['UPLOAD_FOLDER'] = str(tmp_path)
     ctx = locked_month
     engine_ps, legacy_ps = _payslips(ctx)
     approved = {

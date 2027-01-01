@@ -2,6 +2,7 @@
 
 import csv
 import io
+import logging
 import os
 import uuid
 import zipfile
@@ -32,6 +33,7 @@ from payroll_engine import db, limiter, trust_cache
 from payroll_engine.change_summary import compute_change_summary
 from payroll_engine.cockpit import build_cockpit
 from payroll_engine.cockpits import build_role_cockpit
+from payroll_engine.constants import COMPANY_TEMPLATE_ITEM_KEYS, SYSTEM_ITEM_KEYS
 from payroll_engine.dashboard_api import get_dashboard_data
 from payroll_engine.ethiopian_calendar import format_ethiopian_period
 from payroll_engine.evidence import collect_evidence
@@ -52,9 +54,11 @@ from payroll_engine.models import (
 )
 from payroll_engine.narrative import generate_narrative
 from payroll_engine.payroll import calculate_payroll
-from payroll_engine.pdf import _ensure_pdf
+from payroll_engine.pdf import _ensure_pdf, pdf_bytes_are_readable, pdf_file_is_readable
 from payroll_engine.security import log_and_flash_error, prevent_csv_injection
 from payroll_engine.services.payroll_workflow import (
+    ConflictingEmployeeIdColumnsError,
+    UnrecognisedPayrollColumnError,
     build_period_string,
     check_csv_row_limit,
     check_duplicate_period,
@@ -62,8 +66,10 @@ from payroll_engine.services.payroll_workflow import (
     csv_review_unsupported_reason,
     get_previous_payslips,
     parse_and_calculate_payroll,
+    worksheet_fact_reasons,
 )
 from payroll_engine.services.salary_changes import SALARY_REASONS
+from payroll_engine.services.start_date_eligibility import month_end
 from payroll_engine.validation import get_summary, validate_payroll_data
 
 payroll_bp = Blueprint('payroll', __name__)
@@ -87,88 +93,232 @@ from payroll_engine.shared import (
 @login_required
 @role_required('owner', 'accountant')
 def api_last_run():
-    """Return the most recent completed payroll run's employee data as JSON.
-    Used by the 'Use Last Payroll' button to pre-fill the wizard."""
-    from payroll_engine.models import PayrollDraft, PayrollRun
+    """Build the 'Use Last Payroll' preview from the CURRENT employee records.
 
-    last_run = (
-        PayrollRun.query.filter_by(company_id=_company_id(), status='completed')
-        .order_by(PayrollRun.run_date.desc())
-        .first()
+    Issue #202: offer the active employees eligible for the new pay period —
+    including new hires, never deleted employees or future hires — with their
+    current basic pay, allowances and bank account, never the previous run's
+    figures. People who were not in the previous run are flagged as new.
+    A locked run counts as the previous payroll as well as a completed one.
+
+    When a payroll fact applies that this simple review cannot include
+    (loans or deductions, approved sick or unpaid leave, other pay items,
+    daily workers) the request is refused with a clear message pointing at
+    the monthly worksheet, so the preview never shows an amount that
+    approval would not pay.
+    """
+    from sqlalchemy import or_
+
+    from payroll_engine.models import EmployeeAllowance, EmployeeDeduction
+    from payroll_engine.models_payroll_elements import PayItemClassification, PayrollItemAssignment
+    from payroll_engine.services.payroll_workflow import approved_leave_reasons
+    from payroll_engine.services.start_date_eligibility import (
+        no_eligible_message,
+        partition_employees,
     )
 
+    company_id = _company_id()
+
+    # The latest completed OR locked run counts as the previous payroll.
+    last_run = (
+        PayrollRun.query.filter_by(company_id=company_id)
+        .filter(PayrollRun.status.in_(['completed', 'locked']))
+        .order_by(PayrollRun.run_date.desc(), PayrollRun.id.desc())
+        .first()
+    )
     if not last_run:
         return jsonify({'ok': False, 'error': 'No previous payroll run found.'}), 404
 
-    draft = PayrollDraft.query.filter_by(company_id=_company_id(), payroll_run_id=last_run.id).first()
-    if not draft or not draft.employee_data:
-        # Fallback: build from payslips
-        employees_data = []
-        for p in last_run.payslips:
-            emp = p.employee
-            if not emp:
-                continue
-            employees_data.append(
-                {
-                    'id': emp.employee_id or '',
-                    'name': emp.name or '',
-                    'tin': emp.tin or '',
-                    'fayda_fin': emp.fayda_fin or '',
-                    'basic': float(emp.basic_salary or 0),
-                    'allowances': float(emp.allowances or 0),
-                    'bank_account': emp.bank_account or emp.bank_or_telebirr or '',
-                    'department': emp.department or '',
-                    'position': emp.position or '',
-                }
-            )
-    else:
-        employees_data = []
-        for row in draft.employee_data:
-            employees_data.append(
-                {
-                    'id': row.get('id', ''),
-                    'name': row.get('name', ''),
-                    'tin': row.get('tin', ''),
-                    'fayda_fin': row.get('fayda_fin', ''),
-                    'basic': row.get('basic', 0),
-                    'allowances': row.get('allowances', 0),
-                    'bank_account': row.get('bank_account', ''),
-                    'department': row.get('department', ''),
-                    'position': row.get('position', ''),
-                }
-            )
+    # Who was paid in that run? Payslips, plus the draft rows a completed
+    # worksheet run retains. Used ONLY to flag new people — never amounts.
+    prior_codes = set()
+    for payslip in last_run.payslips:
+        if payslip.employee is not None:
+            prior_codes.add(payslip.employee.employee_id)
+    prior_draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=last_run.id).first()
+    for row in prior_draft.employee_data if prior_draft else []:
+        code = str(row.get('id') or row.get('employee_id') or '').strip()
+        if code:
+            prior_codes.add(code)
 
-    # Calculate payroll for preview display + build FULL rows for validation
+    # Offer the active employees eligible for the new pay period.
+    period_end = month_end(date.today())
+    employees = Employee.query.filter_by(company_id=company_id, is_deleted=False).order_by(Employee.id).all()
+    eligible, excluded_employees = partition_employees(employees, period_end)
+    if not eligible:
+        return jsonify(
+            {
+                'ok': False,
+                'error': no_eligible_message(excluded_employees),
+                'excluded_employees': excluded_employees,
+            }
+        ), 400
+
+    # Refuse when a fact applies that this simple review cannot include;
+    # approval must never pay something the preview did not show.
+    payroll_date = date.today()
+    by_pk = {employee.id: employee for employee in eligible}
+    unsupported: dict[str, set[str]] = {}
+
+    def _flag(employee, fact):
+        unsupported.setdefault(employee.employee_id, set()).add(fact)
+
+    employee_ids = [employee.id for employee in eligible]
+
+    for deduction in EmployeeDeduction.query.filter(
+        EmployeeDeduction.company_id == company_id,
+        EmployeeDeduction.employee_id.in_(employee_ids),
+        EmployeeDeduction.is_active.is_(True),
+    ).all():
+        if deduction.tracking_mode == 'date_bounded' and deduction.end_date and deduction.end_date < payroll_date:
+            continue
+        if (
+            deduction.tracking_mode == 'declining'
+            and deduction.remaining_balance is not None
+            and deduction.remaining_balance <= 0
+        ):
+            continue
+        _flag(by_pk[deduction.employee_id], 'active deductions')
+
+    assignments = PayrollItemAssignment.query.filter(
+        PayrollItemAssignment.company_id == company_id,
+        PayrollItemAssignment.employee_id.in_(employee_ids),
+        PayrollItemAssignment.is_active.is_(True),
+        or_(
+            PayrollItemAssignment.effective_date.is_(None),
+            PayrollItemAssignment.effective_date <= payroll_date,
+        ),
+        or_(PayrollItemAssignment.end_date.is_(None), PayrollItemAssignment.end_date >= payroll_date),
+    ).all()
+    mirrored_keys = (SYSTEM_ITEM_KEYS.BASIC_SALARY.value, COMPANY_TEMPLATE_ITEM_KEYS.GENERAL_ALLOWANCE.value)
+    mirrored_counts: dict[int, dict[str, int]] = {}
+    for assignment in assignments:
+        employee = by_pk.get(assignment.employee_id)
+        item_type = assignment.item_type
+        if employee is None or item_type is None:
+            continue
+        if item_type.key in mirrored_keys:
+            # basic_salary and the general allowance are mirrored from the
+            # employee record at approval, so they are supported — unless
+            # there are two active rows of the same kind, which approval
+            # would refuse; refuse here with the same clarity.
+            counts = mirrored_counts.setdefault(assignment.employee_id, {})
+            counts[item_type.key] = counts.get(item_type.key, 0) + 1
+            continue
+        if item_type.classification == PayItemClassification.DEDUCTION:
+            if (
+                assignment.tracking_mode == 'declining'
+                and assignment.remaining_balance is not None
+                and assignment.remaining_balance <= 0
+            ):
+                continue
+            _flag(employee, 'active deductions')
+        else:
+            _flag(employee, 'other pay items')
+    for employee_id, counts in mirrored_counts.items():
+        for key, count in counts.items():
+            if count > 1:
+                _flag(by_pk[employee_id], f'multiple active {key.replace("_", " ")} assignments')
+
+    for employee in eligible:
+        if employee.employee_type == 'daily':
+            _flag(employee, 'daily-worker attendance')
+
+    leave_reasons = approved_leave_reasons(company_id, [employee.employee_id for employee in eligible], payroll_date)
+    for code, facts in leave_reasons.items():
+        employee = next((row for row in eligible if row.employee_id == code), None)
+        if employee is not None:
+            for fact in facts:
+                _flag(employee, fact)
+
+    # Facts the monthly worksheet owns for this month: a saved bonus, saved
+    # absence days, or overtime entries. Zero values never refuse.
+    for code, facts in worksheet_fact_reasons(
+        company_id, [employee.employee_id for employee in eligible], payroll_date
+    ).items():
+        employee = next((row for row in eligible if row.employee_id == code), None)
+        if employee is not None:
+            for fact in facts:
+                _flag(employee, fact)
+
+    for record in EmployeeAllowance.query.filter(
+        EmployeeAllowance.company_id == company_id,
+        EmployeeAllowance.employee_id.in_(employee_ids),
+        EmployeeAllowance.is_active.is_(True),
+        or_(EmployeeAllowance.effective_date.is_(None), EmployeeAllowance.effective_date <= period_end),
+        or_(EmployeeAllowance.end_date.is_(None), EmployeeAllowance.end_date >= period_end),
+    ).all():
+        employee = by_pk.get(record.employee_id)
+        if employee is not None:
+            _flag(employee, 'itemised allowance records')
+
+    if unsupported:
+        code = min(unsupported)
+        facts = ' and '.join(sorted(unsupported[code]))
+        return jsonify(
+            {
+                'ok': False,
+                'error': (
+                    f'Use Last Payroll cannot include {facts} for {code}. '
+                    'Use the monthly worksheet review instead; no payroll preview was created.'
+                ),
+                'unsupported_employees': sorted(unsupported),
+                'excluded_employees': excluded_employees,
+            }
+        ), 400
+
+    # Preview rows from current employee facts. The undifferentiated
+    # allowance is stamped the same way the CSV upload path does, so
+    # approval mirrors it into a General Allowance assignment.
     preview_employees = []
     full_rows = []
-    total_gross = total_tax = total_pension = total_net = 0
-    for e in employees_data:
-        result = calculate_payroll(e['basic'], e['allowances'])
+    total_gross = total_tax = total_pension = total_net = Decimal('0')
+    for employee in eligible:
+        basic = float(employee.basic_salary or 0)
+        allowances = float(employee.allowances or 0)
+        result = calculate_payroll(basic, allowances)
         total_gross += result['gross']
         total_tax += result['tax']
         total_pension += result['pension_employee']
         total_net += result['net']
+        is_new = employee.employee_id not in prior_codes
+        bank_account = employee.bank_account or employee.bank_or_telebirr or ''
         preview_employees.append(
             {
-                'id': e['id'],
-                'name': e['name'],
-                'tin': e.get('tin', ''),
-                'basic': e['basic'],
-                'allowances': e['allowances'],
+                'id': employee.employee_id,
+                'name': employee.name or '',
+                'tin': employee.tin or '',
+                'basic': basic,
+                'allowances': allowances,
                 'gross': result['gross'],
                 'tax': result['tax'],
                 'pension': result['pension_employee'],
                 'net': result['net'],
-                'bank_account': e.get('bank_account', ''),
-                'department': e.get('department', ''),
+                'bank_account': bank_account,
+                'department': employee.department or '',
+                'is_new': is_new,
             }
         )
-        # Full-shape row (same keys the CSV upload path produces) so that
-        # validation → draft → approval works without client round-trips.
+        # Full-shape row (the keys the CSV upload path produces) so that
+        # validation -> draft -> approval works without client round-trips.
+        # The explicit last_run_review marker identifies these rows at
+        # validate and approval: the reviewed figures must be re-verified
+        # when the draft is approved, and worksheet-fact refusals apply.
         full_rows.append(
             {
-                **e,
-                'bank': e.get('bank_account', ''),
+                'id': employee.employee_id,
+                'name': employee.name or '',
+                'tin': employee.tin or '',
+                'fayda_fin': employee.fayda_fin or '',
+                'basic': basic,
+                'allowances': allowances,
+                'bank_account': bank_account,
+                'bank': bank_account,
+                'department': employee.department or '',
+                'position': employee.position or '',
+                'start_date': employee.start_date.isoformat() if employee.start_date else None,
+                'is_new': is_new,
+                'last_run_review': True,
                 'gross': float(result['gross']),
                 'tax': float(result['tax']),
                 'pension_employee': float(result['pension_employee']),
@@ -176,15 +326,16 @@ def api_last_run():
                 'net': float(result['net']),
             }
         )
+    _annotate_general_allowance(company_id, full_rows)
 
     # Store server-side and issue a single-use token (same flow as file upload)
     now = datetime.now(UTC).replace(tzinfo=None)
     token = uuid.uuid4().hex
-    PayrollPreview.query.filter_by(user_id=current_user.id, company_id=_company_id()).delete()
+    PayrollPreview.query.filter_by(user_id=current_user.id, company_id=company_id).delete()
     db.session.add(
         PayrollPreview(
             token=token,
-            company_id=_company_id(),
+            company_id=company_id,
             user_id=current_user.id,
             employee_data=full_rows,
             filename=f'Last Payroll ({last_run.reference})',
@@ -201,7 +352,9 @@ def api_last_run():
             'run_date': str(last_run.run_date),
             'period': last_run.period or '',
             'employee_count': len(preview_employees),
+            'new_employee_count': sum(1 for row in preview_employees if row['is_new']),
             'employees': preview_employees,
+            'excluded_employees': excluded_employees,
             'totals': {
                 'gross': total_gross,
                 'tax': total_tax,
@@ -237,14 +390,18 @@ def api_preview():
     file.save(filepath)
 
     try:
-        employees_data, row_errors = parse_and_calculate_payroll(filepath)
+        parse_warnings = []
+        employees_data, row_errors = parse_and_calculate_payroll(
+            filepath, company_id=_company_id(), warnings=parse_warnings
+        )
 
         if row_errors:
             return jsonify(
                 {
                     'ok': False,
-                    'error': 'Correct all numeric row errors before previewing payroll. ' + row_errors[0],
+                    'error': 'Correct all row errors before previewing payroll. ' + row_errors[0],
                     'row_errors': row_errors[:10],
+                    'warnings': parse_warnings[:10],
                 }
             ), 400
 
@@ -254,6 +411,18 @@ def api_preview():
 
         if not employees_data:
             return jsonify({'ok': False, 'error': 'No valid data rows found in file.'}), 400
+
+        from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
+
+        employees_data, excluded_employees = partition_rows(employees_data, _company_id(), month_end(date.today()))
+        if not employees_data:
+            return jsonify(
+                {
+                    'ok': False,
+                    'error': no_eligible_message(excluded_employees),
+                    'excluded_employees': excluded_employees,
+                }
+            ), 400
 
         unsupported_reason = csv_review_unsupported_reason(_company_id(), employees_data)
         if unsupported_reason:
@@ -311,6 +480,8 @@ def api_preview():
                 'filename': file.filename,
                 'employee_count': len(preview),
                 'employees': preview,
+                'excluded_employees': excluded_employees,
+                'warnings': parse_warnings[:10],
                 'row_errors': row_errors[:10],
                 'totals': {
                     'gross': total_gross,
@@ -351,7 +522,45 @@ def api_validate():
         db.session.commit()
         return jsonify({'ok': False, 'error': 'Preview expired. Upload a file again.'}), 400
 
-    employees_data = preview.employee_data
+    from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
+
+    employees_data, newly_excluded = partition_rows(preview.employee_data, _company_id(), month_end(date.today()))
+    if not employees_data:
+        db.session.delete(preview)
+        db.session.commit()
+        return jsonify(
+            {
+                'ok': False,
+                'error': no_eligible_message(newly_excluded),
+                'excluded_employees': newly_excluded,
+            }
+        ), 400
+
+    unsupported_reason = csv_review_unsupported_reason(_company_id(), employees_data)
+    if unsupported_reason:
+        db.session.delete(preview)
+        db.session.commit()
+        return jsonify({'ok': False, 'error': unsupported_reason}), 400
+
+    # Issue #202: a Use Last Payroll review cannot include worksheet facts for
+    # the pay month (saved bonus, saved absence days, overtime entries). Check
+    # again at validate in case one was saved after the preview was issued.
+    if any(isinstance(row, dict) and row.get('last_run_review') for row in employees_data):
+        fact_reasons = worksheet_fact_reasons(_company_id(), [row.get('id') for row in employees_data], date.today())
+        if fact_reasons:
+            code = min(fact_reasons)
+            facts = ' and '.join(sorted(fact_reasons[code]))
+            db.session.delete(preview)
+            db.session.commit()
+            return jsonify(
+                {
+                    'ok': False,
+                    'error': (
+                        f'Use Last Payroll cannot include {facts} for {code}. '
+                        'Use the monthly worksheet review instead; no payroll draft was created.'
+                    ),
+                }
+            ), 400
 
     previous_payslips = get_previous_payslips(_company_id())
     validation_results = validate_payroll_data(
@@ -369,11 +578,15 @@ def api_validate():
         return jsonify({'ok': False, 'error': dup[0]}), 409
 
     # Create the actual payroll run (draft)
-    result = create_payroll_run(
-        company_id=_company_id(),
-        employees_data=employees_data,
-        validation_results=validation_results,
-    )
+    try:
+        result = create_payroll_run(
+            company_id=_company_id(),
+            employees_data=employees_data,
+            validation_results=validation_results,
+        )
+    except ValueError as error:
+        db.session.rollback()
+        return jsonify({'ok': False, 'error': str(error)}), 400
 
     # Consume the preview — single use
     db.session.delete(preview)
@@ -410,6 +623,7 @@ def api_validate():
                 'requires_approval': summary.get('requires_approval', False),
             },
             'validation': vr_list,
+            'excluded_employees': newly_excluded,
             'totals': {
                 'gross': total_gross,
                 'tax': total_tax,
@@ -808,7 +1022,7 @@ def payroll_upload():
         if not is_excel and mime_header and mime_header[:1] not in (b'\xef', b'#', b'"', b'\r', b'\n', b' '):
             decoded = mime_header.decode('utf-8', errors='replace')
             first_non_space = decoded.lstrip()[:1]
-            if first_non_space and first_non_space not in ('e', 'n', 'b', 'a', 'p', 'd', ',', '"', '#', '\ufeff'):
+            if first_non_space and not (first_non_space.isalpha() or first_non_space in (',', '"', '#', '\ufeff')):
                 flash('File does not appear to be a valid CSV.', 'danger')
                 return redirect(request.url)
 
@@ -819,7 +1033,10 @@ def payroll_upload():
         file.save(filepath)
 
         try:
-            employees_data, row_errors = parse_and_calculate_payroll(filepath)
+            parse_warnings = []
+            employees_data, row_errors = parse_and_calculate_payroll(
+                filepath, company_id=_company_id(), warnings=parse_warnings
+            )
 
             limit_msg = check_csv_row_limit(employees_data)
             if limit_msg:
@@ -831,11 +1048,18 @@ def payroll_upload():
                     flash(err, 'danger')
                 if len(row_errors) > 5:
                     flash(f'... and {len(row_errors) - 5} more row error(s).', 'danger')
-                flash('Correct all numeric row errors before creating payroll.', 'danger')
+                flash('Correct the row errors before creating payroll.', 'danger')
                 return redirect(request.url)
 
             if not employees_data:
                 raise ValueError('No valid data rows in CSV')
+
+            from payroll_engine.services.start_date_eligibility import no_eligible_message, partition_rows
+
+            employees_data, excluded_employees = partition_rows(employees_data, _company_id(), month_end(date.today()))
+            if not employees_data:
+                flash(no_eligible_message(excluded_employees), 'danger')
+                return redirect(request.url)
 
             unsupported_reason = csv_review_unsupported_reason(_company_id(), employees_data)
             if unsupported_reason:
@@ -880,12 +1104,17 @@ def payroll_upload():
                 results=result['validation_results'],
                 summary=summary,
                 employees=result['employees_data'],
+                excluded_employees=excluded_employees + result.get('excluded_employees', []),
+                parse_warnings=parse_warnings,
                 total_gross=result['total_gross'],
                 total_tax=result['total_tax'],
                 total_net=result['total_net'],
                 year=date.today().year,
             )
 
+        except (UnrecognisedPayrollColumnError, ConflictingEmployeeIdColumnsError) as e:
+            flash(str(e), 'danger')
+            return redirect(request.url)
         except ValueError as e:
             from payroll_engine.rule_errors import MissingPayrollRuleError, PayrollRuleLookupError
 
@@ -914,9 +1143,31 @@ def payroll_confirm(run_id):
     run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
     if run.status not in ('review', 'pending_approval'):
         if run.status in ('completed', 'locked'):
-            flash('This payroll was already approved. Review the approved results below.', 'info')
-        else:
-            flash('This payroll run is not in review status.', 'danger')
+            # No-JS fallback (issue #161): an approved run must never show the
+            # approval form again, and the outcome must be visible without JS.
+            return render_template('payroll_already_approved.html', run=run)
+        if run.status == 'rejected':
+            # A blocked run cannot be approved as-is; show the outcome without
+            # an approve form. Leave rejections point to the monthly worksheet;
+            # eligibility rejections keep the #194 upload wording.
+            leave_rejection = None
+            from payroll_engine.models import AuditLog
+
+            for entry in (
+                AuditLog.query.filter_by(company_id=_company_id(), action='payroll_rejected')
+                .order_by(AuditLog.id.desc())
+                .limit(20)
+                .all()
+            ):
+                details = entry.details or {}
+                if details.get('run_id') == run.id and details.get('reason') in (
+                    'approved_leave_after_upload',
+                    'worksheet_facts_after_review',
+                ):
+                    leave_rejection = details
+                    break
+            return render_template('payroll_rejected.html', run=run, leave_rejection=leave_rejection)
+        flash('This payroll run is not in review status.', 'danger')
         return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
     identity_scope = f'{_company_id()}:{current_user.id}:{run.id}:{run.version_id}'
     keys = dict(session.get('approval_form_keys', {}))
@@ -1027,26 +1278,84 @@ def approve_payroll():
     """
     Approve a payroll run and process it.
     This is the final step — money moves, payslips are generated.
+
+    Timing logs (issue #161): each step logs duration with run_id for Render log correlation.
+    The browser submits with `X-Approval-Outcome: json` so an explicit pre-commit
+    failure is distinguishable from a lost response. Absence of a response is
+    never reported as "not approved"; the page keeps checking the run status.
     """
+    import time
+
     from payroll_engine.services.payroll_service import apply_flag_overrides, process_payroll
+
+    logger = logging.getLogger('payroll_engine')
+    wants_json = request.headers.get('X-Approval-Outcome') == 'json'
+
+    def _fail(message, status_code=409, endpoint='payroll.payroll_confirm', extra=None, **values):
+        if wants_json:
+            payload = {'ok': False, 'outcome': 'failed', 'message': message}
+            if extra:
+                payload.update(extra)
+            return jsonify(payload), status_code
+        flash(message, 'danger')
+        return redirect(url_for(endpoint, **values))
+
+    def _approved(run, message=None, replay=False):
+        if wants_json:
+            payload = {
+                'ok': True,
+                'outcome': 'approved',
+                'run_id': run.id,
+                'redirect_url': url_for('payroll.payroll_run_detail', run_id=run.id),
+            }
+            if message:
+                payload['message'] = message
+            if replay:
+                payload['replay'] = True
+            return jsonify(payload)
+        if message:
+            flash(message, 'success')
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
     run_id = request.form.get('run_id')
     password = request.form.get('password', '')
     if not run_id:
-        flash('Invalid request.', 'danger')
-        return redirect(url_for('payroll.payroll_runs'))
+        return _fail('Invalid request.', 400, 'payroll.payroll_runs')
+
+    try:
+        run_id_int = int(run_id)
+    except (TypeError, ValueError):
+        return _fail('Invalid request.', 400, 'payroll.payroll_runs')
+
+    step_start = time.perf_counter()
+
+    def _log_step(step_name, start_time):
+        elapsed = time.perf_counter() - start_time
+        logger.info(f'approval_step run_id={run_id_int} step={step_name} duration_ms={elapsed * 1000:.0f}')
 
     # Password re-authentication
     if not password or not current_user.check_password(password):
-        flash('Incorrect password. Approval cancelled.', 'danger')
-        return redirect(url_for('payroll.payroll_confirm', run_id=int(run_id)))
+        return _fail(
+            'Incorrect password. Approval cancelled.',
+            401,
+            'payroll.payroll_confirm',
+            run_id=run_id_int,
+        )
+    _log_step('password_check', step_start)
+    step_start = time.perf_counter()
 
     # MFA verification (if enabled)
     if current_user.mfa_enabled:
         totp_code = request.form.get('totp_code', '').strip()
         if not totp_code or not current_user.verify_totp(totp_code):
-            flash('Invalid MFA code. Approval cancelled.', 'danger')
-            return redirect(url_for('payroll.payroll_confirm', run_id=int(run_id)))
+            return _fail(
+                'Invalid MFA code. Approval cancelled.',
+                401,
+                'payroll.payroll_confirm',
+                run_id=run_id_int,
+            )
+    _log_step('mfa_check', step_start)
+    step_start = time.perf_counter()
 
     from payroll_engine.approval_idempotency import approval_identity, approval_replay, claim_approval, find_approval
 
@@ -1056,27 +1365,73 @@ def approve_payroll():
         return jsonify({'ok': False, 'error': 'Idempotency key is too long'}), 400
     record = find_approval(identity, _company_id())
     if record is not None:
-        return approval_replay(record, identity, current_user.id)
+        return approval_replay(record, identity, current_user.id, as_json=wants_json)
+    _log_step('idempotency_check', step_start)
+    step_start = time.perf_counter()
 
     # SELECT ... FOR UPDATE — prevents double-approval on concurrent requests
-    run = PayrollRun.query.filter_by(id=int(run_id), company_id=_company_id()).with_for_update().first_or_404()
+    run = PayrollRun.query.filter_by(id=run_id_int, company_id=_company_id()).with_for_update().first_or_404()
 
     # A concurrent request may have committed while we waited for this run.
     record = find_approval(identity, _company_id())
     if record is not None:
-        return approval_replay(record, identity, current_user.id)
+        return approval_replay(record, identity, current_user.id, as_json=wants_json)
+    _log_step('row_lock', step_start)
+    step_start = time.perf_counter()
 
     if run.status not in ('review', 'pending_approval'):
         if run.status in ('completed', 'locked'):
-            flash('This payroll was already approved. Review the approved results below.', 'info')
-        else:
-            flash('This payroll run is not ready for approval.', 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+            return _approved(
+                run, message='This payroll was already approved. Review the approved results below.', replay=True
+            )
+        return _fail(
+            'This payroll run is not ready for approval.',
+            409,
+            'payroll.payroll_run_detail',
+            run_id=run.id,
+        )
 
     submitted_version = request.form.get('run_version')
     if submitted_version is not None and submitted_version != str(run.version_id):
-        flash('Payroll review changed. Review the current amounts before approving.', 'warning')
-        return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
+        return _fail(
+            'Payroll review changed. Review the current amounts before approving.',
+            409,
+            'payroll.payroll_confirm',
+            run_id=run.id,
+        )
+
+    # Issue #201: a leave approved after upload cannot be represented in the
+    # uploaded figures. Refuse approval, reject the run so it does not block
+    # the monthly worksheet, and point the user there.
+    from payroll_engine.services.payroll_service import refuse_upload_run_for_late_leave
+
+    late_leave_message = refuse_upload_run_for_late_leave(
+        run, _company_id(), current_user.id, current_user.email, request.remote_addr
+    )
+    if late_leave_message:
+        return _fail(
+            late_leave_message,
+            409,
+            'payroll.payroll_confirm',
+            run_id=run.id,
+            extra={'rejected': True, 'worksheet_url': url_for('payroll.payroll_spreadsheet')},
+        )
+
+    # Issue #202: a Use Last Payroll review also cannot include worksheet
+    # bonus/absence days or overtime entered after the review was prepared.
+    from payroll_engine.services.payroll_service import refuse_last_run_for_worksheet_facts
+
+    worksheet_message = refuse_last_run_for_worksheet_facts(
+        run, _company_id(), current_user.id, current_user.email, request.remote_addr
+    )
+    if worksheet_message:
+        return _fail(
+            worksheet_message,
+            409,
+            'payroll.payroll_confirm',
+            run_id=run.id,
+            extra={'rejected': True, 'worksheet_url': url_for('payroll.payroll_spreadsheet')},
+        )
 
     # Trust Architecture — check for blocking issues before approval
     from payroll_engine import models as trust_models
@@ -1085,17 +1440,29 @@ def approve_payroll():
     exception_report = classify_exceptions(run.id, _company_id(), db, trust_models)
     if exception_report.has_blocking:
         blocking_titles = [i.title for i in exception_report.blocking_issues]
-        flash(
-            f'Cannot approve: {len(blocking_titles)} blocking issue(s): {"; ".join(blocking_titles[:3])}. Resolve them in the Payroll Review first.',
-            'danger',
+        message = (
+            f'Cannot approve: {len(blocking_titles)} blocking issue(s): {"; ".join(blocking_titles[:3])}. '
+            'Resolve them in the Payroll Review first.'
         )
-        return redirect(url_for('payroll.payroll_review_workspace', run_id=run.id))
+        return _fail(message, 409, 'payroll.payroll_review_workspace', run_id=run.id)
+    _log_step('blocking_check', step_start)
+    step_start = time.perf_counter()
 
     # Accountant submits for owner approval
     effective_role = current_user.get_role_for_company(_company_id())
     if effective_role == 'accountant' and run.status == 'review':
         run.status = 'pending_approval'
         db.session.commit()
+        if wants_json:
+            return jsonify(
+                {
+                    'ok': True,
+                    'outcome': 'pending_approval',
+                    'run_id': run.id,
+                    'redirect_url': url_for('payroll.payroll_runs'),
+                    'message': 'Payroll submitted for owner approval.',
+                }
+            )
         flash('Payroll submitted for owner approval.', 'success')
         return redirect(url_for('payroll.payroll_runs'))
 
@@ -1111,18 +1478,21 @@ def approve_payroll():
     missing_tin = missing_tin_employees(draft.employee_data if draft else [])
     if missing_tin and not confirmation_matches(request.form, missing_tin):
         names = ', '.join(f'{employee["name"]} ({employee["employee_id"]})' for employee in missing_tin)
-        flash(
+        message = (
             f'Approval stopped: {len(missing_tin)} employee(s) have no TIN: {names}. '
             f'{MISSING_TIN_REQUIREMENT} Go back and add the TINs, or tick the confirmation to '
-            'proceed without them.',
-            'danger',
+            'proceed without them.'
         )
-        return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
+        return _fail(message, 409, 'payroll.payroll_confirm', run_id=run.id)
+    _log_step('tin_check', step_start)
+    step_start = time.perf_counter()
 
     # The unique reservation and all payroll effects commit or roll back together.
     record = claim_approval(identity, _company_id(), current_user.id, run.id, run.version_id)
     if record is not None:
-        return approval_replay(record, identity, current_user.id)
+        return approval_replay(record, identity, current_user.id, as_json=wants_json)
+    _log_step('claim_approval', step_start)
+    step_start = time.perf_counter()
 
     # Handle FLAG overrides and check BLOCKs
     form_data = dict(request.form)
@@ -1130,8 +1500,14 @@ def approve_payroll():
     blocks = apply_flag_overrides(run.id, form_data)
     if blocks:
         db.session.rollback()
-        flash('Cannot process: there are unresolved BLOCK issues.', 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+        return _fail(
+            'Cannot process: there are unresolved BLOCK issues.',
+            409,
+            'payroll.payroll_run_detail',
+            run_id=run.id,
+        )
+    _log_step('flag_overrides', step_start)
+    step_start = time.perf_counter()
 
     # Process payroll (single transaction) — with optimistic concurrency guard
     from sqlalchemy.orm.exc import StaleDataError
@@ -1150,36 +1526,42 @@ def approve_payroll():
         )
     except StaleDataError:
         db.session.rollback()
-        flash(
+        return _fail(
             'Concurrency Conflict: This payroll period was modified by another user. Please refresh and try again.',
-            'warning',
+            409,
+            'payroll.payroll_run_detail',
+            run_id=run_id_int,
         )
-        return redirect(url_for('payroll.payroll_run_detail', run_id=int(run_id)))
+    _log_step('process_payroll', step_start)
+    step_start = time.perf_counter()
 
     if result.success:
-        # Send notifications (in-app + WhatsApp)
+        # The approval is committed. Reading notification data is best-effort:
+        # a failure here must never turn an approved run into an error page.
+        employees_data = []
         try:
-            from payroll_engine.notifications import notify_payroll_approved
-
             payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).all()
-            employees_data = []
             for ps in payslips:
                 emp = ps.employee
                 employees_data.append(
                     {
+                        'employee_id': emp.employee_id if emp else None,
+                        'payslip_id': ps.id,
+                        'user_id': emp.user_id if emp else None,
                         'name': emp.name if emp else 'Employee',
                         'phone': emp.phone if emp else None,
-                        'net': float(ps.net_pay),
+                        'net': ps.net_pay,
                     }
                 )
-            notify_payroll_approved(_company_id(), employees_data, run.reference or f'Run #{run.id}')
-        except Exception as e:
-            # Don't fail approval if notifications fail
-            import logging
+        except Exception as exc:
+            logger.error(
+                'approval_notification_data_failed run_id=%s error_type=%s',
+                run.id,
+                type(exc).__name__,
+            )
+            db.session.rollback()
 
-            logging.getLogger('payroll_engine').error(f'Notification failed: {e}')
-
-        # Fire webhook
+        # Fire webhook (background thread, non-blocking)
         try:
             from payroll_engine.webhooks import fire_webhook
 
@@ -1190,27 +1572,119 @@ def approve_payroll():
                     'run_id': run.id,
                     'reference': run.reference,
                     'employee_count': len(employees_data),
-                    'total_net': sum(e.get('net', 0) for e in employees_data),
+                    'total_net': float(sum(e.get('net', 0) for e in employees_data)),
                 },
             )
         except Exception:
             pass
+        _log_step('fire_webhook', step_start)
+        step_start = time.perf_counter()
 
-        flash(result.message, 'success')
-        trust_cache.invalidate_trust_cache(_company_id())
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
-    else:
-        if result.error:
-            log_and_flash_error(
-                'Payroll approval failed. Please try again or contact support.',
-                Exception(result.error),
+        # ONE post-commit notification path. Employee WhatsApps are gated by
+        # the company opt-in and can never affect the approval outcome.
+        try:
+            from payroll_engine.notifications import notify_payroll_approved
+
+            notify_payroll_approved(
+                _company_id(),
+                employees_data,
+                run.reference or f'Run #{run.id}',
+                run_id=run.id,
             )
-        else:
-            flash(result.message, 'danger')
-        if result.redirect_to == 'confirm':
-            return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
-        session['approval_failed_run_id'] = run.id
-        return redirect(url_for('payroll.payroll_review_workspace', run_id=run.id))
+        except Exception as exc:
+            logger.error(
+                'approval_notification_start_failed run_id=%s error_type=%s',
+                run.id,
+                type(exc).__name__,
+            )
+        _log_step('notify_thread_spawn', step_start)
+        step_start = time.perf_counter()
+
+        # Enqueue payslip PDF generation as ONE recoverable batch for the whole
+        # run. The batch rows are committed before RQ is called; if Redis is
+        # down, approval still succeeds and the run keeps pdf_pending=True.
+        try:
+            from payroll_engine.tasks import enqueue_run_pdfs
+
+            dispatch = enqueue_run_pdfs(run, _company_id())
+            logger.info(
+                'approval_pdf_batch run_id=%s batch_id=%s state=%s jobs=%s',
+                run.id,
+                dispatch.batch_id,
+                dispatch.state,
+                dispatch.job_count,
+            )
+        except Exception as exc:
+            logger.error(
+                'approval_pdf_batch_failed run_id=%s error_type=%s',
+                run.id,
+                type(exc).__name__,
+            )
+            try:
+                db.session.rollback()
+                pending_run = PayrollRun.query.filter_by(id=run_id_int, company_id=_company_id()).first()
+                if pending_run is not None:
+                    pending_run.pdf_pending = True
+                    db.session.commit()
+            except Exception:
+                db.session.rollback()
+                logger.error('approval_pdf_pending_not_recorded run_id=%s', run_id_int)
+        _log_step('enqueue_batch', step_start)
+
+        trust_cache.invalidate_trust_cache(_company_id())
+        return _approved(run, result.message)
+
+    if result.error:
+        message = 'Payroll approval failed. Please try again or contact support.'
+        if wants_json:
+            logger.error('approval_failed run_id=%s', run.id)
+            return _fail(message, 500, 'payroll.payroll_review_workspace', run_id=run.id)
+        log_and_flash_error(message, Exception(result.error))
+    else:
+        message = result.message
+        if wants_json:
+            if getattr(result, 'rejected', False):
+                extra = {'rejected': True}
+                if getattr(result, 'worksheet_url', None):
+                    extra['worksheet_url'] = result.worksheet_url
+                else:
+                    extra['upload_url'] = url_for('payroll.payroll_upload')
+                return _fail(message, 422, 'payroll.payroll_confirm', extra=extra, run_id=run.id)
+            return _fail(
+                message,
+                422,
+                'payroll.payroll_confirm' if result.redirect_to == 'confirm' else 'payroll.payroll_review_workspace',
+                run_id=run.id,
+            )
+        flash(message, 'danger')
+    if result.redirect_to == 'confirm':
+        return redirect(url_for('payroll.payroll_confirm', run_id=run.id))
+    session['approval_failed_run_id'] = run.id
+    return redirect(url_for('payroll.payroll_review_workspace', run_id=run.id))
+
+
+@payroll_bp.route('/payroll/<int:run_id>/status')
+@login_required
+@role_required('owner', 'accountant')
+def payroll_status(run_id):
+    """Lightweight JSON endpoint for post-timeout outcome checks.
+
+    Returns only status and approved_at — no money figures and no tenant
+    identifiers. The browser treats anything other than completed/locked as
+    pending or unknown; it never declares "not approved" from absence of a
+    confirmation (issue #161).
+    """
+    run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
+    approved_at = run.approved_at.isoformat() if run.approved_at else None
+    if approved_at and run.approved_at.tzinfo is None:
+        # Stored as naive UTC; tell the browser so it renders local time.
+        approved_at += 'Z'
+    return jsonify(
+        {
+            'status': run.status,
+            'approved_at': approved_at,
+        }
+    )
 
 
 # --- Undo Approval ---
@@ -1487,7 +1961,14 @@ def historical_import():
             imported = 0
             skipped = 0
             errors = []
+            excluded_entries = []
             rows_buffer = []  # Buffer all rows before committing
+
+            from payroll_engine.services.start_date_eligibility import (
+                no_eligible_message,
+                partition_employees,
+            )
+            from payroll_engine.services.worksheet_review import month_end
 
             for i, row in enumerate(reader, 1):
                 try:
@@ -1528,6 +2009,15 @@ def historical_import():
                         for err in row_errors:
                             errors.append(f'Row {i}: {err}')
                         skipped += 1
+                        continue
+
+                    # Future hires are not paid in an earlier payroll month.
+                    _eligible_emps, excluded = partition_employees(
+                        [emp],
+                        month_end(date(year, month, 1)),
+                    )
+                    if excluded:
+                        excluded_entries.extend(excluded)
                         continue
 
                     # Check for duplicate
@@ -1596,6 +2086,7 @@ def historical_import():
                 return employer_pension(base, rule_date)
 
             # Apply buffered rows
+            created_runs = {}
             for buf in rows_buffer:
                 if buf['existing']:
                     existing_payslip = Payslip.query.filter_by(
@@ -1620,16 +2111,19 @@ def historical_import():
                         )
                         db.session.add(ps)
                 else:
-                    run = PayrollRun(
-                        company_id=_company_id(),
-                        run_date=date(buf['year'], buf['month'], 1),
-                        status='completed',
-                        source='import',
-                        period=buf['period_str'],
-                        reference='HIST-' + buf['period_str'],
-                    )
-                    db.session.add(run)
-                    db.session.flush()
+                    run = created_runs.get(buf['period_str'])
+                    if run is None:
+                        run = PayrollRun(
+                            company_id=_company_id(),
+                            run_date=date(buf['year'], buf['month'], 1),
+                            status='completed',
+                            source='import',
+                            period=buf['period_str'],
+                            reference='HIST-' + buf['period_str'],
+                        )
+                        db.session.add(run)
+                        db.session.flush()
+                        created_runs[buf['period_str']] = run
 
                     ps = Payslip(
                         payroll_run_id=run.id,
@@ -1659,6 +2153,14 @@ def historical_import():
 
             if imported > 0:
                 flash(f'Imported {imported} payroll records.', 'success')
+            if excluded_entries:
+                if imported == 0:
+                    flash(no_eligible_message(excluded_entries), 'danger')
+                else:
+                    for entry in excluded_entries[:10]:
+                        flash(f'Employee not included in this payroll month: {entry["reason"]}', 'warning')
+                    if len(excluded_entries) > 10:
+                        flash(f'... and {len(excluded_entries) - 10} more employee(s) left out.', 'warning')
             if errors:
                 for err in errors[:5]:
                     flash(err, 'warning')
@@ -1720,6 +2222,12 @@ def _current_advance(employee_id, company_id, period_start):
         PayrollItemAssignment.is_active.is_(True),
         PayrollItemAssignment.effective_date >= period_start,
         PayrollItemAssignment.effective_date <= month_end(period_start),
+        # Rows left with effective_date > end_date by the old writer are
+        # invalid in every month: never show or prefill them.
+        db.or_(
+            PayrollItemAssignment.end_date.is_(None),
+            PayrollItemAssignment.end_date >= PayrollItemAssignment.effective_date,
+        ),
     ).first()
     if row is None or row.fixed_amount is None:
         return Decimal('0')
@@ -1735,10 +2243,12 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
     company has no 'advance' row yet we create one from the standard template
     so the spreadsheet keeps working for a freshly migrated company.
 
-    An advance is a one-per-period deduction: any active assignment for this
-    employee/item dated on or after period_start is deactivated first, then
+    An advance is a one-per-period deduction: any active valid assignment for
+    this employee/item in the selected month is deactivated first, then
     re-created only if the new amount is positive. Deactivating (rather than
-    deleting) keeps the audit trail.
+    deleting) keeps the audit trail. The new row starts on period_start so it
+    belongs to the selected worksheet month only. Existing invalid rows
+    (effective_date > end_date) are never shown, replaced or changed.
     """
     from payroll_engine.catalog import seed_company_catalog
     from payroll_engine.models_payroll_elements import PayItemType, PayrollItemAssignment
@@ -1755,6 +2265,7 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
             return None
 
     # Retire this period's previous advance (soft delete -- keeps the trail).
+    # Invalid legacy rows (effective_date > end_date) are left untouched.
     PayrollItemAssignment.query.filter(
         PayrollItemAssignment.employee_id == employee_id,
         PayrollItemAssignment.company_id == company_id,
@@ -1762,6 +2273,10 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
         PayrollItemAssignment.is_active.is_(True),
         PayrollItemAssignment.effective_date >= period_start,
         PayrollItemAssignment.effective_date <= month_end(period_start),
+        db.or_(
+            PayrollItemAssignment.end_date.is_(None),
+            PayrollItemAssignment.end_date >= PayrollItemAssignment.effective_date,
+        ),
     ).update({'is_active': False}, synchronize_session=False)
 
     if advance is None or advance <= 0:
@@ -1773,7 +2288,7 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
         pay_item_type_id=item.id,
         fixed_amount=advance,
         tracking_mode='date_bounded',
-        effective_date=today,
+        effective_date=period_start,
         end_date=month_end(period_start),
         is_active=True,
         created_by=created_by,
@@ -1794,19 +2309,19 @@ def payroll_spreadsheet():
     from decimal import Decimal, InvalidOperation
 
     from payroll_engine.overtime import DEFAULT_MAX_HOURS_MONTH as MAX_OVERTIME_HOURS_MONTH
-    from payroll_engine.services.worksheet import parse_changes, save_inputs
+    from payroll_engine.services.worksheet import parse_changes, parse_period_start, save_inputs
     from payroll_engine.services.worksheet_review import lock_active_worksheet_run, refresh_open_review
 
     if request.method == 'POST':
         action = request.form.get('action', 'save')
+        today = date.today()
 
         try:
-            month_start, changes = parse_changes(request.form, _company_id())
+            month_start, changes = parse_changes(request.form, _company_id(), today=today)
         except ValueError as error:
             db.session.rollback()
             flash(str(error), 'danger')
             return render_template('worksheet_error.html'), 400
-        today = date.today()
         active_run = lock_active_worksheet_run(_company_id(), month_start)
         if active_run and active_run.status != 'review':
             flash('This payroll has already been submitted or completed. No worksheet changes were saved.', 'warning')
@@ -1887,23 +2402,25 @@ def payroll_spreadsheet():
             flash('Changes saved. Review calculations below.', 'success')
         else:
             flash(f'{len(changes)} employee records updated.', 'success')
+        if month_start != today.replace(day=1):
+            return redirect(url_for('payroll.payroll_spreadsheet', period_start=month_start.isoformat()))
         return redirect(url_for('payroll.payroll_spreadsheet'))
 
     # GET uses the same pure calculation that is frozen into a review.
-    from payroll_engine.services.worksheet_review import calculate_rows
+    from payroll_engine.services.start_date_eligibility import partition_employees
+    from payroll_engine.services.worksheet_review import calculate_rows, month_end
 
-    # Allow selecting a month via query parameter; default to current month.
-    period_start_param = request.args.get('period_start')
-    if period_start_param:
-        try:
-            month_start = date.fromisoformat(period_start_param)
-        except ValueError:
-            month_start = date.today().replace(day=1)
-    else:
-        month_start = date.today().replace(day=1)
+    # Allow selecting a month within the shared allowed range; fall back to current month.
+    today = date.today()
+    try:
+        month_start = parse_period_start(request.args.get('period_start'), today=today)
+    except ValueError:
+        month_start = today.replace(day=1)
     employees = Employee.query.filter_by(company_id=_company_id(), is_deleted=False).order_by(Employee.id).all()
     rows, review_error = [], None
+    excluded_employees = []
     if employees:
+        _eligible_employees, excluded_employees = partition_employees(employees, month_end(month_start))
         try:
             snapshots = calculate_rows(_company_id(), month_start)
         except ValueError as error:
@@ -1935,6 +2452,7 @@ def payroll_spreadsheet():
     return render_template(
         'payroll_spreadsheet.html',
         rows=rows,
+        excluded_employees=excluded_employees,
         period_start=month_start,
         total_gross=sum((row['gross'] for row in rows), Decimal('0')),
         total_tax=sum((row['tax'] for row in rows), Decimal('0')),
@@ -1948,16 +2466,14 @@ def payroll_spreadsheet():
 @login_required
 @role_required('owner', 'accountant')
 def worksheet_review():
+    from payroll_engine.services.worksheet import parse_period_start
     from payroll_engine.services.worksheet_review import create_review
 
-    period_start_str = request.form.get('period_start')
-    if not period_start_str:
-        flash('Missing period_start.', 'danger')
-        return render_template('worksheet_error.html'), 400
     try:
-        start = date.fromisoformat(period_start_str)
-    except ValueError:
-        flash('Invalid period_start format.', 'danger')
+        start = parse_period_start(request.form.get('period_start'), today=date.today())
+    except ValueError as error:
+        db.session.rollback()
+        flash(str(error), 'danger')
         return render_template('worksheet_error.html'), 400
     refresh_id = request.form.get('refresh_run_id')
     try:
@@ -2008,12 +2524,12 @@ def payroll_spreadsheet_autosave():
     from payroll_engine.services.worksheet import parse_changes
     from payroll_engine.services.worksheet_review import lock_active_worksheet_run, refresh_open_review
 
+    today = date.today()
     try:
-        month_start, changes = parse_changes(request.form, _company_id())
+        month_start, changes = parse_changes(request.form, _company_id(), today=today)
     except ValueError as error:
         db.session.rollback()
         return jsonify({'status': 'error', 'message': str(error)}), 400
-    today = date.today()
     saved = 0
     active_run = lock_active_worksheet_run(_company_id(), month_start)
     if active_run and active_run.status != 'review':
@@ -2329,47 +2845,106 @@ def disbursement_progress(run_id):
     )
 
 
+@payroll_bp.route('/payroll/<int:run_id>/retry-pdfs', methods=['POST'])
+@login_required
+@role_required('owner', 'accountant')
+def retry_pdf_batch(run_id):
+    """Retry background payslip generation for an approved run (issue #161).
+
+    The run keeps ONE active batch. Repeating this action reuses the same batch
+    and job rows; it can never enqueue duplicate jobs. Nothing is lost when
+    Redis is unavailable: the batch stays pending and can be retried later.
+    """
+    run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
+
+    if run.status not in ('completed', 'locked'):
+        flash('Payslip generation can only be retried for an approved run.', 'danger')
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+    from payroll_engine.tasks import enqueue_run_pdfs
+
+    dispatch = enqueue_run_pdfs(run, _company_id())
+    if dispatch.batch_id is None:
+        flash('All payslips for this run already have PDFs.', 'info')
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+    if dispatch.state == 'unavailable':
+        flash(
+            'Payslip generation is unavailable right now. Nothing was lost; retry again shortly.',
+            'warning',
+        )
+        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+    flash(f'Generating {dispatch.job_count} payslip(s) in the background.', 'success')
+    return redirect(
+        url_for(
+            'payroll.batch_pdf_status',
+            batch_id=dispatch.batch_id,
+            run_id=run.id,
+        )
+    )
+
+
 @payroll_bp.route('/payroll/<int:run_id>/retry-pdf/<int:payslip_id>', methods=['POST'])
 @login_required
 @role_required('owner', 'accountant')
 def retry_pdf(run_id, payslip_id):
     """Retry PDF generation for a single payslip.
 
-    Resets status to 'not_generated' and generates on-demand.
+    Resets status to 'not_generated' and generates on-demand only when the
+    queue state is safe (no pending batch, verified terminal job, or a
+    positively never-sent batch with a missing queue record). Serialized with
+    Retry/run downloads on the same per-run lock.
     """
-    run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
+    from payroll_engine.tasks import inline_regeneration_allowed, run_pdf_lock
 
-    if run.status != 'completed':
-        flash('Can only retry PDFs for completed runs.', 'danger')
+    cid = _company_id()
+    with run_pdf_lock(run_id):
+        db.session.expire_all()
+        run = PayrollRun.query.filter_by(id=run_id, company_id=cid).first_or_404()
+
+        if run.status != 'completed':
+            flash('Can only retry PDFs for completed runs.', 'danger')
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        payslip = Payslip.query.filter_by(company_id=cid, id=payslip_id, payroll_run_id=run.id).first_or_404()
+
+        if payslip.pdf_status == 'generated' and pdf_file_is_readable(payslip.pdf_file_path):
+            flash('This payslip already has a PDF. No need to retry.', 'info')
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        if not inline_regeneration_allowed(run):
+            if not run.pdf_pending:
+                run.pdf_pending = True
+                db.session.commit()
+            flash(
+                'Payslip generation is still pending or the queue state cannot be verified. '
+                'Nothing was lost; retry again shortly.',
+                'warning',
+            )
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        emp = payslip.employee
+        if not emp:
+            flash('Employee not found for this payslip.', 'danger')
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        # Reset status and generate on-demand
+        payslip.pdf_status = 'not_generated'
+        db.session.flush()
+
+        try:
+            _ensure_pdf(payslip, emp)
+            db.session.commit()
+            flash(f'PDF generated for {emp.name}.', 'success')
+        except Exception as e:
+            db.session.rollback()
+            import logging
+
+            logging.getLogger('payroll_engine').error('PDF retry failed for %s: %s', emp.name, e)
+            flash(f'PDF generation failed for {emp.name}: {e}', 'danger')
+
         return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
-
-    payslip = Payslip.query.filter_by(company_id=_company_id(), id=payslip_id, payroll_run_id=run.id).first_or_404()
-
-    if payslip.pdf_status == 'generated' and payslip.pdf_file_path and os.path.exists(payslip.pdf_file_path):
-        flash('This payslip already has a PDF. No need to retry.', 'info')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
-
-    emp = payslip.employee
-    if not emp:
-        flash('Employee not found for this payslip.', 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
-
-    # Reset status and generate on-demand
-    payslip.pdf_status = 'not_generated'
-    db.session.flush()
-
-    try:
-        _ensure_pdf(payslip, emp)
-        db.session.commit()
-        flash(f'PDF generated for {emp.name}.', 'success')
-    except Exception as e:
-        db.session.rollback()
-        import logging
-
-        logging.getLogger('payroll_engine').error('PDF retry failed for %s: %s', emp.name, e)
-        flash(f'PDF generation failed for {emp.name}: {e}', 'danger')
-
-    return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
 
 @payroll_bp.route('/payroll/register')
@@ -2600,86 +3175,209 @@ def export_payslips():
     )
 
 
+def _payslip_archive_name(payslip, used_names):
+    emp = payslip.employee
+    if emp:
+        arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
+    else:
+        arcname = f'payslip_{payslip.id}.pdf'
+    if arcname in used_names:
+        arcname = f'payslip_{payslip.id}_{arcname}'
+    used_names.add(arcname)
+    return arcname
+
+
+def _read_readable_pdf_bytes(path):
+    """Return validated PDF bytes for *path*, or None when missing/damaged."""
+    if not path:
+        return None
+    try:
+        if not os.path.isfile(path):
+            return None
+        with open(path, 'rb') as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    if not pdf_bytes_are_readable(data):
+        return None
+    return data
+
+
+def _build_complete_payslip_zip(payslips, run=None, batch_id=None):
+    """Return (zip_bytes_io, failures, regeneration_blocked).
+
+    Every byte written to the ZIP is re-validated as a structurally complete
+    PDF. Missing or unreadable files (for example after a restart with an
+    empty upload folder) are regenerated from the stored payslip snapshot only
+    when the run's queue state makes inline generation safe. If any payslip
+    cannot be produced or read, no partial ZIP is returned. When regeneration
+    is refused because the committed batch's queue state is active, missing,
+    unknown or unavailable, nothing is modified and regeneration_blocked is
+    True so callers leave the run pending.
+    """
+    from payroll_engine.tasks import inline_regeneration_allowed
+
+    payslips = list(payslips)
+    existing = [(payslip, _read_readable_pdf_bytes(payslip.pdf_file_path)) for payslip in payslips]
+    if any(data is None for _payslip, data in existing) and not inline_regeneration_allowed(run, batch_id=batch_id):
+        return None, [], True
+
+    entries = []
+    failures = []
+    used_names = set()
+    for payslip, data in existing:
+        emp = payslip.employee
+        if not emp:
+            payslip.pdf_status = 'failed'
+            failures.append((payslip, 'Employee not found for payslip'))
+            continue
+        try:
+            if data is None:
+                with db.session.begin_nested():
+                    pdf_path = _ensure_pdf(payslip, emp)
+                data = _read_readable_pdf_bytes(pdf_path)
+                if data is None:
+                    raise RuntimeError('Generated PDF file is missing or unreadable')
+            elif payslip.pdf_status != 'generated':
+                payslip.pdf_status = 'generated'
+            entries.append((_payslip_archive_name(payslip, used_names), data))
+        except Exception as exc:
+            payslip.pdf_status = 'failed'
+            failures.append((payslip, str(exc)[:500]))
+            continue
+
+    if failures or len(entries) != len(payslips):
+        if not failures:
+            failures.append((None, 'Not every payslip produced a PDF'))
+        return None, failures, False
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+        for arcname, data in entries:
+            zf.writestr(arcname, data)
+    buffer.seek(0)
+    return buffer, [], False
+
+
 @payroll_bp.route('/payroll/payslips/batch')
 @login_required
 @role_required('owner', 'accountant')
 def batch_payslips():
     """
     Download all payslips for the latest payroll run as a ZIP file.
-    Tries RQ background generation first; falls back to inline.
+    Tries RQ background generation first; falls back to inline. Serialized on
+    the per-run lock with Retry/other downloads that can start generation.
     """
-    from payroll_engine.tasks import enqueue_batch
+    from payroll_engine.tasks import enqueue_run_pdfs, run_pdf_lock
 
+    cid = _company_id()
     # Get the latest completed payroll run
-    run = (
-        PayrollRun.query.filter_by(company_id=_company_id(), status='completed')
-        .order_by(PayrollRun.created_at.desc())
-        .first()
-    )
+    run = PayrollRun.query.filter_by(company_id=cid, status='completed').order_by(PayrollRun.created_at.desc()).first()
 
     if not run:
         flash('No completed payroll run found.', 'warning')
         return redirect(url_for('payroll.payroll_runs'))
 
-    payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).all()
-    if not payslips:
-        flash('No payslips found for this run.', 'warning')
-        return redirect(url_for('payroll.payroll_runs'))
+    run_id = run.id
+    with run_pdf_lock(run_id):
+        db.session.expire_all()
+        run = PayrollRun.query.filter_by(id=run_id, company_id=cid).populate_existing().first_or_404()
 
-    uncached = sum(1 for ps in payslips if ps.pdf_status != 'generated')
+        payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=run.company_id).order_by(Payslip.id).all()
+        if not payslips:
+            flash('No payslips found for this run.', 'warning')
+            return redirect(url_for('payroll.payroll_runs'))
 
-    # Try RQ background generation for uncached PDFs
-    if uncached > 0:
-        result = enqueue_batch(run.id, _company_id())
-        if result is not None:
-            batch_id, enqueued = result
-            if enqueued > 0:
-                return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id))
-            # enqueued == 0 means all already cached, fall through to ZIP
+        # Status-only count: a missing file for a 'generated' payslip is a stale
+        # cache and is regenerated inline by the ZIP builder below when the queue
+        # state is safe, so a restart with an empty upload folder still returns
+        # the full ZIP directly.
+        uncached = sum(1 for ps in payslips if ps.pdf_status != 'generated')
 
-    # Inline fallback (RQ unavailable or all cached)
-    # CAP: 50 payslips max for inline generation in this route.
-    # Above this threshold, users must configure Redis for background generation.
-    # This prevents HTTP timeouts — 50 payslips × 28ms/PDF ≈ 1.4s (safe for gunicorn 120s timeout).
-    if uncached > INLINE_PDF_CAP_BATCH:
-        flash(
-            f'{uncached} of {len(payslips)} payslips need PDF generation. '
-            f'Download individual payslips to generate them, or configure Redis '
-            f'for background generation.',
-            'warning',
+        # Try the run's single recoverable RQ batch for uncached PDFs
+        if uncached > 0:
+            dispatch = enqueue_run_pdfs(run, cid)
+            if dispatch.state in ('enqueued', 'active') and dispatch.batch_id and dispatch.job_count > 0:
+                return redirect(url_for('payroll.batch_pdf_status', batch_id=dispatch.batch_id))
+            # unavailable/complete: fall through to the inline fallback
+
+        # Inline fallback (RQ unavailable or all cached)
+        # CAP: 50 payslips max for inline generation in this route.
+        # Above this threshold, users must configure Redis for background generation.
+        # This prevents HTTP timeouts — 50 payslips × 28ms/PDF ≈ 1.4s (safe for gunicorn 120s timeout).
+        if uncached > INLINE_PDF_CAP_BATCH:
+            flash(
+                f'{uncached} of {len(payslips)} payslips need PDF generation. '
+                f'Download individual payslips to generate them, or configure Redis '
+                f'for background generation.',
+                'warning',
+            )
+            return redirect(url_for('payroll.payroll_runs'))
+
+        zip_buffer, failures, blocked = _build_complete_payslip_zip(payslips, run=run)
+
+        if blocked:
+            db.session.rollback()
+            if not run.pdf_pending:
+                run.pdf_pending = True
+                db.session.commit()
+            flash(
+                'Payslip generation is still pending or the queue state cannot be verified. '
+                'No ZIP was downloaded; retry generation once the queue is reachable.',
+                'warning',
+            )
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        if failures:
+            from payroll_engine.tasks import _reconcile_run_batch, inline_regeneration_allowed
+
+            run.pdf_pending = True
+            if run.pdf_batch_id and inline_regeneration_allowed(run):
+                _reconcile_run_batch(run.pdf_batch_id, run.company_id)
+            else:
+                db.session.commit()
+            flash(
+                f'{len(failures)} of {len(payslips)} payslip PDF(s) could not be generated. '
+                f'No ZIP was downloaded; retry generation.',
+                'danger',
+            )
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        # Inline generation recovered the queued work; keep the pending banner
+        # only when some payslips still could not be generated (issue #161).
+        remaining = sum(1 for ps in payslips if not pdf_file_is_readable(ps.pdf_file_path))
+        if remaining:
+            run.pdf_pending = True
+            db.session.commit()
+            flash(
+                f'{remaining} of {len(payslips)} payslip PDF(s) are not readable. No ZIP was downloaded; retry generation.',
+                'danger',
+            )
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+        if run.pdf_batch_id:
+            from payroll_engine.tasks import _reconcile_run_batch, inline_regeneration_allowed
+
+            if inline_regeneration_allowed(run):
+                batch_id = run.pdf_batch_id
+                _reconcile_run_batch(batch_id, run.company_id)
+            else:
+                # The queue state is active/unverified: leave the committed batch
+                # pending and start no replacement work.
+                run.pdf_pending = True
+                db.session.commit()
+        else:
+            run.pdf_pending = False
+            db.session.commit()
+
+        company = db.session.get(Company, cid)
+        filename = f'payslips_{company.name.replace(" ", "_")}_{run.run_date.strftime("%Y%m")}.zip'
+
+        return send_file(
+            zip_buffer,
+            mimetype='application/zip',
+            as_attachment=True,
+            download_name=filename,
         )
-        return redirect(url_for('payroll.payroll_runs'))
-
-    zip_buffer = io.BytesIO()
-    skipped = 0
-    with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for ps in payslips:
-            emp = ps.employee
-            if not emp:
-                continue
-            try:
-                pdf_path = _ensure_pdf(ps, emp)
-            except Exception:
-                skipped += 1
-                continue
-            arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
-            zf.write(pdf_path, arcname)
-
-    db.session.commit()
-    zip_buffer.seek(0)
-
-    if skipped:
-        flash(f'{skipped} PDF(s) failed to generate and were excluded from the ZIP.', 'warning')
-
-    company = db.session.get(Company, _company_id())
-    filename = f'payslips_{company.name.replace(" ", "_")}_{run.run_date.strftime("%Y%m")}.zip'
-
-    return send_file(
-        zip_buffer,
-        mimetype='application/zip',
-        as_attachment=True,
-        download_name=filename,
-    )
 
 
 _DISPLAY_CENT = Decimal('0.01')
@@ -2869,6 +3567,16 @@ def payroll_review_workspace(run_id):
         errors['exceptions'] = str(e)
         can_approve = False  # Cannot approve if we can't verify issues
 
+    from payroll_engine.models import Employee
+    from payroll_engine.services.start_date_eligibility import partition_employees
+
+    excluded_employees = []
+    if run.status not in ('completed', 'locked'):
+        period_end = month_end(run.run_date or date.today())
+        _eligible_employees, excluded_employees = partition_employees(
+            Employee.query.filter_by(company_id=cid, is_deleted=False).all(),
+            period_end,
+        )
     worksheet_rows = []
     total_employer_cost = None
     if run.source == 'spreadsheet':
@@ -2904,6 +3612,7 @@ def payroll_review_workspace(run_id):
     return render_template(
         'payroll_review_workspace.html',
         worksheet_rows=worksheet_rows,
+        excluded_employees=excluded_employees,
         total_employer_cost=total_employer_cost,
         run=run,
         narrative=narrative,
@@ -2951,17 +3660,43 @@ def filing_workspace(run_id):
 def batch_pdf_status(batch_id):
     """Show PDF generation progress for a batch.
 
-    Returns HTML page with auto-refresh (polls itself every 2s).
-    Once all jobs are done, shows download link.
+    Returns HTML page with auto-refresh while the queue job is active.
+    Once every payslip is generated, shows download link; when the queue
+    reports failure/abandonment shows the existing Retry action.
     """
-    from payroll_engine.tasks import get_batch_jobs, get_batch_status
+    from payroll_engine.tasks import (
+        get_batch_jobs,
+        get_batch_queue_state_for_run,
+        get_batch_status,
+    )
 
-    status = get_batch_status(batch_id, company_id=_company_id())
-    jobs = get_batch_jobs(batch_id, company_id=_company_id())
+    cid = _company_id()
+    status = get_batch_status(batch_id, company_id=cid)
+    jobs = get_batch_jobs(batch_id, company_id=cid)
 
-    run_id = request.args.get('run_id', type=int)
+    requested_run_id = request.args.get('run_id', type=int)
+    run = None
+    if requested_run_id is not None:
+        run = PayrollRun.query.filter_by(id=requested_run_id, company_id=cid).first()
+    if run is None:
+        run = PayrollRun.query.filter_by(company_id=cid, pdf_batch_id=batch_id).first()
+    if run is None and jobs:
+        run = (
+            PayrollRun.query.join(Payslip, Payslip.payroll_run_id == PayrollRun.id)
+            .filter(PayrollRun.company_id == cid, Payslip.id.in_([j['payslip_id'] for j in jobs]))
+            .first()
+        )
+    run_id = run.id if run else None
 
-    all_done = status.get('queued', 0) == 0 and status.get('running', 0) == 0
+    total = status.get('total', 0)
+    generated = status.get('generated', 0)
+    failed = status.get('failed', 0)
+    queued = status.get('queued', 0)
+    running = status.get('running', 0)
+    all_done = total > 0 and generated == total and failed == 0 and queued == 0 and running == 0
+    queue_state = get_batch_queue_state_for_run(run, batch_id)
+    can_retry = bool(run_id and not all_done and queue_state in ('failed', 'finished', 'not_sent'))
+    auto_refresh = bool(not all_done and queue_state == 'active')
 
     return render_template(
         'batch_pdf_status.html',
@@ -2970,58 +3705,117 @@ def batch_pdf_status(batch_id):
         jobs=jobs,
         all_done=all_done,
         run_id=run_id,
+        queue_state=queue_state,
+        can_retry=can_retry,
+        auto_refresh=auto_refresh,
     )
 
 
 @payroll_bp.route('/payroll/batch-pdf/<batch_id>/download')
 @login_required
+@role_required('owner', 'accountant')
 def batch_pdf_download(batch_id):
-    """Download the ZIP for a completed batch.
+    """Download the complete ZIP for an approved payroll run's batch.
 
-    Assembles ZIP from all generated PDFs in the batch.
+    The ZIP always contains every payslip in the owning run, not only the
+    rows that needed a retry. Missing or unreadable PDFs (for example after a
+    restart with an empty upload folder) are regenerated from the stored
+    payslip snapshot only when the queue state is safe. Serialized on the same
+    per-run lock as Retry and other regeneration-capable downloads. If any
+    payslip cannot be produced, no partial ZIP is sent.
     """
-    from payroll_engine.tasks import get_batch_jobs
+    from payroll_engine.models import PayslipGenerationJob
+    from payroll_engine.tasks import _reconcile_run_batch, get_batch_jobs, inline_regeneration_allowed, run_pdf_lock
 
-    jobs = get_batch_jobs(batch_id, company_id=_company_id())
+    cid = _company_id()
+    jobs = get_batch_jobs(batch_id, company_id=cid)
     if not jobs:
         flash('Batch not found.', 'danger')
         return redirect(url_for('payroll.payroll_runs'))
 
-    # Only include successfully generated PDFs
-    generated_jobs = [j for j in jobs if j['status'] == 'generated']
-    if not generated_jobs:
-        flash('No PDFs were generated in this batch.', 'warning')
+    # Resolve the owning run through company-scoped payslip ids. After a
+    # completed run is reconciled `run.pdf_batch_id` is cleared, so the batch
+    # job rows are the durable link back to the run.
+    payslip_ids = [j['payslip_id'] for j in jobs]
+    batch_payslips = Payslip.query.filter(Payslip.company_id == cid, Payslip.id.in_(payslip_ids)).all()
+    run = PayrollRun.query.filter_by(company_id=cid, pdf_batch_id=batch_id).first()
+    if run is None:
+        run_ids = {ps.payroll_run_id for ps in batch_payslips}
+        if len(run_ids) == 1:
+            run = PayrollRun.query.filter_by(company_id=cid, id=next(iter(run_ids))).first()
+    if run is None:
+        flash('Batch not found.', 'danger')
         return redirect(url_for('payroll.payroll_runs'))
+    run_id = run.id
 
-    memory_file = io.BytesIO()
-    skipped = 0
-    with zipfile.ZipFile(memory_file, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for j in generated_jobs:
-            payslip = Payslip.query.filter_by(id=j['payslip_id'], company_id=_company_id()).first()
-            if not payslip or not payslip.pdf_file_path or not os.path.exists(payslip.pdf_file_path):
-                skipped += 1
-                continue
-            emp = payslip.employee
-            arcname = (
-                f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf' if emp else f'payslip_{payslip.id}.pdf'
+    with run_pdf_lock(run_id):
+        db.session.expire_all()
+        run = PayrollRun.query.filter_by(id=run_id, company_id=cid).populate_existing().first()
+        if run is None:
+            flash('Batch not found.', 'danger')
+            return redirect(url_for('payroll.payroll_runs'))
+
+        payslips = Payslip.query.filter_by(payroll_run_id=run.id, company_id=cid).order_by(Payslip.id).all()
+        if not payslips:
+            flash('No payslips found for this run.', 'warning')
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        zip_buffer, failures, blocked = _build_complete_payslip_zip(payslips, run=run, batch_id=batch_id)
+
+        if blocked:
+            if not run.pdf_pending:
+                run.pdf_pending = True
+                db.session.commit()
+            flash(
+                'Payslip generation is still pending or the queue state cannot be verified. '
+                'No ZIP was downloaded; retry generation once the queue is reachable.',
+                'warning',
             )
-            zf.write(payslip.pdf_file_path, arcname)
+            return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id, run_id=run.id))
 
-    memory_file.seek(0)
+        if failures:
+            for failed_payslip, message in failures:
+                if failed_payslip is None:
+                    continue
+                job = PayslipGenerationJob.query.filter_by(
+                    company_id=cid, batch_id=batch_id, payslip_id=failed_payslip.id
+                ).first()
+                if job is not None:
+                    job.status = 'failed'
+                    job.error_message = str(message)[:500]
+            run.pdf_pending = True
+            if run.pdf_batch_id == batch_id and inline_regeneration_allowed(run, batch_id=batch_id):
+                _reconcile_run_batch(batch_id, cid)
+            else:
+                db.session.commit()
+            flash(
+                f'{len(failures)} of {len(payslips)} payslip PDF(s) could not be generated. '
+                f'No ZIP was downloaded; retry generation.',
+                'danger',
+            )
+            if run.pdf_batch_id == batch_id:
+                return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id, run_id=run.id))
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
 
-    failed_count = sum(1 for j in jobs if j['status'] == 'failed')
-    if failed_count:
-        flash(f'{failed_count} PDF(s) failed to generate and were excluded from the ZIP.', 'warning')
-    if skipped:
-        flash(f'{skipped} PDF file(s) missing from disk.', 'warning')
+        if run.pdf_batch_id == batch_id:
+            if inline_regeneration_allowed(run, batch_id=batch_id):
+                _reconcile_run_batch(batch_id, cid)
+            else:
+                # The queue state is active/unverified: never mark the batch
+                # complete or start replacement work. All files in the ZIP were
+                # validated, so the complete document is still safe to return.
+                run.pdf_pending = True
+                db.session.commit()
+        else:
+            db.session.commit()
 
-    filename = f'payslips_batch_{batch_id[:8]}.zip'
-    return send_file(
-        memory_file,
-        mimetype='zip',
-        as_attachment=True,
-        download_name=filename,
-    )
+        filename = f'payslips_batch_{batch_id[:8]}.zip'
+        return send_file(
+            zip_buffer,
+            mimetype='application/zip',
+            as_attachment=True,
+            download_name=filename,
+        )
 
 
 @payroll_bp.route('/payroll/batch-pdf/<batch_id>/status.json')
@@ -3034,7 +3828,14 @@ def batch_pdf_status_json(batch_id):
     from payroll_engine.tasks import get_batch_status
 
     status = get_batch_status(batch_id, company_id=_company_id())
-    status['all_done'] = status.get('queued', 0) == 0 and status.get('running', 0) == 0
+    total = status.get('total', 0)
+    status['all_done'] = bool(
+        total > 0
+        and status.get('generated', 0) == total
+        and status.get('failed', 0) == 0
+        and status.get('queued', 0) == 0
+        and status.get('running', 0) == 0
+    )
     return jsonify(status)
 
 
@@ -3044,87 +3845,155 @@ def batch_pdf_status_json(batch_id):
 def download_all_payslips(run_id):
     """Download all payslips for a run as a ZIP file.
 
-    Tries RQ background generation first; falls back to inline.
+    Tries RQ background generation first; falls back to inline. Never sends a
+    partial ZIP: if any payslip PDF cannot be produced, the route refuses the
+    download and leaves the run pending for a retry. Serialized on the same
+    per-run lock as Retry and other regeneration-capable downloads.
     """
-    from payroll_engine.tasks import enqueue_batch
+    from payroll_engine.tasks import enqueue_run_pdfs, run_pdf_lock
 
-    run = PayrollRun.query.filter_by(id=run_id, company_id=_company_id()).first_or_404()
+    cid = _company_id()
+    with run_pdf_lock(run_id):
+        db.session.expire_all()
+        run = PayrollRun.query.filter_by(id=run_id, company_id=cid).populate_existing().first_or_404()
 
-    payslips = run.payslips
-    if not payslips:
-        flash('No payslips found for this run.', 'warning')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
+        payslips = run.payslips
+        if not payslips:
+            flash('No payslips found for this run.', 'warning')
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run_id))
 
-    uncached = sum(1 for p in payslips if p.pdf_status != 'generated')
+        # Status-only count: missing files for 'generated' payslips are
+        # regenerated inline by the ZIP builder below.
+        uncached = sum(1 for p in payslips if p.pdf_status != 'generated')
 
-    # Try RQ background generation for uncached PDFs
-    if uncached > 0:
-        result = enqueue_batch(run.id, _company_id())
-        if result is not None:
-            batch_id, enqueued = result
-            if enqueued > 0:
-                return redirect(url_for('payroll.batch_pdf_status', batch_id=batch_id, run_id=run_id))
-            # enqueued == 0 means all already cached, fall through to ZIP
+        # Try the run's single recoverable RQ batch for uncached PDFs
+        if uncached > 0:
+            dispatch = enqueue_run_pdfs(run, cid)
+            if dispatch.state in ('enqueued', 'active') and dispatch.batch_id and dispatch.job_count > 0:
+                return redirect(url_for('payroll.batch_pdf_status', batch_id=dispatch.batch_id, run_id=run_id))
+            # unavailable/complete: fall through to the inline fallback
 
-    # Inline fallback (RQ unavailable or all cached)
-    # CAP: 100 payslips max for inline generation in this route.
-    # Above this, we warn but still proceed (unlike batch_payslips which blocks at 50).
-    # 100 payslips × 28ms/PDF ≈ 2.8s — still within gunicorn timeout.
-    if uncached > INLINE_PDF_CAP_DOWNLOAD:
-        flash(
-            f'{uncached} of {len(payslips)} payslips need PDF generation. '
-            f'This may take a while. Consider configuring Redis for background generation.',
-            'warning',
+        # Inline fallback (RQ unavailable or all cached)
+        # CAP: 100 payslips max for inline generation in this route.
+        # Above this, we warn but still proceed (unlike batch_payslips which blocks at 50).
+        # 100 payslips × 28ms/PDF ≈ 2.8s — still within gunicorn timeout.
+        if uncached > INLINE_PDF_CAP_DOWNLOAD:
+            flash(
+                f'{uncached} of {len(payslips)} payslips need PDF generation. '
+                f'This may take a while. Consider configuring Redis for background generation.',
+                'warning',
+            )
+
+        zip_buffer, failures, blocked = _build_complete_payslip_zip(payslips, run=run)
+
+        if blocked:
+            if not run.pdf_pending:
+                run.pdf_pending = True
+                db.session.commit()
+            flash(
+                'Payslip generation is still pending or the queue state cannot be verified. '
+                'No ZIP was downloaded; retry generation once the queue is reachable.',
+                'warning',
+            )
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        if failures:
+            from payroll_engine.tasks import _reconcile_run_batch, inline_regeneration_allowed
+
+            run.pdf_pending = True
+            if run.pdf_batch_id and inline_regeneration_allowed(run):
+                _reconcile_run_batch(run.pdf_batch_id, run.company_id)
+            else:
+                db.session.commit()
+            flash(
+                f'{len(failures)} of {len(payslips)} payslip PDF(s) could not be generated. '
+                f'No ZIP was downloaded; retry generation.',
+                'danger',
+            )
+            if run.pdf_batch_id:
+                return redirect(url_for('payroll.batch_pdf_status', batch_id=run.pdf_batch_id, run_id=run.id))
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+
+        # Inline generation recovered the queued work; keep the pending banner
+        # only when some payslips still could not be generated (issue #161).
+        remaining = sum(1 for p in payslips if not pdf_file_is_readable(p.pdf_file_path))
+        if remaining:
+            run.pdf_pending = True
+            db.session.commit()
+            flash(
+                f'{remaining} of {len(payslips)} payslip PDF(s) are not readable. No ZIP was downloaded; retry generation.',
+                'danger',
+            )
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+        if run.pdf_batch_id:
+            from payroll_engine.tasks import _reconcile_run_batch, inline_regeneration_allowed
+
+            if inline_regeneration_allowed(run):
+                batch_id = run.pdf_batch_id
+                _reconcile_run_batch(batch_id, run.company_id)
+            else:
+                # The queue state is active/unverified: leave the committed batch
+                # pending and start no replacement work.
+                run.pdf_pending = True
+                db.session.commit()
+        else:
+            run.pdf_pending = False
+            db.session.commit()
+
+        return send_file(
+            zip_buffer,
+            mimetype='application/zip',
+            as_attachment=True,
+            download_name=f'payslips_run_{run_id}_{run.run_date}.zip',
         )
-
-    memory_file = io.BytesIO()
-    generated = 0
-    skipped = 0
-    with zipfile.ZipFile(memory_file, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for p in payslips:
-            emp = p.employee
-            if not emp:
-                continue
-            try:
-                pdf_path = _ensure_pdf(p, emp)
-                generated += 1
-            except Exception:
-                skipped += 1
-                continue
-            arcname = f'payslip_{emp.employee_id}_{emp.name.replace(" ", "_")}.pdf'
-            zf.write(pdf_path, arcname)
-
-    db.session.commit()
-    memory_file.seek(0)
-
-    if skipped:
-        flash(f'{skipped} PDF(s) failed to generate and were excluded from the ZIP.', 'warning')
-
-    return send_file(
-        memory_file, mimetype='zip', as_attachment=True, download_name=f'payslips_run_{run_id}_{run.run_date}.zip'
-    )
 
 
 @payroll_bp.route('/payslips/<int:payslip_id>/download')
 @login_required
 @role_required('owner', 'accountant')
 def download_payslip(payslip_id):
-    """Download a single payslip PDF. Generates on-demand if not yet cached."""
+    """Download a single payslip PDF. Generates on-demand if not yet cached,
+    only when the queue state makes inline generation safe, serialized on the
+    per-run lock with Retry and other regeneration-capable downloads."""
     from payroll_engine.shared import get_tenant_or_404 as _gt404
+    from payroll_engine.tasks import inline_regeneration_allowed, run_pdf_lock
 
+    cid = _company_id()
     payslip = _gt404(Payslip, payslip_id)
-    run = PayrollRun.query.filter_by(id=payslip.payroll_run_id, company_id=_company_id()).first()
+    run = PayrollRun.query.filter_by(id=payslip.payroll_run_id, company_id=cid).first()
     if not run:
         # Payslip is same-company-verified above; a missing parent means data corruption.
         abort(404)
-    try:
-        pdf_path = _ensure_pdf(payslip, payslip.employee)
-        db.session.commit()
-        return send_file(pdf_path, as_attachment=True, download_name=f'payslip_{payslip.id}.pdf')
-    except Exception as e:
-        db.session.rollback()
-        import logging
+    run_id = run.id
+    with run_pdf_lock(run_id):
+        db.session.expire_all()
+        run = PayrollRun.query.filter_by(id=run_id, company_id=cid).populate_existing().first()
+        if not run:
+            abort(404)
+        payslip = (
+            Payslip.query.filter_by(id=payslip.id, company_id=cid, payroll_run_id=run_id).populate_existing().first()
+        )
+        if not payslip:
+            abort(404)
+        already_ready = payslip.pdf_status == 'generated' and pdf_file_is_readable(payslip.pdf_file_path)
+        if not already_ready and not inline_regeneration_allowed(run):
+            if not run.pdf_pending:
+                run.pdf_pending = True
+                db.session.commit()
+            flash(
+                'Payslip generation is still pending or the queue state cannot be verified. '
+                'Nothing was lost; retry again shortly.',
+                'warning',
+            )
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+        try:
+            pdf_path = _ensure_pdf(payslip, payslip.employee)
+            db.session.commit()
+            return send_file(pdf_path, as_attachment=True, download_name=f'payslip_{payslip.id}.pdf')
+        except Exception as e:
+            db.session.rollback()
+            import logging
 
-        logging.getLogger('payroll_engine').error('PDF generation failed for payslip %s: %s', payslip_id, e)
-        flash(f'PDF generation failed: {e}', 'danger')
-        return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))
+            logging.getLogger('payroll_engine').error('PDF generation failed for payslip %s: %s', payslip_id, e)
+            flash(f'PDF generation failed: {e}', 'danger')
+            return redirect(url_for('payroll.payroll_run_detail', run_id=run.id))

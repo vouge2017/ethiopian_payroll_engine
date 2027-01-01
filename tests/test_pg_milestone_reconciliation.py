@@ -61,6 +61,9 @@ def test_fixed_month_reconciles_all_outputs(worksheet, monkeypatch):
             == 1
         )
 
+    from helpers import terminal_failed_queue
+
+    monkeypatch.setattr('payroll_engine.tasks._get_queue', lambda: terminal_failed_queue())
     pdf = client.get(f'/payslips/{row.id}/download')
     assert pdf.status_code == 200
     pdf_text = ' '.join(page.extract_text() for page in PdfReader(BytesIO(pdf.data)).pages)

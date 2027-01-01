@@ -1,4 +1,4 @@
-"""Validate and persist current-month worksheet inputs, without approval effects."""
+"""Validate and persist allowed-month worksheet inputs, without approval effects."""
 
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -10,16 +10,58 @@ from payroll_engine.models import Employee, SpreadsheetInput
 from payroll_engine.shared import create_audit_log
 
 OT_FIELDS = ('ot_day', 'ot_night', 'ot_holiday', 'ot_rest')
+MAX_PAST_MONTHS = 11
 
 
-def parse_changes(form, company_id):
-    period_start_str = form.get('period_start')
-    if not period_start_str:
-        raise ValueError('Missing period_start in form.')
+def _shift_month(first_of_month: date, months: int) -> date:
+    """Return the first day of the month shifted by ``months``."""
+    month_index = first_of_month.year * 12 + (first_of_month.month - 1) + months
+    year, month_zero = divmod(month_index, 12)
+    return date(year, month_zero + 1, 1)
+
+
+def parse_period_start(raw_value, *, today: date | None = None) -> date:
+    """Validate a worksheet ``period_start`` string.
+
+    Only the first day of a month in canonical ``YYYY-MM-01`` format is
+    accepted, from 11 months before the current month up to the current month
+    (inclusive). Future months, older months, and mid-month dates raise
+    ``ValueError``.
+    """
+    if not isinstance(raw_value, str):
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.')
+    cleaned = raw_value.strip()
+    if not cleaned:
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.')
     try:
-        period_start = date.fromisoformat(period_start_str)
+        period_start = date.fromisoformat(cleaned)
     except ValueError as err:
-        raise ValueError('Invalid period_start format.') from err
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.') from err
+    if period_start.isoformat() != cleaned:
+        raise ValueError('Select a valid payroll month (YYYY-MM-01). No changes were saved.')
+    current_month = (today or date.today()).replace(day=1)
+    earliest_month = _shift_month(current_month, -MAX_PAST_MONTHS)
+    if period_start.day != 1:
+        raise ValueError(
+            f'Payroll period must be the first day of a month (for example, {period_start.replace(day=1).isoformat()}). '
+            'No changes were saved.'
+        )
+    if period_start > current_month:
+        raise ValueError(
+            f'Future payroll months are not allowed (latest allowed is {current_month.isoformat()}). '
+            'No changes were saved.'
+        )
+    if period_start < earliest_month:
+        raise ValueError(
+            f'Payroll month {period_start.isoformat()} is too old. '
+            f'You can edit months from {earliest_month.isoformat()} through {current_month.isoformat()}. '
+            'No changes were saved.'
+        )
+    return period_start
+
+
+def parse_changes(form, company_id, *, today: date | None = None):
+    period_start = parse_period_start(form.get('period_start'), today=today)
     try:
         ids = [int(value) for value in form.getlist('emp_id')]
     except ValueError:
@@ -72,6 +114,58 @@ def parse_changes(form, company_id):
             )
         changes.append(values)
     return period_start, changes
+
+
+def list_invalid_advance_assignments(company_id):
+    """Read-only list of advance rows whose effective_date is after end_date.
+
+    These rows were written by the old worksheet advance writer for past
+    months. They are invalid in every month, must not be shown, prefilled or
+    altered, and are listed here so an operator can reconcile them manually.
+    No rows are changed, deactivated or deleted by this query.
+    """
+    from payroll_engine.models_payroll_elements import PayItemType, PayrollItemAssignment
+
+    rows = (
+        PayrollItemAssignment.query.join(PayItemType, PayrollItemAssignment.pay_item_type_id == PayItemType.id)
+        .filter(
+            PayrollItemAssignment.company_id == company_id,
+            PayItemType.company_id == company_id,
+            PayItemType.key == 'advance',
+            PayrollItemAssignment.effective_date.isnot(None),
+            PayrollItemAssignment.end_date.isnot(None),
+            PayrollItemAssignment.effective_date > PayrollItemAssignment.end_date,
+        )
+        .order_by(PayrollItemAssignment.id)
+        .all()
+    )
+    employee_ids = {row.employee_id for row in rows}
+    employees = (
+        {
+            employee.id: employee
+            for employee in Employee.query.filter(
+                Employee.company_id == company_id,
+                Employee.id.in_(employee_ids),
+            ).all()
+        }
+        if employee_ids
+        else {}
+    )
+    return [
+        {
+            'id': row.id,
+            'company_id': row.company_id,
+            'employee_id': row.employee_id,
+            'employee_code': employees[row.employee_id].employee_id if row.employee_id in employees else None,
+            'employee_name': employees[row.employee_id].name if row.employee_id in employees else None,
+            'pay_item_type_id': row.pay_item_type_id,
+            'fixed_amount': row.fixed_amount,
+            'effective_date': row.effective_date,
+            'end_date': row.end_date,
+            'is_active': row.is_active,
+        }
+        for row in rows
+    ]
 
 
 def save_inputs(company_id, user_id, period_start, change):

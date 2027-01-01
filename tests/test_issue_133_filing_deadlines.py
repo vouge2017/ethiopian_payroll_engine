@@ -315,8 +315,8 @@ def test_scheduled_check_deadlines_skips_non_override():
         patch('payroll_engine.scheduled.notify_deadline_approaching') as mock_notify,
         patch('payroll_engine.scheduled.get_upcoming_deadlines') as mock_upcoming,
         patch('payroll_engine.scheduled.get_company_deadlines') as mock_get_company,
-        patch('payroll_engine.db') as mock_db,
-        patch('payroll_engine.models.User'),
+        patch('payroll_engine.scheduled._get_company_owners') as mock_owners,
+        patch('payroll_engine.scheduled._claim_daily_reminder', return_value='claim-key'),
         patch('payroll_engine.models.PayrollRun') as mock_payrollrun,
         patch('payroll_engine.models.Company') as mock_company,
     ):
@@ -333,7 +333,7 @@ def test_scheduled_check_deadlines_skips_non_override():
         mock_chain.first.return_value = run
         mock_payrollrun.query.filter_by.return_value = mock_chain
         mock_chain.order_by.return_value = mock_chain
-        mock_db.session.query.return_value.join.return_value.filter.return_value.all.return_value = [owner]
+        mock_owners.return_value = [owner]
         mock_get_company.return_value = {'_reminder_days_before': 3, 'pension': {'label': 'Pension Remittance'}}
 
         # Phase 1: only statutory (non-override) deadlines → no push
@@ -359,6 +359,7 @@ def test_scheduled_check_deadlines_skips_non_override():
         _sched.check_deadlines_and_notify()
         assert mock_notify.call_count == 1
         assert mock_notify.call_args.kwargs['deadline_name'] == 'Pension Remittance'
+        assert mock_notify.call_args.kwargs['company_id'] == 1
 
 
 def test_inject_deadline_strip_skips_non_override():

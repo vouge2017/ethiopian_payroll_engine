@@ -832,6 +832,7 @@ def generate_report_xlsx(result: dict[str, Any]) -> bytes:
 
 
 @diff_bp.route('/', methods=['GET'])
+@login_required
 def upload_form():
     return render_template('diff/upload.html')
 
@@ -844,7 +845,10 @@ def compare():
     col_mapping = {}
     for key in request.form:
         if key.startswith('col_'):
-            idx = int(key.split('_')[1])
+            suffix = key[len('col_') :]
+            if not suffix.isdigit():
+                return render_template('diff/upload.html', error='Invalid column mapping.'), 400
+            idx = int(suffix)
             val = request.form[key]
             if val:
                 col_mapping[idx] = val
@@ -872,7 +876,7 @@ def compare():
 
         tb = traceback.format_exc()
         current_app.logger.error(f'Diff check failed: {e}\n{tb}')
-        return render_template('diff/upload.html', error=f'Diff check failed: {type(e).__name__}: {e}'), 500
+        return render_template('diff/upload.html', error='Diff check failed. Please check the file and try again.'), 500
 
     if result['status'] == 'error':
         return render_template('diff/upload.html', error=result['error']), 400

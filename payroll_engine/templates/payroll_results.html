@@ -9,6 +9,21 @@
         {% if run.disbursement_status == 'pending' %}Payment is still pending.{% endif %}
     </div>
     {% endif %}
+    {% if run.pdf_pending %}
+    <div class="alert alert-warning d-flex flex-wrap justify-content-between align-items-center gap-2" role="alert" id="pdf-pending-banner">
+        <div>
+            <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>
+            <strong>Payslips pending, retry.</strong>
+            The PDFs have not finished generating. Nothing was lost; retry generation.
+        </div>
+        <form method="POST" action="{{ url_for('payroll.retry_pdf_batch', run_id=run.id) }}" class="mb-0">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-sm btn-warning">
+                <i class="bi bi-arrow-repeat me-1"></i>Retry
+            </button>
+        </form>
+    </div>
+    {% endif %}
     {% if pending_paye_notice() %}
     <div class="alert alert-warning py-2 small">{{ pending_paye_notice_text }}</div>
     {% endif %}

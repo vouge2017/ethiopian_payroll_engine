@@ -1,7 +1,7 @@
 import os
 
 import click
-from flask_migrate import upgrade
+from flask_migrate import stamp
 
 from payroll_engine import create_app, db
 
@@ -9,10 +9,25 @@ app = create_app()
 
 @app.cli.command("init-db")
 def init_db():
-    """Initialize the database."""
+    """Initialize the database for local development.
+
+    Creates every table from the models and stamps Alembic at the migration
+    head. This is the SQLite-friendly setup path: the full migration history
+    uses ALTER TABLE / ADD CONSTRAINT statements SQLite cannot run, so
+    ``flask db upgrade`` is for PostgreSQL. Run ``flask db upgrade`` instead
+    when you develop against PostgreSQL.
+    """
     db.create_all()
-    upgrade()
-    print("Database initialized.")
+    stamp()
+    print("Database initialized (tables created, migrations stamped at head).")
+
+
+@app.cli.command("seed-tax-rules")
+def seed_tax_rules_cmd():
+    """Seed the initial 2025 tax rule (idempotent; payroll needs it)."""
+    from seed_tax_rules import seed
+
+    seed()
 
 @app.cli.command("seed-db")
 def seed_db():
@@ -30,7 +45,7 @@ def seed_db():
     db.session.commit()
 
     # Create admin user
-    admin = User(email="admin@demo.com", company_id=company.id, role="admin")
+    admin = User(email="admin@demo.com", company_id=company.id, role="owner")
     admin.set_password("password123")
     db.session.add(admin)
 

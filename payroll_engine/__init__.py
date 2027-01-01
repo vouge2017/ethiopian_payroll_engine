@@ -201,7 +201,7 @@ def create_app():
     # Bugfix 2026-08: previously only excluded .debug, so pytest runs got
     # Secure cookies which http-only test clients silently dropped —
     # killing every session-backed flow (flash, login) in the suite.
-    if not (app.debug or app.config.get('TESTING')):
+    if not (app.debug or app.config.get('TESTING') or env == 'development'):
         app.config['SESSION_COOKIE_SECURE'] = True
 
     # Session timeout: idle timeout (configurable, default30 min)
@@ -532,7 +532,11 @@ def create_app():
 
         Talisman(
             app,
-            force_https=True,
+            # Local development is served over plain HTTP (``flask run``);
+            # only production/staging traffic is forced onto HTTPS and gets
+            # Secure session cookies (Talisman forces those by default).
+            force_https=env != 'development',
+            session_cookie_secure=env != 'development',
             strict_transport_security=True,
             strict_transport_security_max_age=31536000,
             strict_transport_security_include_subdomains=True,
@@ -619,7 +623,6 @@ def create_app():
     from .diff_check import diff_bp
 
     app.register_blueprint(diff_bp, url_prefix='/diff')
-    csrf.exempt(diff_bp)
 
     # P0-E: Internal cron blueprint (authenticated by X-Cron-Secret).
     # Hit by Render Cron Job service on the schedule declared in
@@ -627,6 +630,7 @@ def create_app():
     from .cron_bp import cron_bp
 
     app.register_blueprint(cron_bp)
+    csrf.exempt(cron_bp)
 
     from .admin_bp import admin_bp, support_bp
 
@@ -802,6 +806,30 @@ def create_app():
         print(f'Totals: {counts}')
         if result['counts']['review'] or result['counts']['skipped_needs_review']:
             print('Records needing human review are listed above; they were NOT changed.')
+
+    @app.cli.command('list-invalid-advances')
+    @click.option('--company-id', type=int, required=True, help='Company whose invalid advance rows to list.')
+    def list_invalid_advances_cmd(company_id: int) -> None:
+        """Read-only listing of advance rows with effective_date after end_date (issue #211).
+
+        These rows were created by the old past-month worksheet writer. They
+        are never shown or changed by the worksheet; this command only reports
+        them for manual reconciliation and writes nothing.
+        """
+        from payroll_engine.services.worksheet import list_invalid_advance_assignments
+
+        rows = list_invalid_advance_assignments(company_id)
+        if not rows:
+            print(f'No invalid advance assignments for company {company_id}.')
+            return
+        print(f'Invalid advance assignments for company {company_id}: {len(rows)}')
+        for row in rows:
+            print(
+                f'  assignment {row["id"]} employee {row["employee_id"]}'
+                f' ({row["employee_code"] or "?"} {row["employee_name"] or "?"}):'
+                f' amount {row["fixed_amount"]} effective {row["effective_date"].isoformat()}'
+                f' end {row["end_date"].isoformat()} active={row["is_active"]}'
+            )
 
     # Push notification endpoints
     @app.route('/api/vapid-key')
@@ -993,7 +1021,13 @@ def create_app():
         if current_user.is_authenticated:
             # Legacy dashboard/billing/reporting still read the default company.
             # Keep their labels truthful until those data paths are migrated.
-            if request.blueprint not in ('payroll', 'portal', 'help', 'employees'):
+            # Accounts whose default company was removed only use the active
+            # membership on the company selector and its dashboard entry point.
+            active_blueprints = ('payroll', 'portal', 'help', 'employees', 'settings')
+            no_default_active_endpoints = {'main.companies_dashboard', 'main.index'}
+            if request.blueprint not in active_blueprints and not (
+                current_user.company_id is None and request.endpoint in no_default_active_endpoints
+            ):
                 return {'workspace_company': current_user.company, 'workspace_role': current_user.role}
             company_id = _company_id()
             if company_id is not None:

@@ -22,14 +22,28 @@ main = Blueprint('main', __name__)
 
 @main.before_request
 def require_company():
-    """Redirect users without a company to the setup page."""
+    """Route users without a default company to company selection or setup."""
     if not current_user.is_authenticated:
         return None  # Let Flask-Login handle it
-    if request.endpoint in ('main.setup_company', 'main.demo_mode', 'static', 'health', 'healthz', 'readyz'):
+    if request.endpoint in (
+        'main.setup_company',
+        'main.demo_mode',
+        'main.companies_dashboard',
+        'main.switch_company',
+        'static',
+        'health',
+        'healthz',
+        'readyz',
+    ):
         return None
-    if current_user.company_id is None:
-        return redirect(url_for('main.setup_company'))
-    return None
+    if current_user.company_id is not None:
+        return None
+    active_company_id = session.get('active_company_id')
+    if active_company_id is not None and current_user.can_access_company(active_company_id):
+        return None
+    if current_user.companies:
+        return redirect(url_for('main.companies_dashboard'))
+    return redirect(url_for('main.setup_company'))
 
 
 # --- Company Setup ---
@@ -210,9 +224,15 @@ def index():
     """Dashboard home."""
     company = current_user.company
     if company is None:
+        active_company_id = session.get('active_company_id')
+        if active_company_id is not None and current_user.can_access_company(active_company_id):
+            company = db.session.get(Company, active_company_id)
+    if company is None:
+        if current_user.companies:
+            return redirect(url_for('main.companies_dashboard'))
         flash('Company not found. Please contact support.', 'danger')
         return redirect(url_for('main.setup_company'))
-    if current_user.role == 'employee':
+    if current_user.get_role_for_company(company.id) == 'employee':
         return redirect(url_for('portal.employee_dashboard'))
     employee_count = Employee.query.filter_by(company_id=company.id, is_deleted=False).count()
 

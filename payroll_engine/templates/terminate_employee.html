@@ -9,6 +9,13 @@
                     <h5 class="mb-0"><i class="bi bi-person-dash me-2"></i>{{ _('terminate_employee') }}</h5>
                 </div>
                 <div class="card-body p-4">
+                    {% if not employee.start_date %}
+                    <div class="alert alert-warning">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        <strong>Hire date is required.</strong> This employee has no start date on file, so a settlement cannot be previewed or saved.
+                        <a href="{{ url_for('employees.edit_employee', emp_id=employee.id) }}">Edit employee to add hire date</a>.
+                    </div>
+                    {% endif %}
                     <!-- Employee Summary -->
                     <div class="alert alert-secondary">
                         <strong>{{ employee.name }}</strong> ({{ employee.employee_id }})<br>
@@ -19,6 +26,7 @@
                         {{ _('years_of_service') }}: {{ '%.1f'|format((today - start_date).days / 365.25) if start_date else 'Unknown' }}
                     </div>
 
+                    {% if employee.start_date %}
                     <!-- Severance Preview -->
                     <h6 class="mt-4 mb-3">{{ _('severance_preview') }}</h6>
                     <div class="table-responsive mb-4">
@@ -58,9 +66,17 @@
                         Severance: monthly salary &times; years of service, capped at 12 months.
                         Per Labor Proclamation 1156/2019, Articles 40-42.
                     </p>
+                    {% endif %}
 
                     <hr>
 
+                    {% if date_error %}
+                    <div class="alert alert-danger" data-testid="hire-date-after-end-date-error">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        <strong>Invalid dates.</strong> {{ date_error }}
+                        <a href="{{ url_for('employees.edit_employee', emp_id=employee.id) }}">Edit employee to update hire date</a>.
+                    </div>
+                    {% endif %}
                     {% if block_message %}
                     <div class="alert alert-danger" data-testid="settlement-finalize-blocked">
                         <i class="bi bi-slash-circle me-1"></i><strong>Not finalized.</strong> {{ block_message }}:
@@ -198,10 +214,10 @@
                         </div>
 
                         <div class="d-grid gap-2 d-md-flex">
-                            <button type="submit" name="action" value="preview" class="btn btn-outline-primary" formnovalidate data-testid="preview-settlement">
+                            <button type="submit" name="action" value="preview" class="btn btn-outline-primary" formnovalidate data-testid="preview-settlement" {% if not employee.start_date %}disabled{% endif %}>
                                 <i class="bi bi-eye me-1"></i>Preview settlement
                             </button>
-                            <button type="submit" name="action" value="terminate" class="btn btn-danger" data-confirm="Confirm termination? This action cannot be easily undone.">
+                            <button type="submit" name="action" value="terminate" class="btn btn-danger" data-confirm="Confirm termination? This action cannot be easily undone." {% if not employee.start_date %}disabled{% endif %}>
                                 <i class="bi bi-person-dash me-1"></i>{{ _('terminate_employee') }}
                             </button>
                             <a href="{{ url_for('employees.employee_detail', emp_id=employee.id) }}" class="btn btn-outline-secondary">{{ _('cancel') }}</a>

@@ -532,12 +532,9 @@ def test_issue_194_template_scripts_execute_in_node():
     node = shutil.which('node')
     assert node is not None, 'Node.js is required to execute the real template scripts for issue #194'
     result = subprocess.run(
-dependabot/npm_and_yarn/qa/source-map-js-1.3.0
-
         # Force the TAP reporter: Node 22+ defaults to the spec reporter when
         # output is not a TTY ("ℹ pass 3"), which broke the "# pass" assertions
         # below on newer CI runners. The TAP output is stable across versions.
-main
         [node, '--test', '--test-reporter=tap', str(NODE_TEST)],
         cwd=REPO_ROOT,
         capture_output=True,

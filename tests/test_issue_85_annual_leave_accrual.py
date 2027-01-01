@@ -289,7 +289,6 @@ def test_dated_rules_choose_the_accrual_year_not_today(app):
     _add_dated_leave_rule('synthetic-leave-2026', date(2026, 1, 1), annual_base=16)
     _add_dated_leave_rule('synthetic-leave-2027', date(2027, 1, 1), annual_base=25)
 
- dependabot/npm_and_yarn/qa/source-map-js-1.3.0
     # Resolve "today" explicitly to a 2026 reference date so wall-clock year
     # changes cannot silently change which dated rule this test exercises.
     assert TaxRule.get_active_rule(date(2026, 12, 31)).version_name == 'synthetic-leave-2026'
@@ -297,7 +296,6 @@ def test_dated_rules_choose_the_accrual_year_not_today(app):
     # The rule in force today (whichever calendar year the suite runs in) is
     # whichever dated rule has taken effect, never an older one.
     assert TaxRule.get_active_rule().version_name == f'synthetic-leave-{date.today().year}'
- main
 
     for year, expected in [(2024, 21), (2025, 21), (2026, 17)]:
         emp = _employee(company, 3, year=year)

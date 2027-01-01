@@ -1917,7 +1917,7 @@ def request_leave(emp_id):
             Leave.employee_id == emp.id,
             Leave.leave_type == leave_type,
             Leave.status == 'approved',
-            db.extract('year', Leave.start_date) == date.today().year,
+            db.extract('year', Leave.start_date) == start_date.year,
         )
         .scalar()
         or 0
@@ -1993,12 +1993,17 @@ def approve_leave(leave_id):
     leave.approved_by = current_user.id
     leave.approved_at = datetime.now(UTC).replace(tzinfo=None)
 
-    # Update leave balance
+    # Update leave balance for the year the leave was taken (start_date.year),
+    # not the year the approval happens to be recorded in. Approving a 2026
+    # leave in January 2027 must still hit the 2026 balance; otherwise the
+    # taken days land on the wrong year and a settlement reads the 2026
+    # balance as if the leave was never used.
+    leave_year = leave.start_date.year
     balance = LeaveBalance.query.filter_by(
         company_id=_company_id(),
         employee_id=leave.employee_id,
         leave_type=leave.leave_type,
-        year=date.today().year,
+        year=leave_year,
     ).first()
 
     if not balance:
@@ -2006,7 +2011,7 @@ def approve_leave(leave_id):
             company_id=_company_id(),
             employee_id=leave.employee_id,
             leave_type=leave.leave_type,
-            year=date.today().year,
+            year=leave_year,
         )
         db.session.add(balance)
 

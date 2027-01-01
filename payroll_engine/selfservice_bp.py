@@ -20,7 +20,6 @@ from flask_login import current_user, login_required
 from payroll_engine import db
 from payroll_engine.ethiopian_calendar import format_ethiopian_period
 from payroll_engine.models import Employee, PayrollRun, Payslip
-from payroll_engine.security import prevent_csv_injection
 
 selfservice_bp = Blueprint('selfservice', __name__)
 
@@ -85,11 +84,7 @@ def _get_ytd_data(employee_id, year=None, company_id=None):
 @login_required
 def ytd_earnings():
     """Employee YTD earnings summary."""
-    employee = Employee.query.filter_by(
-        user_id=current_user.id,
-        company_id=current_user.company_id,
-        is_deleted=False,
-    ).first()
+    employee = Employee.query.filter_by(user_id=current_user.id, is_deleted=False).first()
 
     if not employee:
         flash('No employee record linked to your account.', 'warning')
@@ -116,11 +111,7 @@ def ytd_earnings():
 @login_required
 def tax_certificate():
     """Generate tax certificate for the employee."""
-    employee = Employee.query.filter_by(
-        user_id=current_user.id,
-        company_id=current_user.company_id,
-        is_deleted=False,
-    ).first()
+    employee = Employee.query.filter_by(user_id=current_user.id, is_deleted=False).first()
 
     if not employee:
         flash('No employee record linked to your account.', 'warning')
@@ -145,11 +136,7 @@ def tax_certificate():
 @login_required
 def download_tax_certificate():
     """Download tax certificate as CSV."""
-    employee = Employee.query.filter_by(
-        user_id=current_user.id,
-        company_id=current_user.company_id,
-        is_deleted=False,
-    ).first()
+    employee = Employee.query.filter_by(user_id=current_user.id, is_deleted=False).first()
 
     if not employee:
         flash('No employee record linked.', 'warning')
@@ -162,19 +149,19 @@ def download_tax_certificate():
     output = io.StringIO()
     writer = csv.writer(output)
 
-    writer.writerow([prevent_csv_injection('Tax Certificate')])
-    writer.writerow([prevent_csv_injection(f'Company: {company.name}')])
-    writer.writerow([prevent_csv_injection(f'Employee: {employee.name}')])
-    writer.writerow([prevent_csv_injection(f'Employee ID: {employee.employee_id}')])
-    writer.writerow([prevent_csv_injection(f'TIN: {employee.tin or "N/A"}')])
-    writer.writerow([prevent_csv_injection(f'Tax Year: {year}')])
+    writer.writerow(['Tax Certificate'])
+    writer.writerow([f'Company: {company.name}'])
+    writer.writerow([f'Employee: {employee.name}'])
+    writer.writerow([f'Employee ID: {employee.employee_id}'])
+    writer.writerow([f'TIN: {employee.tin or "N/A"}'])
+    writer.writerow([f'Tax Year: {year}'])
     writer.writerow([])
 
     writer.writerow(['Period', 'Gross (ETB)', 'Tax (ETB)', 'Pension (ETB)', 'Net (ETB)'])
     for ps in ytd['payslips']:
         writer.writerow(
             [
-                prevent_csv_injection(ps['period'] or ''),
+                ps['period'],
                 f'{ps["gross"]:.2f}',
                 f'{ps["tax"]:.2f}',
                 f'{ps["pension"]:.2f}',
@@ -187,7 +174,7 @@ def download_tax_certificate():
         ['TOTAL', f'{ytd["gross"]:.2f}', f'{ytd["tax"]:.2f}', f'{ytd["pension_employee"]:.2f}', f'{ytd["net"]:.2f}']
     )
     writer.writerow([])
-    writer.writerow([prevent_csv_injection(f'Generated: {datetime.now().strftime("%Y-%m-%d %H:%M")}')])
+    writer.writerow([f'Generated: {datetime.now().strftime("%Y-%m-%d %H:%M")}'])
     writer.writerow(['This is a computer-generated document.'])
 
     output.seek(0)

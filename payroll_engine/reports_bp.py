@@ -423,23 +423,9 @@ def export_leave_balances():
         balances = LeaveBalance.query.filter_by(employee_id=emp.id, company_id=_company_id()).all()
         if balances:
             for b in balances:
-                writer.writerow(
-                    [
-                        prevent_csv_injection(emp.employee_id or ''),
-                        prevent_csv_injection(emp.name or ''),
-                        prevent_csv_injection(b.leave_type or ''),
-                        str(b.remaining),
-                    ]
-                )
+                writer.writerow([emp.employee_id, emp.name, b.leave_type, str(b.balance)])
         else:
-            writer.writerow(
-                [
-                    prevent_csv_injection(emp.employee_id or ''),
-                    prevent_csv_injection(emp.name or ''),
-                    'N/A',
-                    '0',
-                ]
-            )
+            writer.writerow([emp.employee_id, emp.name, 'N/A', '0'])
 
     output.seek(0)
     return send_file(

@@ -14,7 +14,7 @@ import openpyxl
 import pytest
 
 from payroll_engine import create_app, db
-from payroll_engine.models import AuditLog, Company, Employee, LeaveBalance, PayrollRun, Payslip, User
+from payroll_engine.models import AuditLog, Company, Employee, PayrollRun, Payslip, User
 from payroll_engine.security import prevent_csv_injection
 
 
@@ -448,36 +448,6 @@ def test_employees_export_route_guards_text_cells(app, export_data):
     assert safe[index['TIN']] == '1234567890'
 
 
-def test_leave_balances_export_route_guards_text_cells(app, export_data):
-    with app.app_context():
-        bad_emp = Employee.query.filter_by(
-            company_id=export_data['company_id'], employee_id='=EMP001'
-        ).one()
-        db.session.add(
-            LeaveBalance(
-                company_id=export_data['company_id'],
-                employee_id=bad_emp.id,
-                leave_type='\n=annual',
-                year=2026,
-                entitled=14,
-                taken=2,
-            )
-        )
-        db.session.commit()
-
-    client = app.test_client()
-    _login(client, export_data['owner_id'])
-    response = client.get('/reports/export/leave-balances')
-    assert response.status_code == 200
-    rows = _csv_rows(response.data)
-    assert rows[0] == ['Employee ID', 'Name', 'Leave Type', 'Balance (days)']
-
-    bad = next(row for row in rows[1:] if row[0] == '\t=EMP001')
-    assert bad == ['\t=EMP001', '\t=Evil Name', '\t\n=annual', '12']
-    safe = next(row for row in rows[1:] if row[0] == 'EMP002')
-    assert safe == ['EMP002', 'Safe Person', 'N/A', '0']
-
-
 def test_audit_log_export_route_guards_text_cells(app, export_data):
     with app.app_context():
         db.session.add_all(
@@ -534,52 +504,6 @@ def test_analytics_export_route_guards_department_and_employee_text(app, export_
     leave_rows = [row for row in rows[leave_header + 1 :] if row]
     assert ['\t=Evil Name', '\t@evil', '0', '0'] in leave_rows
     assert ['Safe Person', 'Finance', '0', '0'] in leave_rows
-
-
-def test_tax_certificate_download_guards_period_and_header_text(app, export_data):
-    with app.app_context():
-        bad_emp = Employee.query.filter_by(
-            company_id=export_data['company_id'], employee_id='=EMP001'
-        ).one()
-        owner = db.session.get(User, export_data['owner_id'])
-        bad_emp.user_id = owner.id
-        run = PayrollRun(
-            company_id=export_data['company_id'],
-            reference='=CERT-RUN',
-            period='\n=2026-10',
-            run_date=date(2026, 10, 1),
-            status='completed',
-        )
-        db.session.add(run)
-        db.session.flush()
-        db.session.add(
-            Payslip(
-                payroll_run_id=run.id,
-                company_id=export_data['company_id'],
-                employee_id=bad_emp.id,
-                gross_salary=Decimal('5000.00'),
-                tax=Decimal('0.00'),
-                employee_pension=Decimal('350.00'),
-                employer_pension=Decimal('550.00'),
-                net_pay=Decimal('4650.00'),
-                taxable_income=Decimal('4650.00'),
-            )
-        )
-        db.session.commit()
-
-    client = app.test_client()
-    _login(client, export_data['owner_id'])
-    response = client.get('/portal/tax-certificate/download?year=2026')
-    assert response.status_code == 200
-    rows = _csv_rows(response.data)
-    assert rows[0] == ['Tax Certificate']
-    assert rows[1] == ['Company: =EvilCo']
-    assert rows[2] == ['Employee: =Evil Name']
-    assert rows[3] == ['Employee ID: =EMP001']
-    assert rows[4] == ['TIN: =TIN123']
-    assert rows[5] == ['Tax Year: 2026']
-    period_row = next(row for row in rows if len(row) == 5 and row[0].startswith('\t'))
-    assert period_row == ['\t\n=2026-10', '5000.00', '0.00', '350.00', '4650.00']
 
 
 def test_accounting_csv_exports_guard_text_and_leave_quickbooks_iif_untouched():

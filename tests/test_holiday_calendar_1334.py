@@ -88,6 +88,26 @@ class TestGregorianMapping:
         assert _by_name(2025)['Finding of the True Cross'] == date(2025, 9, 27)
         assert _by_name(2026)['Finding of the True Cross'] == date(2026, 9, 27)
 
+    def test_timket_is_jan20_in_gregorian_leap_years(self):
+        # Tir 11 (Timket) is Jan 19, or Jan 20 when the Gregorian February
+        # leap day has not yet occurred in that alignment (2024, 2028, ...).
+        for year in (2024, 2028, 2032, 2036):
+            assert _by_name(year)['Epiphany'] == date(year, 1, 20), year
+        for year in (2025, 2026, 2027, 2029, 2030):
+            assert _by_name(year)['Epiphany'] == date(year, 1, 19), year
+
+    def test_genna_stays_on_jan7_every_year(self):
+        # The church keeps Gena on Tahsas 28 (instead of 29) after an
+        # Ethiopian leap year, so Jan 7 is the rule in every year.
+        for year in (2024, 2025, 2026, 2027, 2028, 2032):
+            assert _by_name(year)['Ethiopian Christmas'] == date(year, 1, 7), year
+
+    def test_september_new_year_rule_holds_beyond_2027(self):
+        # 1 Meskerem = Sep 11, or Sep 12 when the next Gregorian year is leap.
+        for year in range(2028, 2041):
+            expected = date(year, 9, 12) if is_gregorian_leap(year + 1) else date(year, 9, 11)
+            assert _by_name(year)['Enkutatash (New Year)'] == expected, year
+
     def test_good_friday_is_two_days_before_easter(self):
         for year in BASE_YEARS:
             by = _by_name(year)

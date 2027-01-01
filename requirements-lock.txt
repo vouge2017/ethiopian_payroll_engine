@@ -7,13 +7,13 @@ Flask-Limiter==4.1.1
 Flask-Talisman==1.1.0
 SQLAlchemy==2.0.51
 SQLAlchemy-Utils==0.42.1
-cryptography==49.0.0
+cryptography==50.0.0
 email-validator==2.3.0
 openpyxl==3.1.5
 reportlab==5.0.0
 gunicorn==26.0.0
 psycopg2-binary==2.9.12
-Authlib==1.7.2
+Authlib==1.9.1
 httpx==0.28.1
 pyotp==2.10.0
 qrcode==8.2

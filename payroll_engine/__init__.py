@@ -784,6 +784,30 @@ def create_app():
         if result['counts']['review'] or result['counts']['skipped_needs_review']:
             print('Records needing human review are listed above; they were NOT changed.')
 
+    @app.cli.command('list-invalid-advances')
+    @click.option('--company-id', type=int, required=True, help='Company whose invalid advance rows to list.')
+    def list_invalid_advances_cmd(company_id: int) -> None:
+        """Read-only listing of advance rows with effective_date after end_date (issue #211).
+
+        These rows were created by the old past-month worksheet writer. They
+        are never shown or changed by the worksheet; this command only reports
+        them for manual reconciliation and writes nothing.
+        """
+        from payroll_engine.services.worksheet import list_invalid_advance_assignments
+
+        rows = list_invalid_advance_assignments(company_id)
+        if not rows:
+            print(f'No invalid advance assignments for company {company_id}.')
+            return
+        print(f'Invalid advance assignments for company {company_id}: {len(rows)}')
+        for row in rows:
+            print(
+                f'  assignment {row["id"]} employee {row["employee_id"]}'
+                f' ({row["employee_code"] or "?"} {row["employee_name"] or "?"}):'
+                f' amount {row["fixed_amount"]} effective {row["effective_date"].isoformat()}'
+                f' end {row["end_date"].isoformat()} active={row["is_active"]}'
+            )
+
     # Push notification endpoints
     @app.route('/api/vapid-key')
     def vapid_key():

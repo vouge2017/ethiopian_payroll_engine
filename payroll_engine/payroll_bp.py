@@ -2222,6 +2222,12 @@ def _current_advance(employee_id, company_id, period_start):
         PayrollItemAssignment.is_active.is_(True),
         PayrollItemAssignment.effective_date >= period_start,
         PayrollItemAssignment.effective_date <= month_end(period_start),
+        # Rows left with effective_date > end_date by the old writer are
+        # invalid in every month: never show or prefill them.
+        db.or_(
+            PayrollItemAssignment.end_date.is_(None),
+            PayrollItemAssignment.end_date >= PayrollItemAssignment.effective_date,
+        ),
     ).first()
     if row is None or row.fixed_amount is None:
         return Decimal('0')
@@ -2237,10 +2243,12 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
     company has no 'advance' row yet we create one from the standard template
     so the spreadsheet keeps working for a freshly migrated company.
 
-    An advance is a one-per-period deduction: any active assignment for this
-    employee/item dated on or after period_start is deactivated first, then
+    An advance is a one-per-period deduction: any active valid assignment for
+    this employee/item in the selected month is deactivated first, then
     re-created only if the new amount is positive. Deactivating (rather than
-    deleting) keeps the audit trail.
+    deleting) keeps the audit trail. The new row starts on period_start so it
+    belongs to the selected worksheet month only. Existing invalid rows
+    (effective_date > end_date) are never shown, replaced or changed.
     """
     from payroll_engine.catalog import seed_company_catalog
     from payroll_engine.models_payroll_elements import PayItemType, PayrollItemAssignment
@@ -2257,6 +2265,7 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
             return None
 
     # Retire this period's previous advance (soft delete -- keeps the trail).
+    # Invalid legacy rows (effective_date > end_date) are left untouched.
     PayrollItemAssignment.query.filter(
         PayrollItemAssignment.employee_id == employee_id,
         PayrollItemAssignment.company_id == company_id,
@@ -2264,6 +2273,10 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
         PayrollItemAssignment.is_active.is_(True),
         PayrollItemAssignment.effective_date >= period_start,
         PayrollItemAssignment.effective_date <= month_end(period_start),
+        db.or_(
+            PayrollItemAssignment.end_date.is_(None),
+            PayrollItemAssignment.end_date >= PayrollItemAssignment.effective_date,
+        ),
     ).update({'is_active': False}, synchronize_session=False)
 
     if advance is None or advance <= 0:
@@ -2275,7 +2288,7 @@ def set_advance_assignment(employee_id, company_id, advance, period_start, today
         pay_item_type_id=item.id,
         fixed_amount=advance,
         tracking_mode='date_bounded',
-        effective_date=today,
+        effective_date=period_start,
         end_date=month_end(period_start),
         is_active=True,
         created_by=created_by,

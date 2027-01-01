@@ -361,7 +361,7 @@
             {% for entry in unlock_history %}
             <div class="list-group-item">
                 <div class="d-flex flex-wrap justify-content-between gap-2">
-                    <span>{{ eth_date(entry.timestamp) }} {{ entry.timestamp.strftime('%H:%M') }}</span>
+                    <span>{{ eth_date(entry.timestamp|eat_datetime) }} {{ entry.timestamp|eat_time }}</span>
                     <span class="text-muted">
                         {% if entry.user %}
                             {% if entry.user.phone %}+251 {{ entry.user.phone }}{% elif entry.user.email %}{{ entry.user.email }}{% else %}User #{{ entry.user_id }}{% endif %}

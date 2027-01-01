@@ -278,12 +278,12 @@
                             {% endif %}
                             <div class="mb-3">
                                 <small class="text-muted">Settlement Created</small>
-                                <div>{{ eth_date(settlement.created_at) }} {{ settlement.created_at|eat_time }}</div>
+                                <div>{{ eth_date(settlement.created_at|eat_datetime) }} {{ settlement.created_at|eat_time }}</div>
                             </div>
                             {% if settlement.paid_at %}
                             <div class="mb-3">
                                 <small class="text-muted">Paid On</small>
-                                <div class="text-success fw-bold">{{ eth_date(settlement.paid_at) }}</div>
+                                <div class="text-success fw-bold">{{ eth_date(settlement.paid_at|eat_datetime) }} {{ settlement.paid_at|eat_time }}</div>
                             </div>
                             {% else %}
                             <div class="alert alert-warning mb-0">

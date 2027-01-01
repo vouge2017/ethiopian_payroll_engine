@@ -451,12 +451,14 @@ def export_audit_log():
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(['Timestamp', 'User ID', 'Action', 'Details'])
+    from payroll_engine.eat_display import format_eat_stamp
+
+    writer.writerow(['Timestamp (EAT)', 'User ID', 'Action', 'Details'])
 
     for log in logs:
         writer.writerow(
             [
-                log.timestamp.isoformat() if log.timestamp else '',
+                format_eat_stamp(log.timestamp),
                 log.user_id,
                 log.action,
                 str(log.details) if log.details else '',

@@ -335,25 +335,20 @@ def create_app():
 
         return generate_calculation_flow(result)
 
-    # Template filter: convert UTC datetime to Africa/Addis_Ababa (+3, no DST),
-    # labelled 'EAT', e.g. '18:38 EAT'. Storage stays UTC.
+    # Template filters: show UTC instants in Ethiopian time (Africa/Addis_Ababa,
+    # +3, no DST), e.g. '18:38 EAT'. Storage stays UTC. Templates pass
+    # timestamps through `eat_datetime` into `eth_date` so the Gregorian and
+    # Ethiopian dates come from the same EAT value as the time (a 22:30 UTC
+    # timestamp is the next day in EAT).
+    from payroll_engine.eat_display import format_eat_time, to_eat
+
+    @app.template_filter('eat_datetime')
+    def eat_datetime_filter(d):
+        return to_eat(d)
+
     @app.template_filter('eat_time')
     def eat_time_filter(d):
-        if not d:
-            return ''
-        from zoneinfo import ZoneInfo
-
-        if isinstance(d, str):
-            from datetime import datetime as dt
-
-            try:
-                d = dt.strptime(d[:19], '%Y-%m-%d %H:%M:%S')
-            except (ValueError, IndexError):
-                return d
-        if d.tzinfo is None:
-            d = d.replace(tzinfo=UTC)
-        eat = d.astimezone(ZoneInfo('Africa/Addis_Ababa'))
-        return eat.strftime('%H:%M EAT')
+        return format_eat_time(d)
 
     @app.before_request
     def set_request_id():

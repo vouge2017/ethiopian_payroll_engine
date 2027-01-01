@@ -116,6 +116,58 @@ def parse_changes(form, company_id, *, today: date | None = None):
     return period_start, changes
 
 
+def list_invalid_advance_assignments(company_id):
+    """Read-only list of advance rows whose effective_date is after end_date.
+
+    These rows were written by the old worksheet advance writer for past
+    months. They are invalid in every month, must not be shown, prefilled or
+    altered, and are listed here so an operator can reconcile them manually.
+    No rows are changed, deactivated or deleted by this query.
+    """
+    from payroll_engine.models_payroll_elements import PayItemType, PayrollItemAssignment
+
+    rows = (
+        PayrollItemAssignment.query.join(PayItemType, PayrollItemAssignment.pay_item_type_id == PayItemType.id)
+        .filter(
+            PayrollItemAssignment.company_id == company_id,
+            PayItemType.company_id == company_id,
+            PayItemType.key == 'advance',
+            PayrollItemAssignment.effective_date.isnot(None),
+            PayrollItemAssignment.end_date.isnot(None),
+            PayrollItemAssignment.effective_date > PayrollItemAssignment.end_date,
+        )
+        .order_by(PayrollItemAssignment.id)
+        .all()
+    )
+    employee_ids = {row.employee_id for row in rows}
+    employees = (
+        {
+            employee.id: employee
+            for employee in Employee.query.filter(
+                Employee.company_id == company_id,
+                Employee.id.in_(employee_ids),
+            ).all()
+        }
+        if employee_ids
+        else {}
+    )
+    return [
+        {
+            'id': row.id,
+            'company_id': row.company_id,
+            'employee_id': row.employee_id,
+            'employee_code': employees[row.employee_id].employee_id if row.employee_id in employees else None,
+            'employee_name': employees[row.employee_id].name if row.employee_id in employees else None,
+            'pay_item_type_id': row.pay_item_type_id,
+            'fixed_amount': row.fixed_amount,
+            'effective_date': row.effective_date,
+            'end_date': row.end_date,
+            'is_active': row.is_active,
+        }
+        for row in rows
+    ]
+
+
 def save_inputs(company_id, user_id, period_start, change):
     row = SpreadsheetInput.query.filter_by(
         company_id=company_id, employee_id=change['emp_id'], period_start=period_start

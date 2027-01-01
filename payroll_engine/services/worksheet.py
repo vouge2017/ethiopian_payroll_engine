@@ -130,6 +130,7 @@ def list_invalid_advance_assignments(company_id):
         PayrollItemAssignment.query.join(PayItemType, PayrollItemAssignment.pay_item_type_id == PayItemType.id)
         .filter(
             PayrollItemAssignment.company_id == company_id,
+            PayItemType.company_id == company_id,
             PayItemType.key == 'advance',
             PayrollItemAssignment.effective_date.isnot(None),
             PayrollItemAssignment.end_date.isnot(None),

@@ -3,6 +3,7 @@
 Extracted from employees_bp.py to separate business logic from HTTP handling.
 """
 
+from datetime import date
 from datetime import datetime as dt
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -17,6 +18,7 @@ from payroll_engine.services.salary_changes import (
 )
 
 NEW_HIRE_REASON = 'new_hire'
+MIN_HIRE_DATE = date(1950, 1, 1)
 
 
 class EmployeeResult:
@@ -91,6 +93,8 @@ def parse_employee_form(form_data):
             start_date = dt.strptime(start_date_str, '%Y-%m-%d').date()
         except ValueError:
             return None, 'Invalid date format. Use YYYY-MM-DD.'
+        if start_date < MIN_HIRE_DATE:
+            return None, f'Hire date must be on or after {MIN_HIRE_DATE.isoformat()}.'
 
     if not name:
         return None, 'Employee name is required.'

@@ -25,16 +25,51 @@ pip install -r requirements-lock.txt
 export DATABASE_URL="sqlite:///app.db"
 export SECRET_KEY="dev-change-in-production"
 export DB_ENCRYPTION_KEY="dev-key-not-secure"
+export FLASK_APP=run.py
 
 # 4. Initialize database
-flask db upgrade
+# SQLite (local development): create the tables and stamp the migration head.
+# Use `flask db upgrade` instead when DATABASE_URL points at PostgreSQL; several
+# migrations use ALTER TABLE forms that SQLite cannot run.
+flask init-db
 
-# 5. Run
+# 5. Seed the 2025 tax rule (required before any payroll calculation)
+flask seed-tax-rules
+
+# 6. Seed the national holiday calendar (current year and next)
+flask seed-holidays
+
+# 7. Optional: load demo data (company + owner login admin@demo.com / password123)
+flask seed-db
+
+# 8. Run
 flask run
 # → http://localhost:5000
 ```
 
 Open `http://localhost:5000`, create an account, and start adding employees.
+
+## Year rollover
+
+Nothing in the code is tied to a particular year; these are the only yearly
+tasks:
+
+- **Holidays** — run `flask seed-holidays` once a year to add the coming
+  year's national holidays. The dates are computed from the calendar rules,
+  not a fixed table: Enkutatash is 11 Sep or 12 Sep (in 2027, before the 2028
+  leap year), Meskel follows 16 days later, Timket is 19 Jan or 20 Jan in
+  Gregorian leap years, Genna is always 7 Jan, and Orthodox Easter comes from
+  the Julian computus. Lunar holidays (Mawlid, Eid al-Fitr, Eid al-Adha) are
+  not guessed; record each announced date with `add_national_holiday()`.
+- **Tax and leave rules** — dated rule versions. Payroll and leave accrual
+  use the rule effective on the date being calculated, so a new proclamation
+  is added as a new rule with its own effective date and old payrolls keep
+  the rule they ran under. The 2025 rule (Proclamation 1395/2025) stays
+  active until a newer one is seeded.
+- **Leave balances** — annual entitlement is accrued on first use for the
+  year requested (seniority and rule taken at 31 December of that year), and
+  approved leave is always booked to the leave's own year, so a new calendar
+  year needs no manual rollover.
 
 ## Features
 
@@ -90,8 +125,9 @@ Required environment variables in the Render dashboard:
 pip install -r requirements-lock.txt -r requirements-test.txt
 
 # Run the full suite in isolated subprocesses (native PostgreSQL cases skip
-# without TEST_DATABASE_URL)
+# without TEST_DATABASE_URL). --jobs N runs N test files at a time.
 python run_tests.py --continue
+python run_tests.py --continue --jobs 4
 
 # Run with coverage
 python -m pytest --cov=payroll_engine

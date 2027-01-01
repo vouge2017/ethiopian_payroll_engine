@@ -21,7 +21,7 @@ def upload(employee_id='FOREIGN', name='Foreign private name'):
 def test_private_diff_routes_require_login(worksheet):
     app, _client, _ids, _engine, _cfg = worksheet
     anonymous = app.test_client()
-    assert anonymous.get('/diff/').status_code == 200
+    assert anonymous.get('/diff/').status_code == 302
     assert anonymous.post('/diff/compare', data=upload()).status_code == 302
     assert anonymous.get('/diff/download/private').status_code == 302
 

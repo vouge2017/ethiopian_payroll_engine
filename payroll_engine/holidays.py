@@ -15,7 +15,7 @@ Gazette No. 55, 14 August 2024). Structure:
   Art. 6  religious holidays — institutions closed, salaried:
             17 Meskerem (Meskel)          -> Sep 27/28 GC
             29 Tahsas   (Gena, Christmas) -> Jan 7 GC
-            11 Ter      (Timket, Epiphany)-> Jan 19 GC
+            11 Ter      (Timket, Epiphany)-> Jan 19 GC (Jan 20 in leap years)
             Good Friday and Easter (movable, computed),
             Mawlid, Eid al-Fitr, Eid al-Adha (lunar, see below).
   Art. 7  public holidays are paid days.
@@ -29,9 +29,13 @@ Gregorian mapping notes:
     is a leap year, when it falls on Sep 12 (e.g. 2027, before 2028);
     17 Meskerem follows the same shift (Sep 27 / Sep 28). Verified for 2027
     by timeanddate.com, officeholidays.com and clockit.io (all Sep 12/Sep 28).
-  * 29 Tahsas (Jan 7) and 11 Ter (Jan 19) are constant for the seeded window
-    (2025-2027); before extending the window past it, re-check the next
-    years against official announcements.
+  * 29 Tahsas (Gena) is kept on Jan 7 every Gregorian year: in the year
+    after an Ethiopian leap year the church keeps it on Tahsas 28 instead of
+    Tahsas 29 so that it does not drift (e.g. 2024, 2028).
+  * 11 Ter (Timket) is fixed to Tir 11, which is Jan 19 GC, or Jan 20 GC in
+    a Gregorian leap year (2024, 2028, 2032, ...) — computed by _timket().
+    Before relying on any date past the verified window, re-check it against
+    official announcements.
 
 Movable feasts:
   * Orthodox Good Friday and Easter follow the Julian computus and are
@@ -85,6 +89,17 @@ def _enkutatash(year: int) -> date:
     return date(year, 9, 11)
 
 
+def _timket(year: int) -> date:
+    """11 Ter (Timket) in Gregorian terms: Tir 11 is Jan 20 in leap years.
+
+    The Ethiopian leap day falls in Pagume (September), so the Gregorian
+    leap day (February) shifts Tir 11 to Jan 20 in 2024, 2028, 2032, ...
+    """
+    if is_gregorian_leap(year):
+        return date(year, 1, 20)
+    return date(year, 1, 19)
+
+
 def national_holidays(year: int) -> list[dict]:
     """Proc. 1334/2024 closed, salaried national holidays for a Gregorian year."""
     easter = orthodox_easter(year)
@@ -98,7 +113,7 @@ def national_holidays(year: int) -> list[dict]:
         {
             'name': 'Epiphany',
             'name_am': 'ጥምቀት',
-            'date': date(year, 1, 19),
+            'date': _timket(year),
             'description': 'Timket, 11 Ter — Public Holidays Proc. 1334/2024 Art. 6',
         },
         {

@@ -201,7 +201,7 @@ def create_app():
     # Bugfix 2026-08: previously only excluded .debug, so pytest runs got
     # Secure cookies which http-only test clients silently dropped —
     # killing every session-backed flow (flash, login) in the suite.
-    if not (app.debug or app.config.get('TESTING')):
+    if not (app.debug or app.config.get('TESTING') or env == 'development'):
         app.config['SESSION_COOKIE_SECURE'] = True
 
     # Session timeout: idle timeout (configurable, default30 min)
@@ -512,7 +512,11 @@ def create_app():
 
         Talisman(
             app,
-            force_https=True,
+            # Local development is served over plain HTTP (``flask run``);
+            # only production/staging traffic is forced onto HTTPS and gets
+            # Secure session cookies (Talisman forces those by default).
+            force_https=env != 'development',
+            session_cookie_secure=env != 'development',
             strict_transport_security=True,
             strict_transport_security_max_age=31536000,
             strict_transport_security_include_subdomains=True,
@@ -599,7 +603,6 @@ def create_app():
     from .diff_check import diff_bp
 
     app.register_blueprint(diff_bp, url_prefix='/diff')
-    csrf.exempt(diff_bp)
 
     # P0-E: Internal cron blueprint (authenticated by X-Cron-Secret).
     # Hit by Render Cron Job service on the schedule declared in

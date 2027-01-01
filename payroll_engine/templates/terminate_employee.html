@@ -70,6 +70,13 @@
 
                     <hr>
 
+                    {% if date_error %}
+                    <div class="alert alert-danger" data-testid="hire-date-after-end-date-error">
+                        <i class="bi bi-exclamation-triangle me-1"></i>
+                        <strong>Invalid dates.</strong> {{ date_error }}
+                        <a href="{{ url_for('employees.edit_employee', emp_id=employee.id) }}">Edit employee to update hire date</a>.
+                    </div>
+                    {% endif %}
                     {% if block_message %}
                     <div class="alert alert-danger" data-testid="settlement-finalize-blocked">
                         <i class="bi bi-slash-circle me-1"></i><strong>Not finalized.</strong> {{ block_message }}:

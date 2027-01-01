@@ -230,9 +230,15 @@ def request_leave(
     if days_requested <= 0:
         return {'success': False, 'errors': ['End date must be after start date.'], 'warnings': []}
 
+dependabot/npm_and_yarn/qa/source-map-js-1.3.0
     # Leave accrual balances are keyed by the year containing the leave start.
     leave_year = start_date.year
     balance = get_leave_balance(employee, company_id, leave_type, leave_year, db_session)
+
+    # Get the balance for the year the leave is taken in (start_date.year),
+    # not the year the request happens to be filed in.
+    balance = get_leave_balance(employee, company_id, leave_type, start_date.year, db_session)
+ main
 
     # Validate
     validation = validate_leave_request(
@@ -287,6 +293,7 @@ def approve_leave(leave: Leave, approved_by: int, db_session) -> dict:
     leave.approved_at = datetime.now(UTC).replace(tzinfo=None)
     db_session.flush()  # Flush so the DB sum below includes this leave
 
+dependabot/npm_and_yarn/qa/source-map-js-1.3.0
     # Derive balance.taken from the authoritative source (Leave table)
     leave_year = leave.start_date.year
     balance = get_or_create_balance(
@@ -295,6 +302,15 @@ def approve_leave(leave: Leave, approved_by: int, db_session) -> dict:
     balance.taken = get_leave_taken(
         leave.company_id, leave.employee_id, leave.leave_type, leave_year, db_session
     )
+
+    # Derive balance.taken from the authoritative source (Leave table), keyed
+    # by the year the leave was taken (start_date.year — the same convention
+    # get_leave_taken uses). Using today's year would book a leave taken in
+    # 2026, approved in 2027, against the 2027 balance.
+    leave_year = leave.start_date.year
+    balance = get_or_create_balance(leave.company_id, leave.employee_id, leave.leave_type, leave_year, db_session)
+    balance.taken = get_leave_taken(leave.company_id, leave.employee_id, leave.leave_type, leave_year, db_session)
+ main
 
     return {'success': True, 'message': f'Leave approved: {leave.days_requested} days.'}
 

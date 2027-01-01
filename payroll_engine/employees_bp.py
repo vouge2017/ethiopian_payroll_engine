@@ -475,15 +475,29 @@ def edit_employee(emp_id):
         position = request.form.get('position', '').strip() or None
         tin = request.form.get('tin', '').strip() or None
         fayda_fin = request.form.get('fayda_fin', '').strip() or None
-        bank_account = request.form.get('bank_account', '').strip() or None
+
+        old_bank = emp.bank_account or emp.bank_or_telebirr or ''
+        if 'bank_account' in request.form:
+            bank_account = request.form.get('bank_account', '').strip() or None
+            new_bank = bank_account or ''
+            bank_changed = old_bank != new_bank
+        else:
+            bank_account = emp.bank_account
+            new_bank = old_bank
+            bank_changed = False
 
         if 'start_date' in request.form:
             start_date_str = request.form.get('start_date', '').strip()
             if start_date_str:
+                from payroll_engine.services.employee_service import MIN_HIRE_DATE
+
                 try:
                     start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
                 except ValueError:
                     flash('Invalid hire date format. Use YYYY-MM-DD.', 'danger')
+                    return render_edit(400)
+                if start_date < MIN_HIRE_DATE:
+                    flash(f'Hire date must be on or after {MIN_HIRE_DATE.isoformat()}.', 'danger')
                     return render_edit(400)
             else:
                 start_date = None
@@ -538,9 +552,7 @@ def edit_employee(emp_id):
             }
 
         # Bank account change
-        old_bank = emp.bank_account or ''
-        new_bank = bank_account or ''
-        if old_bank != new_bank:
+        if bank_changed:
             changes['bank_account_changed'] = {
                 'old': old_bank or 'Cash',
                 'new': new_bank or 'Cash',
@@ -602,8 +614,9 @@ def edit_employee(emp_id):
         emp.start_date = start_date
         emp.tin = tin
         emp.fayda_fin = fayda_fin
-        emp.bank_account = bank_account
-        emp.bank_or_telebirr = bank_account or ''
+        if bank_changed:
+            emp.bank_account = bank_account
+            emp.bank_or_telebirr = bank_account or ''
 
         try:
             # Log to audit trail (one entry per changed field)
@@ -1592,6 +1605,22 @@ def terminate_employee(emp_id):
                 flash('Invalid date format.', 'danger')
                 return redirect(url_for('employees.terminate_employee', emp_id=emp.id))
 
+        if emp.start_date > end_date:
+            return _render_terminate_form(
+                emp,
+                form_values={
+                    'termination_reason': reason,
+                    'end_date': end_date.isoformat(),
+                    'unused_leave_days': request.form.get('unused_leave_days', '').strip(),
+                    'notice_pay': request.form.get('notice_pay', '').strip(),
+                },
+                date_error=(
+                    f'Hire date ({emp.start_date.isoformat()}) cannot be after the last working day '
+                    f'({end_date.isoformat()}). Update the hire date or last working day before previewing or saving.'
+                ),
+                status=400,
+            )
+
         # Optional manual inputs: unused leave days and pay in lieu of notice.
         from decimal import Decimal, InvalidOperation
 
@@ -1790,7 +1819,7 @@ def terminate_employee(emp_id):
     return _render_terminate_form(emp)
 
 
-def _render_terminate_form(emp, preview=None, form_values=None, block_message=None, status=200):
+def _render_terminate_form(emp, preview=None, form_values=None, block_message=None, date_error=None, status=200):
     """Termination form with severance previews, an optional settlement
     preview (not saved) and an optional finalize-block message."""
     from payroll_engine.services.settlement_service import company_leave_rule_confirmation, recorded_unused_leave_days
@@ -1818,6 +1847,7 @@ def _render_terminate_form(emp, preview=None, form_values=None, block_message=No
             settlement_preview=preview,
             form_values=form_values or {},
             block_message=block_message,
+            date_error=date_error,
         ),
         status,
     )
@@ -1917,7 +1947,7 @@ def request_leave(emp_id):
             Leave.employee_id == emp.id,
             Leave.leave_type == leave_type,
             Leave.status == 'approved',
-            db.extract('year', Leave.start_date) == date.today().year,
+            db.extract('year', Leave.start_date) == start_date.year,
         )
         .scalar()
         or 0
@@ -1993,12 +2023,17 @@ def approve_leave(leave_id):
     leave.approved_by = current_user.id
     leave.approved_at = datetime.now(UTC).replace(tzinfo=None)
 
-    # Update leave balance
+    # Update leave balance for the year the leave was taken (start_date.year),
+    # not the year the approval happens to be recorded in. Approving a 2026
+    # leave in January 2027 must still hit the 2026 balance; otherwise the
+    # taken days land on the wrong year and a settlement reads the 2026
+    # balance as if the leave was never used.
+    leave_year = leave.start_date.year
     balance = LeaveBalance.query.filter_by(
         company_id=_company_id(),
         employee_id=leave.employee_id,
         leave_type=leave.leave_type,
-        year=date.today().year,
+        year=leave_year,
     ).first()
 
     if not balance:
@@ -2006,7 +2041,7 @@ def approve_leave(leave_id):
             company_id=_company_id(),
             employee_id=leave.employee_id,
             leave_type=leave.leave_type,
-            year=date.today().year,
+            year=leave_year,
         )
         db.session.add(balance)
 

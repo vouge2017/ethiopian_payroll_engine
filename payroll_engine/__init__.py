@@ -335,13 +335,17 @@ def create_app():
 
         return generate_calculation_flow(result)
 
-    # Template filter: convert UTC datetime to Africa/Addis_Ababa (+3, no DST),
-    # labelled 'EAT', e.g. '18:38 EAT'. Storage stays UTC.
+    # Template filter: convert UTC datetime to Africa/Addis_Ababa (+3, no DST)
+    # and render the EAT date (dual Ethiopian/Gregorian) and time, labelled
+    # 'EAT', e.g. '18:38 EAT'. The date is converted to EAT too, so a UTC
+    # rollover (22:30 UTC on Dec 28) shows Dec 29 01:30 EAT. Storage stays UTC.
     @app.template_filter('eat_time')
     def eat_time_filter(d):
         if not d:
             return ''
         from zoneinfo import ZoneInfo
+
+        from payroll_engine.ethiopian_calendar import format_dual_date
 
         if isinstance(d, str):
             from datetime import datetime as dt
@@ -353,7 +357,7 @@ def create_app():
         if d.tzinfo is None:
             d = d.replace(tzinfo=UTC)
         eat = d.astimezone(ZoneInfo('Africa/Addis_Ababa'))
-        return eat.strftime('%H:%M EAT')
+        return f'{format_dual_date(eat.date())} {eat.strftime("%H:%M EAT")}'
 
     @app.before_request
     def set_request_id():

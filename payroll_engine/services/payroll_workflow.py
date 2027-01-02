@@ -46,7 +46,7 @@ _NAME_ALIAS_PRIORITY = {
     'first_name': 3,
     'fname': 3,
 }
-_CSV_READABLE_FIELDS = frozenset({'employee_id', 'name'})
+_CSV_READABLE_FIELDS = frozenset({'employee_id', 'name', 'bank_or_telebirr'})
 
 _CURRENCY_CODE_RE = re.compile(r'(?i)(?<![a-z])(?:etb|birr|br)\.?(?![a-z])')
 _TRAILING_SLASH_DASH_RE = re.compile(r'/\-\s*$')
@@ -148,9 +148,9 @@ def _build_column_specs(headers, *, is_excel: bool) -> list[dict]:
                 elif is_excel or raw_header in _CANONICAL_PAYROLL_FIELDS:
                     can_read = True
                 elif mapped in _CSV_READABLE_FIELDS:
-                    # Identity and name aliases are read in CSV too so column
-                    # precedence works for both supported upload formats. Other
-                    # CSV aliases keep today's unread/warn behaviour.
+                    # Identity, name and bank_or_telebirr aliases are read in CSV
+                    # too so casing/spacing variants work like Excel. Other CSV
+                    # aliases keep today's unread/warn behaviour.
                     can_read = True
         specs.append(
             {

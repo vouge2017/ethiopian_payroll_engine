@@ -403,21 +403,15 @@ def _decline_balances(employee_id, company_id, deduction_details):
             ded.is_active = False
 
 
-def missing_saved_bank_message(company_id, employees_data):
-    """Return a missing-bank refusal when a row relied on a saved bank now gone.
-
-    Issue #216: a row without a non-blank file-supplied bank_or_telebirr uses
-    the employee's saved account. If that saved account was cleared between
-    upload and approval, approval must stop with the same missing-bank wording
-    used by validation instead of paying a blank account.
-    """
+def _missing_bank_rows(company_id, employees_data):
+    """Return (row, employee) pairs for saved-bank rows with no current bank."""
     reliant_rows = [
         row
         for row in (employees_data or [])
         if isinstance(row, dict) and '_bank_file_supplied' in row and not row.get('_bank_file_supplied')
     ]
     if not reliant_rows:
-        return None
+        return []
 
     codes = sorted({str(row.get('id') or '').strip() for row in reliant_rows if str(row.get('id') or '').strip()})
     employees = {}
@@ -445,17 +439,51 @@ def missing_saved_bank_message(company_id, employees_data):
         if key in seen:
             continue
         seen.add(key)
-        name = str(row.get('name') or (employee.name if employee is not None else '') or 'Unknown').strip()
-        label = f'{name} ({code})' if code and code not in name else name
-        missing.append(f"No bank/Telebirr details for '{label}'")
+        missing.append((row, employee))
+    return missing
 
-    if not missing:
+
+def _missing_bank_label(row, employee):
+    code = str(row.get('id') or '').strip()
+    name = str(row.get('name') or (employee.name if employee is not None else '') or 'Unknown').strip()
+    return f'{name} ({code})' if code and code not in name else name
+
+
+def missing_saved_bank_message(company_id, employees_data):
+    """Return a refusal when a row's previously used saved bank is now gone.
+
+    Issue #216: a row without a non-blank file-supplied bank_or_telebirr uses
+    the employee's saved account. Only rows that actually carried that saved
+    account when the review was prepared (their stored bank is non-blank) get
+    this removed-account message. Rows that never had a saved bank use the
+    normal missing-bank refusal instead.
+    """
+    removed = [
+        (row, employee)
+        for row, employee in _missing_bank_rows(company_id, employees_data)
+        if str(row.get('bank', '') or '').strip()
+    ]
+    if not removed:
         return None
+    missing = [f"No bank/Telebirr details for '{_missing_bank_label(row, employee)}'" for row, employee in removed]
     return (
         'Approval stopped: '
         + '; '.join(missing)
         + '. These rows used the saved bank account, but the employee no longer has one. '
         'Add a bank account or Telebirr number, or re-upload with bank_or_telebirr.'
+    )
+
+
+def missing_bank_refusal_message(company_id, employees_data):
+    """Return the normal missing-bank refusal for rows with no bank to pay."""
+    missing_rows = _missing_bank_rows(company_id, employees_data)
+    if not missing_rows:
+        return None
+    missing = [f"No bank/Telebirr details for '{_missing_bank_label(row, employee)}'" for row, employee in missing_rows]
+    return (
+        'Approval stopped: '
+        + '; '.join(missing)
+        + '. Add a bank account or Telebirr number, or re-upload with bank_or_telebirr.'
     )
 
 
@@ -725,10 +753,13 @@ def process_payroll(
                 redirect_to='detail',
             )
 
-        # Issue #216: a row that relied on the saved bank account cannot be
-        # approved after that account was removed. Refuse before any employee,
-        # payslip or run change is written.
+        # Issue #216: a row whose saved bank account is gone cannot be
+        # approved. A row that never had a saved bank uses the normal
+        # missing-bank refusal. Refuse before any employee, payslip or run
+        # change is written.
         missing_bank_message = missing_saved_bank_message(company_id, employees_data)
+        if not missing_bank_message:
+            missing_bank_message = missing_bank_refusal_message(company_id, employees_data)
         if missing_bank_message:
             db.session.rollback()
             return ApprovalResult(success=False, message=missing_bank_message, redirect_to='confirm')

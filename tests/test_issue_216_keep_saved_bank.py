@@ -55,6 +55,12 @@ BANK_ACCOUNT_ALIAS_HEADERS = (
     'bank_account',
     'Bank Account',
 )
+CSV_BANK_OR_TELEBIRR_HEADERS = (
+    'Bank_or_Telebirr',
+    'BANK_OR_TELEBIRR',
+    ' bank_or_telebirr',
+    'bank_or_telebirr ',
+)
 
 
 def _alias_value(header):
@@ -448,6 +454,56 @@ def test_nonblank_file_bank_updates_both_saved_fields(app, frozen_today, kind):
     )
 
 
+@pytest.mark.parametrize('header', CSV_BANK_OR_TELEBIRR_HEADERS)
+def test_csv_bank_or_telebirr_header_variants_read_through_preview_validate_approve(app, frozen_today, header):
+    company_id, user_id = _seed_company(app)
+    employee_pk = _seed_employee(
+        app,
+        company_id,
+        'EMP-216-01',
+        bank_account='cbe:1000511111111',
+        bank_or_telebirr='telebirr:0911511111',
+    )
+    client = _client(app, company_id, user_id)
+    payload = _file_payload(
+        'csv',
+        extra_headers=[header],
+        extra_values=['cbe:1000999999992'],
+    )
+
+    preview = _preview(client, payload, 'csv')
+    body = preview.get_json()
+    assert preview.status_code == 200, body
+    assert body['warnings'] == []
+    assert body['employees'][0]['bank_account'] == 'cbe:1000999999992'
+
+    validated = client.post('/payroll/api/validate', data={'preview_token': body['preview_token']})
+    vbody = validated.get_json()
+    assert validated.status_code == 200, vbody
+    assert not any(item['rule_code'] == 'MISSING_BANK' for item in vbody['validation'])
+    run_id = vbody['run_id']
+    with app.app_context():
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=run_id).one()
+        row = draft.employee_data[0]
+        assert row['bank'] == 'cbe:1000999999992'
+        assert row['_bank_file_supplied'] is True
+
+    approved = _approve(client, run_id)
+    assert approved.status_code == 200
+    with app.app_context():
+        assert db.session.get(PayrollRun, run_id).status == 'completed'
+    _assert_saved_fields(app, employee_pk, 'cbe:1000999999992', 'cbe:1000999999992')
+    _assert_approved_outputs(
+        app,
+        client,
+        company_id,
+        run_id,
+        'EMP-216-01',
+        'cbe:1000999999992',
+        forbidden_accounts=['cbe:1000511111111', 'telebirr:0911511111'],
+    )
+
+
 @pytest.mark.parametrize('kind', ['csv', 'xlsx'])
 def test_nonblank_bank_or_telebirr_wins_when_bank_alias_also_present(app, frozen_today, kind):
     company_id, user_id = _seed_company(app)
@@ -787,6 +843,85 @@ def test_existing_employee_without_saved_or_file_bank_is_blocked_missing_bank(ap
     with app.app_context():
         run = db.session.get(PayrollRun, run_id)
         assert run.status != 'completed'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
+
+
+@pytest.mark.parametrize(
+    ('has_employee', 'code'),
+    [(False, 'EMP-216-NEW'), (True, 'EMP-216-01')],
+    ids=['new_employee', 'existing_nothing_saved'],
+)
+@pytest.mark.parametrize('flow', ['upload', 'preview_validate'])
+def test_missing_bank_without_saved_account_uses_normal_block_refusal(app, frozen_today, has_employee, code, flow):
+    company_id, user_id = _seed_company(app)
+    if has_employee:
+        _seed_employee(app, company_id, code, bank_account=None, bank_or_telebirr='')
+    client = _client(app, company_id, user_id)
+    payload = _file_payload('csv', code=code)
+
+    if flow == 'upload':
+        uploaded = _upload(client, payload, 'csv')
+        assert uploaded.status_code == 200
+        page = uploaded.get_data(as_text=True)
+        assert 'No bank/Telebirr details' in page
+        run_id = _latest_run_id(app, company_id)
+    else:
+        preview = _preview(client, payload, 'csv')
+        body = preview.get_json()
+        assert preview.status_code == 200, body
+        assert body['employees'][0]['bank_account'] == ''
+        validated = client.post('/payroll/api/validate', data={'preview_token': body['preview_token']})
+        vbody = validated.get_json()
+        assert validated.status_code == 200, vbody
+        missing_bank = [item for item in vbody['validation'] if item['rule_code'] == 'MISSING_BANK']
+        assert missing_bank, vbody['validation']
+        assert 'No bank/Telebirr details' in missing_bank[0]['message']
+        run_id = vbody['run_id']
+
+    approved = _approve(client, run_id, **{'X-Approval-Outcome': 'json'})
+    assert approved.status_code == 409, approved.get_data(as_text=True)
+    message = approved.get_json().get('message', '')
+    lowered = message.lower()
+    assert 'no longer has one' not in lowered, message
+    assert 'used the saved bank account' not in lowered, message
+    assert 'block' in lowered or 'no bank/telebirr details' in lowered, message
+    with app.app_context():
+        db.session.expire_all()
+        run = db.session.get(PayrollRun, run_id)
+        assert run.status != 'completed'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
+
+
+def test_process_payroll_missing_bank_without_saved_account_uses_normal_message(app, frozen_today):
+    from helpers import salary_change_credentials
+
+    from payroll_engine.services.payroll_service import process_payroll
+
+    company_id, user_id = _seed_company(app)
+    client = _client(app, company_id, user_id)
+    payload = _file_payload('csv', code='EMP-216-NEW')
+
+    uploaded = _upload(client, payload, 'csv')
+    assert uploaded.status_code == 200
+    run_id = _latest_run_id(app, company_id)
+
+    with app.app_context():
+        run = db.session.get(PayrollRun, run_id)
+        owner = db.session.get(User, user_id)
+        result = process_payroll(
+            run=run,
+            company_id=company_id,
+            user_id=user_id,
+            user_email=owner.email,
+            request_ip='127.0.0.1',
+            salary_credentials=salary_change_credentials(PASSWORD),
+        )
+        assert result.success is False
+        message = result.message or ''
+        lowered = message.lower()
+        assert 'no longer has one' not in lowered, message
+        assert 'used the saved bank account' not in lowered, message
+        assert 'no bank/telebirr details' in lowered, message
         assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
 
 

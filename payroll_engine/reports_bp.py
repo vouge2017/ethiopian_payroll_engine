@@ -10,6 +10,7 @@ from flask_login import current_user, login_required
 from payroll_engine import db
 from payroll_engine.compliance import compute_compliance_score, get_status_message
 from payroll_engine.models import AuditLog, Employee, PayrollRun
+from payroll_engine.security import prevent_csv_injection
 from payroll_engine.shared import _company_id, create_audit_log, role_required
 
 reports_bp = Blueprint('reports', __name__)
@@ -422,9 +423,23 @@ def export_leave_balances():
         balances = LeaveBalance.query.filter_by(employee_id=emp.id, company_id=_company_id()).all()
         if balances:
             for b in balances:
-                writer.writerow([emp.employee_id, emp.name, b.leave_type, str(b.balance)])
+                writer.writerow(
+                    [
+                        prevent_csv_injection(emp.employee_id or ''),
+                        prevent_csv_injection(emp.name or ''),
+                        prevent_csv_injection(b.leave_type or ''),
+                        str(b.remaining),
+                    ]
+                )
         else:
-            writer.writerow([emp.employee_id, emp.name, 'N/A', '0'])
+            writer.writerow(
+                [
+                    prevent_csv_injection(emp.employee_id or ''),
+                    prevent_csv_injection(emp.name or ''),
+                    'N/A',
+                    '0',
+                ]
+            )
 
     output.seek(0)
     return send_file(

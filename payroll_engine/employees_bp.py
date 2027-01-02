@@ -27,6 +27,7 @@ from payroll_engine.models_payroll_elements import (
     PayItemType,
     PayrollItemAssignment,
 )
+from payroll_engine.security import prevent_csv_injection
 from payroll_engine.services.salary_changes import (
     SALARY_REASONS,
     SalaryChangeRefusedError,
@@ -219,17 +220,17 @@ def export_employees():
     for emp in employees:
         writer.writerow(
             [
-                emp.employee_id,
-                emp.name,
-                emp.phone or '',
-                emp.department or '',
-                emp.position or '',
-                emp.start_date.isoformat() if emp.start_date else '',
+                prevent_csv_injection(emp.employee_id or ''),
+                prevent_csv_injection(emp.name or ''),
+                prevent_csv_injection(emp.phone or ''),
+                prevent_csv_injection(emp.department or ''),
+                prevent_csv_injection(emp.position or ''),
+                prevent_csv_injection(emp.start_date.isoformat() if emp.start_date else ''),
                 str(emp.basic_salary),
                 str(emp.allowances),
-                emp.employee_type,
-                emp.bank_or_telebirr or '',
-                emp.tin or '',
+                prevent_csv_injection(emp.employee_type or ''),
+                prevent_csv_injection(emp.bank_or_telebirr or ''),
+                prevent_csv_injection(emp.tin or ''),
             ]
         )
 

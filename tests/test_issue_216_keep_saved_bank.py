@@ -47,6 +47,21 @@ RULES = {
 }
 PASSWORD = 'Test1234!'
 FROZEN_TODAY = date(2027, 1, 15)
+BANK_ACCOUNT_ALIAS_HEADERS = (
+    'Bank',
+    'Account',
+    'account_no',
+    'bank_account_number',
+    'bank_account',
+    'Bank Account',
+)
+
+
+def _alias_value(header):
+    # The reported fault was an xlsx "Bank" column holding a bank name ("CBE")
+    # that overwrote the employee's saved account. Other aliases hold a full
+    # account value so a test cannot pass by accidentally ignoring only names.
+    return 'CBE' if header == 'Bank' else 'cbe:1000777777777'
 
 
 class _FrozenDate(date):
@@ -391,7 +406,8 @@ def test_existing_employee_with_blank_bank_cell_uses_and_preserves_saved_bank(ap
     )
 
 
-def test_nonblank_file_bank_updates_both_saved_fields(app, frozen_today):
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+def test_nonblank_file_bank_updates_both_saved_fields(app, frozen_today, kind):
     company_id, user_id = _seed_company(app)
     employee_pk = _seed_employee(
         app,
@@ -402,17 +418,17 @@ def test_nonblank_file_bank_updates_both_saved_fields(app, frozen_today):
     )
     client = _client(app, company_id, user_id)
     payload = _file_payload(
-        'csv',
+        kind,
         extra_headers=['bank_or_telebirr'],
         extra_values=['cbe:1000999999999'],
     )
 
-    preview = _preview(client, payload, 'csv')
+    preview = _preview(client, payload, kind)
     body = preview.get_json()
     assert preview.status_code == 200, body
     assert body['employees'][0]['bank_account'] == 'cbe:1000999999999'
 
-    uploaded = _upload(client, payload, 'csv')
+    uploaded = _upload(client, payload, kind)
     assert uploaded.status_code == 200
     run_id = _latest_run_id(app, company_id)
 
@@ -432,52 +448,57 @@ def test_nonblank_file_bank_updates_both_saved_fields(app, frozen_today):
     )
 
 
-@pytest.mark.parametrize('account_header', ['bank', 'account', 'account_no', 'bank_account_number'])
-def test_readable_xlsx_account_alias_updates_both_saved_fields(app, frozen_today, account_header):
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+def test_nonblank_bank_or_telebirr_wins_when_bank_alias_also_present(app, frozen_today, kind):
     company_id, user_id = _seed_company(app)
     employee_pk = _seed_employee(
         app,
         company_id,
         'EMP-216-01',
-        bank_account='cbe:1000666666666',
-        bank_or_telebirr='telebirr:0911666666',
+        bank_account='cbe:1000588888888',
+        bank_or_telebirr='telebirr:0911588888',
     )
     client = _client(app, company_id, user_id)
     payload = _file_payload(
-        'xlsx',
-        extra_headers=[account_header],
-        extra_values=['cbe:1000777777777'],
+        kind,
+        extra_headers=['Bank', 'bank_or_telebirr'],
+        extra_values=['CBE', 'cbe:1000999999991'],
     )
 
-    preview = _preview(client, payload, 'xlsx')
+    preview = _preview(client, payload, kind)
     body = preview.get_json()
     assert preview.status_code == 200, body
-    assert body['warnings'] == []
-    assert body['employees'][0]['bank_account'] == 'cbe:1000777777777'
+    warnings = ' '.join(body['warnings'])
+    assert 'not read' in warnings.lower(), body['warnings']
+    assert 'Bank' in warnings
+    assert body['employees'][0]['bank_account'] == 'cbe:1000999999991'
 
-    uploaded = _upload(client, payload, 'xlsx')
+    uploaded = _upload(client, payload, kind)
     assert uploaded.status_code == 200
+    page = uploaded.get_data(as_text=True)
+    assert 'not read' in page.lower()
+    assert 'Bank' in page
     run_id = _latest_run_id(app, company_id)
 
     approved = _approve(client, run_id)
     assert approved.status_code == 200
     with app.app_context():
         assert db.session.get(PayrollRun, run_id).status == 'completed'
-    _assert_saved_fields(app, employee_pk, 'cbe:1000777777777', 'cbe:1000777777777')
+    _assert_saved_fields(app, employee_pk, 'cbe:1000999999991', 'cbe:1000999999991')
     _assert_approved_outputs(
         app,
         client,
         company_id,
         run_id,
         'EMP-216-01',
-        'cbe:1000777777777',
-        forbidden_accounts=['cbe:1000666666666', 'telebirr:0911666666'],
+        'cbe:1000999999991',
+        forbidden_accounts=['cbe:1000588888888', 'telebirr:0911588888'],
     )
 
 
 @pytest.mark.parametrize('kind', ['csv', 'xlsx'])
-@pytest.mark.parametrize('ignored_header', ['bank_account', 'Bank Account'])
-def test_bank_account_header_is_reported_not_read_and_changes_nothing(app, frozen_today, kind, ignored_header):
+@pytest.mark.parametrize('ignored_header', BANK_ACCOUNT_ALIAS_HEADERS)
+def test_bank_account_alias_headers_are_reported_not_read_and_change_nothing(app, frozen_today, kind, ignored_header):
     company_id, user_id = _seed_company(app)
     employee_pk = _seed_employee(
         app,
@@ -487,10 +508,11 @@ def test_bank_account_header_is_reported_not_read_and_changes_nothing(app, froze
         bank_or_telebirr='telebirr:0911888888',
     )
     client = _client(app, company_id, user_id)
+    supplied = _alias_value(ignored_header)
     payload = _file_payload(
         kind,
         extra_headers=[ignored_header],
-        extra_values=['cbe:1000123123123'],
+        extra_values=[supplied],
     )
 
     preview = _preview(client, payload, kind)
@@ -505,14 +527,20 @@ def test_bank_account_header_is_reported_not_read_and_changes_nothing(app, froze
     assert uploaded.status_code == 200
     page = uploaded.get_data(as_text=True)
     assert 'not read' in page.lower()
-    assert ignored_header in page
+    assert f'Column(s) not read: {ignored_header}' in page
     run_id = _latest_run_id(app, company_id)
+    with app.app_context():
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=run_id).one()
+        row = draft.employee_data[0]
+        assert row['bank'] == 'cbe:1000888888888'
+        assert row['_bank_file_supplied'] is False
 
     approved = _approve(client, run_id)
     assert approved.status_code == 200
     with app.app_context():
         assert db.session.get(PayrollRun, run_id).status == 'completed'
     _assert_saved_fields(app, employee_pk, 'cbe:1000888888888', 'telebirr:0911888888')
+    forbidden = [supplied] if ':' in supplied else []
     _assert_approved_outputs(
         app,
         client,
@@ -520,7 +548,64 @@ def test_bank_account_header_is_reported_not_read_and_changes_nothing(app, froze
         run_id,
         'EMP-216-01',
         'cbe:1000888888888',
-        forbidden_accounts=['cbe:1000123123123'],
+        forbidden_accounts=forbidden,
+    )
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize('ignored_header', BANK_ACCOUNT_ALIAS_HEADERS)
+def test_bank_account_alias_headers_never_pay_alias_via_preview_validate_approve(
+    app, frozen_today, kind, ignored_header
+):
+    company_id, user_id = _seed_company(app)
+    employee_pk = _seed_employee(
+        app,
+        company_id,
+        'EMP-216-01',
+        bank_account='cbe:1000988888888',
+        bank_or_telebirr='telebirr:0911988888',
+    )
+    client = _client(app, company_id, user_id)
+    supplied = _alias_value(ignored_header)
+    payload = _file_payload(
+        kind,
+        extra_headers=[ignored_header],
+        extra_values=[supplied],
+    )
+
+    preview = _preview(client, payload, kind)
+    body = preview.get_json()
+    assert preview.status_code == 200, body
+    warnings = ' '.join(body['warnings'])
+    assert 'not read' in warnings.lower(), body['warnings']
+    assert ignored_header in warnings
+    assert body['employees'][0]['bank_account'] == 'cbe:1000988888888'
+
+    validated = client.post('/payroll/api/validate', data={'preview_token': body['preview_token']})
+    vbody = validated.get_json()
+    assert validated.status_code == 200, vbody
+    assert not any(item['rule_code'] == 'MISSING_BANK' for item in vbody['validation'])
+    run_id = vbody['run_id']
+    with app.app_context():
+        draft = PayrollDraft.query.filter_by(company_id=company_id, payroll_run_id=run_id).one()
+        row = draft.employee_data[0]
+        assert row['bank'] == 'cbe:1000988888888'
+        assert row['_bank_file_supplied'] is False
+
+    approved = _approve(client, run_id)
+    assert approved.status_code == 200
+    with app.app_context():
+        assert db.session.get(PayrollRun, run_id).status == 'completed'
+    _assert_saved_fields(app, employee_pk, 'cbe:1000988888888', 'telebirr:0911988888')
+    forbidden = [supplied] if ':' in supplied else []
+    _assert_approved_outputs(
+        app,
+        client,
+        company_id,
+        run_id,
+        'EMP-216-01',
+        'cbe:1000988888888',
+        forbidden_accounts=forbidden,
     )
 
 
@@ -645,23 +730,25 @@ def test_use_last_payroll_uses_bank_changed_after_preview(app, frozen_today):
     )
 
 
-def test_new_employee_with_ignored_bank_account_header_is_blocked_missing_bank(app, frozen_today):
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize('ignored_header', ['bank_account', 'Bank'])
+def test_new_employee_with_ignored_bank_account_header_is_blocked_missing_bank(app, frozen_today, kind, ignored_header):
     company_id, user_id = _seed_company(app)
     client = _client(app, company_id, user_id)
     payload = _file_payload(
-        'csv',
-        extra_headers=['bank_account'],
-        extra_values=['cbe:1000123456789'],
+        kind,
+        extra_headers=[ignored_header],
+        extra_values=['CBE' if ignored_header == 'Bank' else 'cbe:1000123456789'],
         code='EMP-216-NEW',
     )
 
-    preview = _preview(client, payload, 'csv')
+    preview = _preview(client, payload, kind)
     body = preview.get_json()
     assert preview.status_code == 200, body
     assert 'not read' in ' '.join(body['warnings']).lower()
     assert body['employees'][0]['bank_account'] == ''
 
-    uploaded = _upload(client, payload, 'csv')
+    uploaded = _upload(client, payload, kind)
     assert uploaded.status_code == 200
     page = uploaded.get_data(as_text=True)
     assert 'No bank/Telebirr details' in page
@@ -676,13 +763,14 @@ def test_new_employee_with_ignored_bank_account_header_is_blocked_missing_bank(a
         assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
 
 
-def test_existing_employee_without_saved_or_file_bank_is_blocked_missing_bank(app, frozen_today):
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+def test_existing_employee_without_saved_or_file_bank_is_blocked_missing_bank(app, frozen_today, kind):
     company_id, user_id = _seed_company(app)
     _seed_employee(app, company_id, 'EMP-216-01', bank_account=None, bank_or_telebirr='')
     client = _client(app, company_id, user_id)
-    payload = _file_payload('csv')
+    payload = _file_payload(kind)
 
-    preview = _preview(client, payload, 'csv')
+    preview = _preview(client, payload, kind)
     body = preview.get_json()
     assert preview.status_code == 200, body
     assert body['employees'][0]['bank_account'] == ''
@@ -697,6 +785,98 @@ def test_existing_employee_without_saved_or_file_bank_is_blocked_missing_bank(ap
     approved = _approve(client, run_id, **{'X-Approval-Outcome': 'json'})
     assert approved.status_code == 409, approved.get_data(as_text=True)
     with app.app_context():
+        run = db.session.get(PayrollRun, run_id)
+        assert run.status != 'completed'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
+
+
+@pytest.mark.parametrize('kind', ['csv', 'xlsx'])
+@pytest.mark.parametrize('flow', ['upload', 'preview_validate'])
+def test_saved_bank_removed_before_approval_refuses_with_missing_bank_message(app, frozen_today, kind, flow):
+    company_id, user_id = _seed_company(app)
+    employee_pk = _seed_employee(
+        app,
+        company_id,
+        'EMP-216-01',
+        bank_account='cbe:1000111111111',
+        bank_or_telebirr='telebirr:0911111111',
+    )
+    client = _client(app, company_id, user_id)
+    payload = _file_payload(kind)
+
+    if flow == 'upload':
+        uploaded = _upload(client, payload, kind)
+        assert uploaded.status_code == 200
+        run_id = _latest_run_id(app, company_id)
+    else:
+        preview = _preview(client, payload, kind)
+        body = preview.get_json()
+        assert preview.status_code == 200, body
+        assert body['employees'][0]['bank_account'] == 'cbe:1000111111111'
+        validated = client.post('/payroll/api/validate', data={'preview_token': body['preview_token']})
+        vbody = validated.get_json()
+        assert validated.status_code == 200, vbody
+        assert not any(item['rule_code'] == 'MISSING_BANK' for item in vbody['validation'])
+        run_id = vbody['run_id']
+
+    with app.app_context():
+        employee = db.session.get(Employee, employee_pk)
+        employee.bank_account = None
+        employee.bank_or_telebirr = ''
+        db.session.commit()
+
+    approved = _approve(client, run_id, **{'X-Approval-Outcome': 'json'})
+    assert approved.status_code == 409, approved.get_data(as_text=True)
+    response_body = approved.get_json()
+    message = response_body.get('message', '')
+    assert 'no bank/telebirr details' in message.lower(), response_body
+    assert 'EMP-216-01' in message
+    with app.app_context():
+        db.session.expire_all()
+        run = db.session.get(PayrollRun, run_id)
+        assert run.status != 'completed'
+        assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0
+        employee = db.session.get(Employee, employee_pk)
+        assert not employee.bank_account
+        assert not employee.bank_or_telebirr
+
+
+def test_use_last_payroll_refuses_approval_when_saved_bank_removed(app, frozen_today):
+    company_id, user_id = _seed_company(app)
+    employee_pk = _seed_employee(
+        app,
+        company_id,
+        'EMP-216-01',
+        bank_account='cbe:1000311111111',
+        bank_or_telebirr='telebirr:0913111111',
+    )
+    _completed_prior_run(app, company_id, employee_pk=employee_pk, code='EMP-216-01')
+    client = _client(app, company_id, user_id)
+
+    preview = client.get('/payroll/api/last-run')
+    body = preview.get_json()
+    assert preview.status_code == 200, body
+    assert body['employees'][0]['bank_account'] == 'cbe:1000311111111'
+    validated = client.post('/payroll/api/validate', data={'preview_token': body['preview_token']})
+    vbody = validated.get_json()
+    assert validated.status_code == 200, vbody
+    assert not any(item['rule_code'] == 'MISSING_BANK' for item in vbody['validation'])
+    run_id = vbody['run_id']
+
+    with app.app_context():
+        employee = db.session.get(Employee, employee_pk)
+        employee.bank_account = None
+        employee.bank_or_telebirr = ''
+        db.session.commit()
+
+    approved = _approve(client, run_id, **{'X-Approval-Outcome': 'json'})
+    assert approved.status_code == 409, approved.get_data(as_text=True)
+    response_body = approved.get_json()
+    message = response_body.get('message', '')
+    assert 'no bank/telebirr details' in message.lower(), response_body
+    assert 'EMP-216-01' in message
+    with app.app_context():
+        db.session.expire_all()
         run = db.session.get(PayrollRun, run_id)
         assert run.status != 'completed'
         assert Payslip.query.filter_by(company_id=company_id, payroll_run_id=run_id).count() == 0

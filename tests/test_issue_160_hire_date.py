@@ -437,10 +437,10 @@ def test_payroll_upload_saves_start_date_for_new_employee_without_overwriting_ex
     db.session.commit()
 
     csv_body = (
-        b'employee_id,name,basic_salary,allowances,start_date\n'
-        b'SYN-UP-NEW-DATE,New With Date,10000,0,2024-02-01\n'
-        b'SYN-UP-NEW-BLANK,New Without Date,10000,0,\n'
-        b'SYN-UP-EXISTING,Existing Hire Worker,10000,0,2025-01-01\n'
+        b'employee_id,name,basic_salary,allowances,start_date,bank_or_telebirr\n'
+        b'SYN-UP-NEW-DATE,New With Date,10000,0,2024-02-01,cbe:1000123456789\n'
+        b'SYN-UP-NEW-BLANK,New Without Date,10000,0,,cbe:1000123456789\n'
+        b'SYN-UP-EXISTING,Existing Hire Worker,10000,0,2025-01-01,cbe:1000123456789\n'
     )
 
     client = _login_client(app, owner)

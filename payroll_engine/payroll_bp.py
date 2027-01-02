@@ -1287,7 +1287,11 @@ def approve_payroll():
     """
     import time
 
-    from payroll_engine.services.payroll_service import apply_flag_overrides, process_payroll
+    from payroll_engine.services.payroll_service import (
+        apply_flag_overrides,
+        missing_saved_bank_message,
+        process_payroll,
+    )
 
     logger = logging.getLogger('payroll_engine')
     wants_json = request.headers.get('X-Approval-Outcome') == 'json'
@@ -1476,7 +1480,14 @@ def approve_payroll():
     )
 
     draft = PayrollDraft.query.filter_by(company_id=_company_id(), payroll_run_id=run.id).first()
-    missing_tin = missing_tin_employees(draft.employee_data if draft else [])
+    employees_data = draft.employee_data if draft else []
+    # Issue #216: a row that relied on the saved bank account must not be
+    # approved with a blank account if the employee's saved bank was removed
+    # after the review was prepared.
+    missing_bank_message = missing_saved_bank_message(_company_id(), employees_data)
+    if missing_bank_message:
+        return _fail(missing_bank_message, 409, 'payroll.payroll_confirm', run_id=run.id)
+    missing_tin = missing_tin_employees(employees_data)
     if missing_tin and not confirmation_matches(request.form, missing_tin):
         names = ', '.join(f'{employee["name"]} ({employee["employee_id"]})' for employee in missing_tin)
         message = (

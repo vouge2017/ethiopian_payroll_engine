@@ -214,7 +214,6 @@ def test_excel_aliases_still_work_without_warning(tmp_path, app):
             'total_allowance',
             'dept',
             'pos',
-            'bank',
             'tin_number',
             'bank_or_telebirr',
             'fayda_fin',
@@ -229,7 +228,6 @@ def test_excel_aliases_still_work_without_warning(tmp_path, app):
                 1000,
                 'Finance',
                 'Accountant',
-                'cbe:1000123456789',
                 '1234567890',
                 'telebirr:0911000000',
                 'FIN-203',
@@ -250,7 +248,7 @@ def test_excel_aliases_still_work_without_warning(tmp_path, app):
     assert row['allowances'] == 1000.0
     assert row['department'] == 'Finance'
     assert row['position'] == 'Accountant'
-    assert row['bank_account'] == 'cbe:1000123456789'
+    assert row['bank_account'] == ''
     assert row['tin'] == '1234567890'
     assert row['bank'] == 'telebirr:0911000000'
     assert row['fayda_fin'] == 'FIN-203'

@@ -403,6 +403,62 @@ def _decline_balances(employee_id, company_id, deduction_details):
             ded.is_active = False
 
 
+def missing_saved_bank_message(company_id, employees_data):
+    """Return a missing-bank refusal when a row relied on a saved bank now gone.
+
+    Issue #216: a row without a non-blank file-supplied bank_or_telebirr uses
+    the employee's saved account. If that saved account was cleared between
+    upload and approval, approval must stop with the same missing-bank wording
+    used by validation instead of paying a blank account.
+    """
+    reliant_rows = [
+        row
+        for row in (employees_data or [])
+        if isinstance(row, dict) and '_bank_file_supplied' in row and not row.get('_bank_file_supplied')
+    ]
+    if not reliant_rows:
+        return None
+
+    codes = sorted({str(row.get('id') or '').strip() for row in reliant_rows if str(row.get('id') or '').strip()})
+    employees = {}
+    if codes:
+        employees = {
+            employee.employee_id: employee
+            for employee in Employee.query.filter(
+                Employee.company_id == company_id,
+                Employee.employee_id.in_(codes),
+                Employee.is_deleted.is_(False),
+            ).all()
+        }
+
+    missing = []
+    seen = set()
+    for row in reliant_rows:
+        code = str(row.get('id') or '').strip()
+        employee = employees.get(code)
+        saved_bank = ''
+        if employee is not None:
+            saved_bank = str(employee.bank_account or employee.bank_or_telebirr or '').strip()
+        if saved_bank:
+            continue
+        key = code or str(row.get('name') or '')
+        if key in seen:
+            continue
+        seen.add(key)
+        name = str(row.get('name') or (employee.name if employee is not None else '') or 'Unknown').strip()
+        label = f'{name} ({code})' if code and code not in name else name
+        missing.append(f"No bank/Telebirr details for '{label}'")
+
+    if not missing:
+        return None
+    return (
+        'Approval stopped: '
+        + '; '.join(missing)
+        + '. These rows used the saved bank account, but the employee no longer has one. '
+        'Add a bank account or Telebirr number, or re-upload with bank_or_telebirr.'
+    )
+
+
 def apply_flag_overrides(run_id, form_data):
     """Apply FLAG overrides from form data. Returns list of unresolved BLOCKs."""
     flags = PayrollValidationResult.query.filter_by(payroll_run_id=run_id, severity='FLAG').all()
@@ -669,6 +725,14 @@ def process_payroll(
                 redirect_to='detail',
             )
 
+        # Issue #216: a row that relied on the saved bank account cannot be
+        # approved after that account was removed. Refuse before any employee,
+        # payslip or run change is written.
+        missing_bank_message = missing_saved_bank_message(company_id, employees_data)
+        if missing_bank_message:
+            db.session.rollback()
+            return ApprovalResult(success=False, message=missing_bank_message, redirect_to='confirm')
+
         # The spreadsheet approval path may auto-create employees that are not
         # on file yet. Check the whole set of new employees against the plan cap
         # before creating any of them.
@@ -740,7 +804,8 @@ def process_payroll(
                     check_salary_target(actor, emp)
             has_bank_metadata = '_bank_file_supplied' in emp_data
             file_supplied_bank = bool(emp_data.get('_bank_file_supplied')) if has_bank_metadata else None
-            row_bank = str(emp_data.get('bank', '') or '')
+            row_bank = str(emp_data.get('bank', '') or '').strip()
+            used_file_bank = bool(file_supplied_bank and row_bank) if has_bank_metadata else False
             if not emp:
                 try:
                     start_date_val = coerce_start_date(emp_data.get('start_date'))
@@ -751,8 +816,8 @@ def process_payroll(
                     name=emp_data['name'],
                     basic_salary=basic,
                     allowances=allowances,
-                    bank_account=row_bank if file_supplied_bank else None,
-                    bank_or_telebirr=row_bank if (not has_bank_metadata or file_supplied_bank) else '',
+                    bank_account=row_bank if used_file_bank else None,
+                    bank_or_telebirr=row_bank if (not has_bank_metadata or used_file_bank) else '',
                     tin=emp_data.get('tin') or None,
                     start_date=start_date_val,
                     company_id=company_id,
@@ -764,10 +829,11 @@ def process_payroll(
                 emp.allowances = allowances
                 if has_bank_metadata:
                     # Issue #216: only a non-blank value actually supplied by
-                    # the uploaded file may update the saved bank details.
-                    # A blank cell or a read-only/last-payroll row preserves
-                    # both saved fields exactly as they are.
-                    if file_supplied_bank and row_bank:
+                    # the uploaded bank_or_telebirr column may update the saved
+                    # bank details. A blank cell, an ignored alias, or a
+                    # last-payroll row preserves both saved fields exactly as
+                    # they are.
+                    if used_file_bank:
                         emp.bank_account = row_bank
                         emp.bank_or_telebirr = row_bank
                 else:
@@ -775,13 +841,13 @@ def process_payroll(
                     emp.bank_or_telebirr = emp_data.get('bank', '')
                 if emp_data.get('tin'):
                     emp.tin = emp_data['tin']
-            if has_bank_metadata and not file_supplied_bank:
-                # Issue #216: a row that did not carry a bank value must pay
-                # the employee's current saved account, including changes
-                # made after the upload was prepared.
+            if has_bank_metadata and not used_file_bank:
+                # Issue #216: a row that did not carry a non-blank file bank
+                # value must pay the employee's current saved account,
+                # including changes made after the upload was prepared.
                 bank_for_payslip = str(emp.bank_account or emp.bank_or_telebirr or '').strip()
             else:
-                bank_for_payslip = str(emp_data.get('bank') or '').strip()
+                bank_for_payslip = row_bank
             if old_values:
                 stage_salary_change(
                     company_id,

@@ -2815,9 +2815,7 @@ def export_payslips():
                     prevent_csv_injection(run.reference or ''),
                     prevent_csv_injection(snapshot['id'] if snapshot else (emp.employee_id if emp else '')),
                     prevent_csv_injection(snapshot['name'] if snapshot else (emp.name if emp else '')),
-                    prevent_csv_injection(
-                        snapshot['department'] if snapshot else (emp.department if emp else '')
-                    ),
+                    prevent_csv_injection(snapshot['department'] if snapshot else (emp.department if emp else '')),
                     str(basic),
                     str(ps.gross_salary),
                     str(ps.employee_pension),
@@ -2826,9 +2824,7 @@ def export_payslips():
                     str(ps.tax),
                     str(total_deductions),
                     str(ps.net_pay),
-                    prevent_csv_injection(
-                        snapshot['bank'] if snapshot else (emp.bank_or_telebirr if emp else '')
-                    ),
+                    prevent_csv_injection(snapshot['bank'] if snapshot else (emp.bank_or_telebirr if emp else '')),
                     prevent_csv_injection(ps.payslip_type or 'regular'),
                     prevent_csv_injection(run.status or ''),
                 ]

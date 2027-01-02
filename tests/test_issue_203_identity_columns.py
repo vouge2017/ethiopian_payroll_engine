@@ -288,8 +288,8 @@ def test_first_name_is_used_only_when_nothing_else_exists(app, tmp_path, kind):
 
 @pytest.mark.parametrize('kind', ['csv', 'xlsx'])
 @pytest.mark.parametrize('account_first', [True, False])
-@pytest.mark.parametrize('account_header', ['bank_account_number', 'account_no', 'account', 'Bank Account'])
-def test_account_number_column_wins_over_bank_name_column(app, tmp_path, kind, account_first, account_header):
+@pytest.mark.parametrize('account_header', ['bank_account_number', 'account_no', 'account'])
+def test_account_number_and_bank_name_columns_are_both_not_read(app, tmp_path, kind, account_first, account_header):
     if account_first:
         headers = [account_header, 'Bank', 'employee_id', 'name', 'basic_salary', 'allowances']
     else:
@@ -303,28 +303,39 @@ def test_account_number_column_wins_over_bank_name_column(app, tmp_path, kind, a
         'Bank': 'Commercial Bank of Ethiopia',
     }
     path = _write_file(tmp_path, kind, headers, [_row_for(headers, values)], name=f'bank-wins-{uuid.uuid4().hex[:8]}')
-    data, errors = parse_and_calculate_payroll(path)
+    warnings = []
+    data, errors = parse_and_calculate_payroll(path, warnings=warnings)
     assert errors == []
-    assert [row['bank_account'] for row in data] == ['cbe:1000123456789']
+    # Issue #216: only bank_or_telebirr may supply a bank account. Every
+    # bank_account alias is reported as not read and never populates a row.
+    assert [row['bank_account'] for row in data] == ['']
+    assert [row['bank'] for row in data] == ['']
+    joined = ' '.join(warnings)
+    assert 'not read' in joined.lower(), warnings
+    assert 'Bank' in joined
+    assert account_header in joined
 
 
 @pytest.mark.parametrize('kind', ['csv', 'xlsx'])
 @pytest.mark.parametrize('canonical_first', [True, False])
-def test_bank_account_canonical_wins_over_bank_name_column(app, tmp_path, kind, canonical_first):
-    headers = (
-        ['bank_account', 'Bank', 'employee_id', 'name', 'basic_salary', 'allowances']
-        if canonical_first
-        else ['Bank', 'bank_account', 'employee_id', 'name', 'basic_salary', 'allowances']
-    )
+def test_bank_account_canonical_and_alias_are_both_not_read(app, tmp_path, kind, canonical_first):
+    pair = ['bank_account', 'account_no'] if canonical_first else ['account_no', 'bank_account']
+    headers = [pair[0], pair[1], 'employee_id', 'name', 'basic_salary', 'allowances']
     values = {
         'employee_id': 'EMP-203-BANK-CANON',
         'name': 'Synthetic Bank Canon Person',
         'basic_salary': 10000,
         'allowances': 1000,
-        'bank_account': 'cbe:1000123456789',
-        'Bank': 'Commercial Bank of Ethiopia',
+        'bank_account': 'cbe:1000111111111',
+        'account_no': 'cbe:1000123456789',
     }
     path = _write_file(tmp_path, kind, headers, [_row_for(headers, values)], name=f'bank-canon-{uuid.uuid4().hex[:8]}')
-    data, errors = parse_and_calculate_payroll(path)
+    warnings = []
+    data, errors = parse_and_calculate_payroll(path, warnings=warnings)
     assert errors == []
-    assert [row['bank_account'] for row in data] == ['cbe:1000123456789']
+    assert [row['bank_account'] for row in data] == ['']
+    assert [row['bank'] for row in data] == ['']
+    joined = ' '.join(warnings)
+    assert 'not read' in joined.lower(), warnings
+    assert 'bank_account' in joined
+    assert 'account_no' in joined

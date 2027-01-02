@@ -399,7 +399,7 @@ def _ensure_pdf(payslip, emp, company_info=None):
             'name': emp.name,
             # Frozen month figures, never today's employee record.
             **payslip_pdf_figures(payslip),
-            'bank': emp.bank_or_telebirr or '',
+            'bank': emp.bank_account or emp.bank_or_telebirr or '',
             'department': emp.department or '',
             'position': emp.position or '',
             'period': '',

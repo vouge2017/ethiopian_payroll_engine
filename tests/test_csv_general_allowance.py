@@ -156,7 +156,8 @@ def _reviewed_csv_row(tmp_path, basic, allowances):
 
     csv_path = tmp_path / 'payroll.csv'
     csv_path.write_text(
-        f'employee_id,name,basic_salary,allowances\nEMP001,Dawit,{basic},{allowances}\n',
+        'employee_id,name,basic_salary,allowances,bank_or_telebirr\n'
+        f'EMP001,Dawit,{basic},{allowances},cbe:1000123456789\n',
         encoding='utf-8',
     )
     rows, errors = parse_and_calculate_payroll(str(csv_path))

@@ -437,10 +437,10 @@ def test_payroll_upload_saves_start_date_for_new_employee_without_overwriting_ex
     db.session.commit()
 
     csv_body = (
-        b'employee_id,name,basic_salary,allowances,start_date\n'
-        b'SYN-UP-NEW-DATE,New With Date,10000,0,2024-02-01\n'
-        b'SYN-UP-NEW-BLANK,New Without Date,10000,0,\n'
-        b'SYN-UP-EXISTING,Existing Hire Worker,10000,0,2025-01-01\n'
+        b'employee_id,name,basic_salary,allowances,start_date,bank_or_telebirr\n'
+        b'SYN-UP-NEW-DATE,New With Date,10000,0,2024-02-01,cbe:1000123456789\n'
+        b'SYN-UP-NEW-BLANK,New Without Date,10000,0,,cbe:1000123456789\n'
+        b'SYN-UP-EXISTING,Existing Hire Worker,10000,0,2025-01-01,cbe:1000123456789\n'
     )
 
     client = _login_client(app, owner)
@@ -479,10 +479,11 @@ def test_payroll_upload_saves_start_date_for_new_employee_without_overwriting_ex
 
 
 def test_edit_employee_preserves_upload_bank_or_telebirr_and_allows_intentional_clear(app, tmp_path):
-    """Upload-created employee with bank_or_telebirr set and bank_account empty:
+    """Upload-created employee with bank_or_telebirr supplied by the file:
+    - Both bank_account and bank_or_telebirr are saved (issue #216)
     - Edit form displays the stored value
-    - Editing only the hire date keeps bank_or_telebirr unchanged (no spurious audit)
-    - Omitting bank_account on POST keeps it unchanged
+    - Editing only the hire date keeps both fields unchanged (no spurious audit)
+    - Omitting bank_account on POST keeps both unchanged
     - Intentionally clearing bank_account clears both fields and logs the change
     """
     app.config['UPLOAD_FOLDER'] = str(tmp_path)
@@ -521,7 +522,7 @@ def test_edit_employee_preserves_upload_bank_or_telebirr_and_allows_intentional_
 
     db.session.expire_all()
     emp = Employee.query.filter_by(company_id=company.id, employee_id='SYN-BANK-1').one()
-    assert emp.bank_account is None
+    assert emp.bank_account == 'CBE 1000123456789'
     assert emp.bank_or_telebirr == 'CBE 1000123456789'
 
     # Edit form displays the stored bank_or_telebirr value
@@ -546,7 +547,7 @@ def test_edit_employee_preserves_upload_bank_or_telebirr_and_allows_intentional_
     emp = db.session.get(Employee, emp.id)
     assert emp.start_date == date(2024, 2, 1)
     assert emp.bank_or_telebirr == 'CBE 1000123456789'
-    assert emp.bank_account is None
+    assert emp.bank_account == 'CBE 1000123456789'
     assert AuditLog.query.filter_by(company_id=company.id, action='bank_account_changed').count() == 0
 
     # Programmatic POST omitting bank_account keeps it unchanged
@@ -565,7 +566,7 @@ def test_edit_employee_preserves_upload_bank_or_telebirr_and_allows_intentional_
     emp = db.session.get(Employee, emp.id)
     assert emp.start_date == date(2024, 3, 1)
     assert emp.bank_or_telebirr == 'CBE 1000123456789'
-    assert emp.bank_account is None
+    assert emp.bank_account == 'CBE 1000123456789'
 
     # Intentional clear clears both fields and logs the change
     edit_clear = client.post(

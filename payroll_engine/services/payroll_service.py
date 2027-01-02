@@ -403,6 +403,90 @@ def _decline_balances(employee_id, company_id, deduction_details):
             ded.is_active = False
 
 
+def _missing_bank_rows(company_id, employees_data):
+    """Return (row, employee) pairs for saved-bank rows with no current bank."""
+    reliant_rows = [
+        row
+        for row in (employees_data or [])
+        if isinstance(row, dict) and '_bank_file_supplied' in row and not row.get('_bank_file_supplied')
+    ]
+    if not reliant_rows:
+        return []
+
+    codes = sorted({str(row.get('id') or '').strip() for row in reliant_rows if str(row.get('id') or '').strip()})
+    employees = {}
+    if codes:
+        employees = {
+            employee.employee_id: employee
+            for employee in Employee.query.filter(
+                Employee.company_id == company_id,
+                Employee.employee_id.in_(codes),
+                Employee.is_deleted.is_(False),
+            ).all()
+        }
+
+    missing = []
+    seen = set()
+    for row in reliant_rows:
+        code = str(row.get('id') or '').strip()
+        employee = employees.get(code)
+        saved_bank = ''
+        if employee is not None:
+            saved_bank = str(employee.bank_account or employee.bank_or_telebirr or '').strip()
+        if saved_bank:
+            continue
+        key = code or str(row.get('name') or '')
+        if key in seen:
+            continue
+        seen.add(key)
+        missing.append((row, employee))
+    return missing
+
+
+def _missing_bank_label(row, employee):
+    code = str(row.get('id') or '').strip()
+    name = str(row.get('name') or (employee.name if employee is not None else '') or 'Unknown').strip()
+    return f'{name} ({code})' if code and code not in name else name
+
+
+def missing_saved_bank_message(company_id, employees_data):
+    """Return a refusal when a row's previously used saved bank is now gone.
+
+    Issue #216: a row without a non-blank file-supplied bank_or_telebirr uses
+    the employee's saved account. Only rows that actually carried that saved
+    account when the review was prepared (their stored bank is non-blank) get
+    this removed-account message. Rows that never had a saved bank use the
+    normal missing-bank refusal instead.
+    """
+    removed = [
+        (row, employee)
+        for row, employee in _missing_bank_rows(company_id, employees_data)
+        if str(row.get('bank', '') or '').strip()
+    ]
+    if not removed:
+        return None
+    missing = [f"No bank/Telebirr details for '{_missing_bank_label(row, employee)}'" for row, employee in removed]
+    return (
+        'Approval stopped: '
+        + '; '.join(missing)
+        + '. These rows used the saved bank account, but the employee no longer has one. '
+        'Add a bank account or Telebirr number, or re-upload with bank_or_telebirr.'
+    )
+
+
+def missing_bank_refusal_message(company_id, employees_data):
+    """Return the normal missing-bank refusal for rows with no bank to pay."""
+    missing_rows = _missing_bank_rows(company_id, employees_data)
+    if not missing_rows:
+        return None
+    missing = [f"No bank/Telebirr details for '{_missing_bank_label(row, employee)}'" for row, employee in missing_rows]
+    return (
+        'Approval stopped: '
+        + '; '.join(missing)
+        + '. Add a bank account or Telebirr number, or re-upload with bank_or_telebirr.'
+    )
+
+
 def apply_flag_overrides(run_id, form_data):
     """Apply FLAG overrides from form data. Returns list of unresolved BLOCKs."""
     flags = PayrollValidationResult.query.filter_by(payroll_run_id=run_id, severity='FLAG').all()
@@ -669,6 +753,17 @@ def process_payroll(
                 redirect_to='detail',
             )
 
+        # Issue #216: a row whose saved bank account is gone cannot be
+        # approved. A row that never had a saved bank uses the normal
+        # missing-bank refusal. Refuse before any employee, payslip or run
+        # change is written.
+        missing_bank_message = missing_saved_bank_message(company_id, employees_data)
+        if not missing_bank_message:
+            missing_bank_message = missing_bank_refusal_message(company_id, employees_data)
+        if missing_bank_message:
+            db.session.rollback()
+            return ApprovalResult(success=False, message=missing_bank_message, redirect_to='confirm')
+
         # The spreadsheet approval path may auto-create employees that are not
         # on file yet. Check the whole set of new employees against the plan cap
         # before creating any of them.
@@ -738,6 +833,10 @@ def process_payroll(
                     salary_reason = authorize_salary_change(company_id, actor, emp, salary_credentials or {})
                 else:
                     check_salary_target(actor, emp)
+            has_bank_metadata = '_bank_file_supplied' in emp_data
+            file_supplied_bank = bool(emp_data.get('_bank_file_supplied')) if has_bank_metadata else None
+            row_bank = str(emp_data.get('bank', '') or '').strip()
+            used_file_bank = bool(file_supplied_bank and row_bank) if has_bank_metadata else False
             if not emp:
                 try:
                     start_date_val = coerce_start_date(emp_data.get('start_date'))
@@ -748,7 +847,8 @@ def process_payroll(
                     name=emp_data['name'],
                     basic_salary=basic,
                     allowances=allowances,
-                    bank_or_telebirr=emp_data.get('bank', ''),
+                    bank_account=row_bank if used_file_bank else None,
+                    bank_or_telebirr=row_bank if (not has_bank_metadata or used_file_bank) else '',
                     tin=emp_data.get('tin') or None,
                     start_date=start_date_val,
                     company_id=company_id,
@@ -758,9 +858,27 @@ def process_payroll(
             else:
                 emp.basic_salary = basic
                 emp.allowances = allowances
-                emp.bank_or_telebirr = emp_data.get('bank', '')
+                if has_bank_metadata:
+                    # Issue #216: only a non-blank value actually supplied by
+                    # the uploaded bank_or_telebirr column may update the saved
+                    # bank details. A blank cell, an ignored alias, or a
+                    # last-payroll row preserves both saved fields exactly as
+                    # they are.
+                    if used_file_bank:
+                        emp.bank_account = row_bank
+                        emp.bank_or_telebirr = row_bank
+                else:
+                    # Legacy hand-built draft rows keep their old behaviour.
+                    emp.bank_or_telebirr = emp_data.get('bank', '')
                 if emp_data.get('tin'):
                     emp.tin = emp_data['tin']
+            if has_bank_metadata and not used_file_bank:
+                # Issue #216: a row that did not carry a non-blank file bank
+                # value must pay the employee's current saved account,
+                # including changes made after the upload was prepared.
+                bank_for_payslip = str(emp.bank_account or emp.bank_or_telebirr or '').strip()
+            else:
+                bank_for_payslip = row_bank
             if old_values:
                 stage_salary_change(
                     company_id,
@@ -855,7 +973,7 @@ def process_payroll(
                     today,
                     employee_id=emp.employee_id,
                     name=emp_data.get('name') or emp.name,
-                    bank=emp_data.get('bank') or '',
+                    bank=bank_for_payslip,
                     tin=emp_data.get('tin') or '',
                     department=emp.department,
                     position=emp.position,
@@ -901,7 +1019,7 @@ def process_payroll(
                     'payment_snapshot': {
                         'id': emp_data['id'],
                         'name': emp_data.get('name') or emp.name,
-                        'bank': emp_data.get('bank') or '',
+                        'bank': bank_for_payslip,
                         'tin': emp_data.get('tin') or '',
                     }
                 }

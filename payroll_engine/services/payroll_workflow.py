@@ -46,14 +46,7 @@ _NAME_ALIAS_PRIORITY = {
     'first_name': 3,
     'fname': 3,
 }
-_BANK_ACCOUNT_ALIAS_PRIORITY = {
-    'bank_account_number': 1,
-    'account_no': 2,
-    'account': 3,
-    'bank': 4,
-}
-_CSV_READABLE_FIELDS = frozenset({'employee_id', 'name'})
-_CSV_BANK_ACCOUNT_ALIASES = frozenset({'bank_account', 'bank_account_number', 'account_no', 'account'})
+_CSV_READABLE_FIELDS = frozenset({'employee_id', 'name', 'bank_or_telebirr'})
 
 _CURRENCY_CODE_RE = re.compile(r'(?i)(?<![a-z])(?:etb|birr|br)\.?(?![a-z])')
 _TRAILING_SLASH_DASH_RE = re.compile(r'/\-\s*$')
@@ -145,12 +138,19 @@ def _build_column_specs(headers, *, is_excel: bool) -> list[dict]:
             mapped = HEADER_ALIASES.get(normalized, normalized) if normalized else ''
             if mapped in _CANONICAL_PAYROLL_FIELDS:
                 mapped_field = mapped
-                if is_excel or raw_header in _CANONICAL_PAYROLL_FIELDS:
+                if mapped == 'bank_account':
+                    # Issue #216: only bank_or_telebirr may set or change a
+                    # bank account. Every bank_account spelling (Bank,
+                    # Account, account_no, bank_account_number, bank_account,
+                    # Bank Account) is never read; report it as not read so
+                    # the upload shows the column was ignored.
+                    can_read = False
+                elif is_excel or raw_header in _CANONICAL_PAYROLL_FIELDS:
                     can_read = True
                 elif mapped in _CSV_READABLE_FIELDS:
-                    # Identity and name aliases are read in CSV too so column
-                    # precedence works for both supported upload formats. Other
-                    # CSV aliases keep today's unread/warn behaviour.
+                    # Identity, name and bank_or_telebirr aliases are read in CSV
+                    # too so casing/spacing variants work like Excel. Other CSV
+                    # aliases keep today's unread/warn behaviour.
                     can_read = True
         specs.append(
             {
@@ -185,13 +185,6 @@ def _column_priority(spec: dict) -> tuple:
             tier = (0, exact_rank)
         elif normalized in _NAME_ALIAS_PRIORITY:
             tier = (1, _NAME_ALIAS_PRIORITY[normalized])
-        else:
-            tier = (2, 0)
-    elif field == 'bank_account':
-        if normalized == 'bank_account':
-            tier = (0, exact_rank)
-        elif normalized in _BANK_ACCOUNT_ALIAS_PRIORITY:
-            tier = (1, _BANK_ACCOUNT_ALIAS_PRIORITY[normalized])
         else:
             tier = (2, 0)
     else:
@@ -248,11 +241,6 @@ def _assign_column_roles(specs: list[dict]) -> dict[str, dict]:
     unread_by_field: dict[int, str] = {}
     for field, group in groups.items():
         readable = [spec for spec in group if spec['can_read']]
-        if field == 'bank_account' and any(spec['normalized'] == 'bank' for spec in group):
-            # When a Bank (bank-name) column is present alongside an account
-            # number spelling in CSV, read the account column and let the
-            # precedence rule prefer it. A lone CSV spelling stays unread.
-            readable = [spec for spec in group if spec['can_read'] or spec['normalized'] in _CSV_BANK_ACCOUNT_ALIASES]
         if not readable:
             # CSV aliases/spellings of canonical fields are not read today.
             # Keep that behaviour; they must not be mistaken for unknown money
@@ -260,7 +248,7 @@ def _assign_column_roles(specs: list[dict]) -> dict[str, dict]:
             for spec in group:
                 unread_by_field[spec['position']] = field
             continue
-        if field in {'employee_id', 'name', 'bank_account'}:
+        if field in {'employee_id', 'name'}:
             primary = min(readable, key=_column_priority)
         else:
             exact = [spec for spec in readable if spec['display'] == field]
@@ -573,6 +561,35 @@ def parse_and_calculate_payroll(
             }
         )
 
+    if company_id is not None and employees_data:
+        from payroll_engine.models import Employee
+
+        saved_by_code = {
+            employee.employee_id: employee
+            for employee in Employee.query.filter(
+                Employee.company_id == company_id,
+                Employee.employee_id.in_([row['id'] for row in employees_data]),
+                Employee.is_deleted.is_(False),
+            ).all()
+        }
+    else:
+        saved_by_code = {}
+    for row in employees_data:
+        # Only a non-blank bank_or_telebirr value supplied by the file may set
+        # or change a bank account. Every bank_account spelling was marked
+        # unread above, so no other column can reach this resolution.
+        file_bank = str(row.get('bank', '') or '').strip()
+        saved = saved_by_code.get(row['id'])
+        if file_bank:
+            row['bank'] = file_bank
+            row['_bank_file_supplied'] = True
+        elif saved is not None:
+            row['bank'] = str(saved.bank_account or saved.bank_or_telebirr or '').strip()
+            row['_bank_file_supplied'] = False
+        else:
+            row['bank'] = ''
+            row['_bank_file_supplied'] = False
+
     if offending_unknown_columns or offending_duplicates:
         problems = []
         for primary, extra in offending_duplicates.values():
@@ -605,9 +622,12 @@ def parse_and_calculate_payroll(
         )
     if unread_columns:
         columns = ', '.join(_column_label(spec) for spec in unread_columns)
-        warnings.append(
+        message = (
             f'Column(s) not read: {columns}. These are non-pay fields; use the canonical header names to import them.'
         )
+        if any(spec.get('mapped_field') == 'bank_account' for spec in unread_columns):
+            message += ' For bank details use the bank_or_telebirr column.'
+        warnings.append(message)
     if unknown_columns:
         columns = ', '.join(_column_label(spec) for spec in unknown_columns)
         warnings.append(

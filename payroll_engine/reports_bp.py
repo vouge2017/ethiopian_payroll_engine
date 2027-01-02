@@ -345,7 +345,7 @@ def download_bank_file(run_id):
         for p in last_run.payslips:
             emp = p.employee
             previous_payslips[emp.employee_id] = {
-                'bank': emp.bank_or_telebirr or '',
+                'bank': emp.bank_account or emp.bank_or_telebirr or '',
                 'net': p.net_pay,
             }
 

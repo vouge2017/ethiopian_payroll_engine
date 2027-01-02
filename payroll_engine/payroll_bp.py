@@ -314,6 +314,7 @@ def api_last_run():
                 'allowances': allowances,
                 'bank_account': bank_account,
                 'bank': bank_account,
+                '_bank_file_supplied': False,
                 'department': employee.department or '',
                 'position': employee.position or '',
                 'start_date': employee.start_date.isoformat() if employee.start_date else None,
@@ -442,7 +443,7 @@ def api_preview():
                     'tax': e['tax'],
                     'pension': e['pension_employee'],
                     'net': e['net'],
-                    'bank_account': e.get('bank_account', ''),
+                    'bank_account': e.get('bank', ''),
                     'department': e.get('department', ''),
                 }
             )
@@ -1286,7 +1287,11 @@ def approve_payroll():
     """
     import time
 
-    from payroll_engine.services.payroll_service import apply_flag_overrides, process_payroll
+    from payroll_engine.services.payroll_service import (
+        apply_flag_overrides,
+        missing_saved_bank_message,
+        process_payroll,
+    )
 
     logger = logging.getLogger('payroll_engine')
     wants_json = request.headers.get('X-Approval-Outcome') == 'json'
@@ -1475,7 +1480,14 @@ def approve_payroll():
     )
 
     draft = PayrollDraft.query.filter_by(company_id=_company_id(), payroll_run_id=run.id).first()
-    missing_tin = missing_tin_employees(draft.employee_data if draft else [])
+    employees_data = draft.employee_data if draft else []
+    # Issue #216: a row that relied on the saved bank account must not be
+    # approved with a blank account if the employee's saved bank was removed
+    # after the review was prepared.
+    missing_bank_message = missing_saved_bank_message(_company_id(), employees_data)
+    if missing_bank_message:
+        return _fail(missing_bank_message, 409, 'payroll.payroll_confirm', run_id=run.id)
+    missing_tin = missing_tin_employees(employees_data)
     if missing_tin and not confirmation_matches(request.form, missing_tin):
         names = ', '.join(f'{employee["name"]} ({employee["employee_id"]})' for employee in missing_tin)
         message = (
@@ -3158,7 +3170,7 @@ def export_payslips():
                     str(ps.tax),
                     str(total_deductions),
                     str(ps.net_pay),
-                    snapshot['bank'] if snapshot else (emp.bank_or_telebirr if emp else ''),
+                    snapshot['bank'] if snapshot else ((emp.bank_account or emp.bank_or_telebirr or '') if emp else ''),
                     ps.payslip_type or 'regular',
                     run.status,
                 ]

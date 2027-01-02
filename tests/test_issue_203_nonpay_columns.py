@@ -232,8 +232,6 @@ NON_PAY_XLSX_SPELLINGS = [
     ('tin_number', 'tin'),
     ('Phone', 'phone'),
     ('phone_number', 'phone'),
-    ('Bank Account', 'bank_account'),
-    ('account_no', 'bank_account'),
     ('Fayda FIN', 'fayda_fin'),
     ('dept', 'department'),
     ('job_title', 'position'),
@@ -252,6 +250,26 @@ def test_xlsx_non_pay_header_spelling_with_digits_is_accepted(app, tmp_path, spe
         rows,
         ['EMP-203-NONPAY-X'],
         expected_fields={field: '1234567890'},
+    )
+
+
+@pytest.mark.parametrize(
+    'spelling',
+    ['Bank Account', 'bank_account', 'Bank', 'Account', 'account_no', 'bank_account_number'],
+)
+def test_xlsx_bank_account_header_is_not_read_and_warns(app, tmp_path, spelling):
+    headers = ['employee_id', 'name', 'basic_salary', 'allowances', spelling]
+    rows = [['EMP-203-NONPAY-X', 'Synthetic Nonpay Excel', 10000, 1000, '1234567890']]
+    _assert_accepted_everywhere(
+        app,
+        tmp_path,
+        'xlsx',
+        headers,
+        rows,
+        ['EMP-203-NONPAY-X'],
+        expected_fields={'bank_account': ''},
+        expected_warning_names=[spelling],
+        require_not_read=True,
     )
 
 
@@ -282,18 +300,21 @@ def _nonpay_duplicate_case(canonical, alias, canonical_value, alias_value, canon
 
 
 NON_PAY_DUPLICATE_CASES = [
-    ('employee_id', 'ID', 'EMP-CANON', '9999999999', 'id'),
-    ('phone', 'mobile', '0911000001', '0922000002', 'phone'),
-    ('bank_account', 'account_no', 'cbe:1000123456789', '9999999999', 'bank_account'),
-    ('tin', 'tax_id', '1111111111', '2222222222', 'tin'),
+    ('employee_id', 'ID', 'EMP-CANON', '9999999999', 'id', 'EMP-CANON'),
+    ('phone', 'mobile', '0911000001', '0922000002', 'phone', '0911000001'),
+    # Issue #216: neither bank_account nor any bank alias is read.
+    ('bank_account', 'account_no', 'cbe:1000123456789', '9999999999', 'bank_account', ''),
+    ('tin', 'tax_id', '1111111111', '2222222222', 'tin', '1111111111'),
 ]
 
 
 @pytest.mark.parametrize('kind', ['csv', 'xlsx'])
 @pytest.mark.parametrize('canonical_first', [True, False])
-@pytest.mark.parametrize('canonical, alias, canonical_value, alias_value, field', NON_PAY_DUPLICATE_CASES)
+@pytest.mark.parametrize(
+    'canonical, alias, canonical_value, alias_value, field, expected_value', NON_PAY_DUPLICATE_CASES
+)
 def test_duplicate_non_pay_columns_accept_canonical_and_warn(
-    app, tmp_path, kind, canonical_first, canonical, alias, canonical_value, alias_value, field
+    app, tmp_path, kind, canonical_first, canonical, alias, canonical_value, alias_value, field, expected_value
 ):
     headers, rows, expected_id = _nonpay_duplicate_case(canonical, alias, canonical_value, alias_value, canonical_first)
     _assert_accepted_everywhere(
@@ -303,7 +324,7 @@ def test_duplicate_non_pay_columns_accept_canonical_and_warn(
         headers,
         rows,
         [expected_id],
-        expected_fields={field: canonical_value},
+        expected_fields={field: expected_value},
         expected_warning_names=[canonical, alias],
         require_not_read=True,
     )

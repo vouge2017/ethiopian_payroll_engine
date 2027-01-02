@@ -47,9 +47,6 @@
                     <span class="brand-company">{{ workspace_company.name if workspace_company else 'Select a company' }}</span>
                 </div>
             </div>
-            <button class="sidebar-toggle" onclick="toggleSidebar()" aria-label="Toggle navigation" aria-expanded="false" aria-controls="sidebarNav">
-                <i class="bi bi-list"></i>
-            </button>
             <button class="sidebar-collapse-toggle" onclick="toggleDesktopSidebar()" aria-label="Collapse sidebar" aria-expanded="true" aria-controls="sidebarNav" hidden><i class="bi bi-chevron-left" aria-hidden="true"></i></button>
         </div>
 
@@ -221,25 +218,26 @@
                     <i class="bi bi-bell"></i>
                     {% if unread_count > 0 %}<span class="notification-badge">{{ unread_count }}</span>{% endif %}
                 </button>
-                <ul class="dropdown-menu dropdown-menu-end notification-menu">
-                    <li class="dropdown-header d-flex justify-content-between">
-                        <span>Notifications</span>
-                        {% if unread_count > 0 %}<small class="text-muted">{{ unread_count }} new</small>{% endif %}
-                    </li>
-                    {% for notif in current_user.notifications|sort(attribute='created_at', reverse=true) %}
-                    {% if loop.index <= 8 %}
-                    <li>
-                        <a class="dropdown-item {% if not notif.is_read %}fw-bold{% endif %}" href="{{ notif.link or '#' }}">
-                            <small class="text-muted">{{ notif.created_at.strftime('%b %d %H:%M') }}</small><br>
-                            {{ notif.message }}
-                        </a>
-                    </li>
-                    {% endif %}
-                    {% else %}
-                    <li><span class="dropdown-item text-muted">No notifications</span></li>
-                    {% endfor %}
-                </ul>
             </div>
+            <!-- Notification dropdown menu (direct child of sidebar for topbar bell access) -->
+            <ul class="dropdown-menu dropdown-menu-end notification-menu" id="sidebarNotificationMenu">
+                <li class="dropdown-header d-flex justify-content-between">
+                    <span>Notifications</span>
+                    {% if unread_count > 0 %}<small class="text-muted">{{ unread_count }} new</small>{% endif %}
+                </li>
+                {% for notif in current_user.notifications|sort(attribute='created_at', reverse=true) %}
+                {% if loop.index <= 8 %}
+                <li>
+                    <a class="dropdown-item {% if not notif.is_read %}fw-bold{% endif %}" href="{{ notif.link or '#' }}">
+                        <small class="text-muted">{{ notif.created_at.strftime('%b %d %H:%M') }}</small><br>
+                        {{ notif.message }}
+                    </a>
+                </li>
+                {% endif %}
+                {% else %}
+                <li><span class="dropdown-item text-muted">No notifications</span></li>
+                {% endfor %}
+            </ul>
 
             <!-- Logout -->
             <a href="{{ url_for('auth.logout') }}" class="logout-link" title="Logout">
@@ -251,6 +249,33 @@
     <!-- ========== MAIN CONTENT ========== -->
     <main class="main-content" id="mainContent" role="main" tabindex="-1">
 {% endif %}
+
+        <!-- ========== SIGNED-IN TOP BAR ========== -->
+        {% if current_user.is_authenticated %}
+        {% set unread_count_topbar = (current_user.notifications|selectattr('is_read', 'false')|list|length) %}
+        {% set account_label_topbar = current_user.first_name or current_user.email or current_user.phone or 'My account' %}
+        <header class="topbar" role="banner">
+            <div class="topbar-left">
+                <span class="topbar-company">{{ workspace_company.name if workspace_company else 'Select a company' }}</span>
+                <span class="topbar-role">{{ workspace_role|upper if workspace_role else '' }}</span>
+            </div>
+            <div class="topbar-right">
+                <div class="topbar-lang" role="group" aria-label="Language">
+                    <a href="{{ url_for('auth.set_language', lang='en', next=request.full_path) }}" class="{% if current_language == 'en' %}active{% endif %}">EN</a>
+                    <a href="{{ url_for('auth.set_language', lang='am', next=request.full_path) }}" class="{% if current_language == 'am' %}active{% endif %}">አማ</a>
+                    <a href="{{ url_for('auth.set_language', lang='om', next=request.full_path) }}" class="{% if current_language == 'om' %}active{% endif %}">OM</a>
+                </div>
+                <button class="topbar-bell" aria-label="Notifications" data-bs-toggle="dropdown" data-bs-target="#sidebarNotificationMenu">
+                    <i class="bi bi-bell"></i>
+                    {% if unread_count_topbar > 0 %}<span class="notification-badge">{{ unread_count_topbar }}</span>{% endif %}
+                </button>
+                <div class="topbar-avatar" aria-hidden="true">{{ account_label_topbar[0]|upper }}</div>
+            </div>
+            <button class="topbar-menu-btn" onclick="toggleSidebar()" aria-label="Open menu" aria-expanded="false">
+                <i class="bi bi-list"></i>
+            </button>
+        </header>
+        {% endif %}
 
         <!-- Demo Mode Banner -->
         {% if current_user.is_authenticated and workspace_company and workspace_company.is_demo %}
@@ -380,11 +405,26 @@ function toggleSidebar() {
     const sidebar = document.getElementById('sidebar');
     const nav = sidebar.querySelector('.sidebar-nav');
     const footer = sidebar.querySelector('.sidebar-footer');
-    const btn = document.querySelector('.sidebar-toggle');
+    const topbarMenuBtn = document.querySelector('.topbar-menu-btn');
     const isOpen = nav.classList.toggle('show');
     if (footer) footer.classList.toggle('show', isOpen);
-    if (btn) btn.setAttribute('aria-expanded', isOpen);
+    if (topbarMenuBtn) {
+        topbarMenuBtn.setAttribute('aria-expanded', isOpen);
+        topbarMenuBtn.setAttribute('aria-label', isOpen ? 'Close menu' : 'Open menu');
+        topbarMenuBtn.querySelector('i').className = isOpen ? 'bi bi-x-lg' : 'bi bi-list';
+    }
+    sidebar.classList.toggle('drawer-open', isOpen);
 }
+(function () {
+    const button = document.querySelector('.sidebar-collapse-toggle');
+    if (!button) return;
+    document.querySelectorAll('#sidebarNav .nav-link').forEach(link => {
+        const name = link.textContent.trim().replace(/\s+/g, ' ');
+        if (!link.hasAttribute('aria-label')) link.setAttribute('aria-label', name);
+        link.title = name;
+    });
+    button.hidden = false;
+})();
 
 // Toggle collapsible sidebar sections (keeps aria-expanded in sync)
 function toggleNavSection(labelEl) {

@@ -270,7 +270,9 @@ def test_shipped_template_downloads_and_previews_unchanged(app):
     body = response.get_json()
     assert response.status_code == 200, body
     assert body['ok'] is True
-    assert body['warnings'] == []
+    assert len(body['warnings']) == 1, body['warnings']
+    assert 'bank_account' in body['warnings'][0]
+    assert 'not read' in body['warnings'][0].lower()
     assert body['row_errors'] == []
     assert body['employee_count'] == 3
 

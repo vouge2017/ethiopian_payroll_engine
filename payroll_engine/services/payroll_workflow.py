@@ -53,7 +53,7 @@ _BANK_ACCOUNT_ALIAS_PRIORITY = {
     'bank': 4,
 }
 _CSV_READABLE_FIELDS = frozenset({'employee_id', 'name'})
-_CSV_BANK_ACCOUNT_ALIASES = frozenset({'bank_account', 'bank_account_number', 'account_no', 'account'})
+_CSV_BANK_ACCOUNT_ALIASES = frozenset({'bank_account_number', 'account_no', 'account'})
 
 _CURRENCY_CODE_RE = re.compile(r'(?i)(?<![a-z])(?:etb|birr|br)\.?(?![a-z])')
 _TRAILING_SLASH_DASH_RE = re.compile(r'/\-\s*$')
@@ -145,7 +145,12 @@ def _build_column_specs(headers, *, is_excel: bool) -> list[dict]:
             mapped = HEADER_ALIASES.get(normalized, normalized) if normalized else ''
             if mapped in _CANONICAL_PAYROLL_FIELDS:
                 mapped_field = mapped
-                if is_excel or raw_header in _CANONICAL_PAYROLL_FIELDS:
+                if mapped == 'bank_account' and normalized == 'bank_account':
+                    # Issue #216: bank_account / "Bank Account" columns are
+                    # never read or written by uploads. Saved employee bank
+                    # details are preserved; report the column as not read.
+                    can_read = False
+                elif is_excel or raw_header in _CANONICAL_PAYROLL_FIELDS:
                     can_read = True
                 elif mapped in _CSV_READABLE_FIELDS:
                     # Identity and name aliases are read in CSV too so column
@@ -572,6 +577,34 @@ def parse_and_calculate_payroll(
                 'tax_breakdown': tax_bd,
             }
         )
+
+    if company_id is not None and employees_data:
+        from payroll_engine.models import Employee
+
+        saved_by_code = {
+            employee.employee_id: employee
+            for employee in Employee.query.filter(
+                Employee.company_id == company_id,
+                Employee.employee_id.in_([row['id'] for row in employees_data]),
+                Employee.is_deleted.is_(False),
+            ).all()
+        }
+    else:
+        saved_by_code = {}
+    for row in employees_data:
+        raw_bank_account = str(row.get('bank_account', '') or '').strip()
+        raw_bank_or_telebirr = str(row.get('bank', '') or '').strip()
+        file_bank = raw_bank_or_telebirr or raw_bank_account
+        saved = saved_by_code.get(row['id'])
+        if file_bank:
+            row['bank'] = file_bank
+            row['_bank_file_supplied'] = True
+        elif saved is not None:
+            row['bank'] = str(saved.bank_account or saved.bank_or_telebirr or '').strip()
+            row['_bank_file_supplied'] = False
+        else:
+            row['bank'] = ''
+            row['_bank_file_supplied'] = False
 
     if offending_unknown_columns or offending_duplicates:
         problems = []

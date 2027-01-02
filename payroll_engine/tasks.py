@@ -198,7 +198,7 @@ def _generate_payslip_pdf(job_id):
             'name': emp.name,
             # Frozen month figures, never today's employee record.
             **payslip_pdf_figures(payslip),
-            'bank': emp.bank_or_telebirr or '',
+            'bank': emp.bank_account or emp.bank_or_telebirr or '',
             'department': emp.department or '',
             'position': emp.position or '',
             'period': format_ethiopian_period(run.run_date) if run.run_date else (run.period or ''),

@@ -288,7 +288,7 @@ def test_first_name_is_used_only_when_nothing_else_exists(app, tmp_path, kind):
 
 @pytest.mark.parametrize('kind', ['csv', 'xlsx'])
 @pytest.mark.parametrize('account_first', [True, False])
-@pytest.mark.parametrize('account_header', ['bank_account_number', 'account_no', 'account', 'Bank Account'])
+@pytest.mark.parametrize('account_header', ['bank_account_number', 'account_no', 'account'])
 def test_account_number_column_wins_over_bank_name_column(app, tmp_path, kind, account_first, account_header):
     if account_first:
         headers = [account_header, 'Bank', 'employee_id', 'name', 'basic_salary', 'allowances']
@@ -310,21 +310,22 @@ def test_account_number_column_wins_over_bank_name_column(app, tmp_path, kind, a
 
 @pytest.mark.parametrize('kind', ['csv', 'xlsx'])
 @pytest.mark.parametrize('canonical_first', [True, False])
-def test_bank_account_canonical_wins_over_bank_name_column(app, tmp_path, kind, canonical_first):
-    headers = (
-        ['bank_account', 'Bank', 'employee_id', 'name', 'basic_salary', 'allowances']
-        if canonical_first
-        else ['Bank', 'bank_account', 'employee_id', 'name', 'basic_salary', 'allowances']
-    )
+def test_bank_account_canonical_is_not_read_and_alias_handling_matches_format(app, tmp_path, kind, canonical_first):
+    pair = ['bank_account', 'account_no'] if canonical_first else ['account_no', 'bank_account']
+    headers = [pair[0], pair[1], 'employee_id', 'name', 'basic_salary', 'allowances']
     values = {
         'employee_id': 'EMP-203-BANK-CANON',
         'name': 'Synthetic Bank Canon Person',
         'basic_salary': 10000,
         'allowances': 1000,
-        'bank_account': 'cbe:1000123456789',
-        'Bank': 'Commercial Bank of Ethiopia',
+        'bank_account': 'cbe:1000111111111',
+        'account_no': 'cbe:1000123456789',
     }
     path = _write_file(tmp_path, kind, headers, [_row_for(headers, values)], name=f'bank-canon-{uuid.uuid4().hex[:8]}')
-    data, errors = parse_and_calculate_payroll(path)
+    warnings = []
+    data, errors = parse_and_calculate_payroll(path, warnings=warnings)
     assert errors == []
-    assert [row['bank_account'] for row in data] == ['cbe:1000123456789']
+    # In xlsx the account_no alias is read; in CSV CSV aliases stay unread.
+    expected = 'cbe:1000123456789' if kind == 'xlsx' else ''
+    assert [row['bank_account'] for row in data] == [expected]
+    assert any('bank_account' in warning and 'not read' in warning.lower() for warning in warnings), warnings

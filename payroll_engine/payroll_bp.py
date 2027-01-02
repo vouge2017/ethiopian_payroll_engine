@@ -314,6 +314,7 @@ def api_last_run():
                 'allowances': allowances,
                 'bank_account': bank_account,
                 'bank': bank_account,
+                '_bank_file_supplied': False,
                 'department': employee.department or '',
                 'position': employee.position or '',
                 'start_date': employee.start_date.isoformat() if employee.start_date else None,
@@ -442,7 +443,7 @@ def api_preview():
                     'tax': e['tax'],
                     'pension': e['pension_employee'],
                     'net': e['net'],
-                    'bank_account': e.get('bank_account', ''),
+                    'bank_account': e.get('bank', ''),
                     'department': e.get('department', ''),
                 }
             )
@@ -3158,7 +3159,7 @@ def export_payslips():
                     str(ps.tax),
                     str(total_deductions),
                     str(ps.net_pay),
-                    snapshot['bank'] if snapshot else (emp.bank_or_telebirr if emp else ''),
+                    snapshot['bank'] if snapshot else ((emp.bank_account or emp.bank_or_telebirr or '') if emp else ''),
                     ps.payslip_type or 'regular',
                     run.status,
                 ]

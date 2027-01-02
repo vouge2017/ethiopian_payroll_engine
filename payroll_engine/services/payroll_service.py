@@ -738,6 +738,9 @@ def process_payroll(
                     salary_reason = authorize_salary_change(company_id, actor, emp, salary_credentials or {})
                 else:
                     check_salary_target(actor, emp)
+            has_bank_metadata = '_bank_file_supplied' in emp_data
+            file_supplied_bank = bool(emp_data.get('_bank_file_supplied')) if has_bank_metadata else None
+            row_bank = str(emp_data.get('bank', '') or '')
             if not emp:
                 try:
                     start_date_val = coerce_start_date(emp_data.get('start_date'))
@@ -748,7 +751,8 @@ def process_payroll(
                     name=emp_data['name'],
                     basic_salary=basic,
                     allowances=allowances,
-                    bank_or_telebirr=emp_data.get('bank', ''),
+                    bank_account=row_bank if file_supplied_bank else None,
+                    bank_or_telebirr=row_bank if (not has_bank_metadata or file_supplied_bank) else '',
                     tin=emp_data.get('tin') or None,
                     start_date=start_date_val,
                     company_id=company_id,
@@ -758,9 +762,26 @@ def process_payroll(
             else:
                 emp.basic_salary = basic
                 emp.allowances = allowances
-                emp.bank_or_telebirr = emp_data.get('bank', '')
+                if has_bank_metadata:
+                    # Issue #216: only a non-blank value actually supplied by
+                    # the uploaded file may update the saved bank details.
+                    # A blank cell or a read-only/last-payroll row preserves
+                    # both saved fields exactly as they are.
+                    if file_supplied_bank and row_bank:
+                        emp.bank_account = row_bank
+                        emp.bank_or_telebirr = row_bank
+                else:
+                    # Legacy hand-built draft rows keep their old behaviour.
+                    emp.bank_or_telebirr = emp_data.get('bank', '')
                 if emp_data.get('tin'):
                     emp.tin = emp_data['tin']
+            if has_bank_metadata and not file_supplied_bank:
+                # Issue #216: a row that did not carry a bank value must pay
+                # the employee's current saved account, including changes
+                # made after the upload was prepared.
+                bank_for_payslip = str(emp.bank_account or emp.bank_or_telebirr or '').strip()
+            else:
+                bank_for_payslip = str(emp_data.get('bank') or '').strip()
             if old_values:
                 stage_salary_change(
                     company_id,
@@ -855,7 +876,7 @@ def process_payroll(
                     today,
                     employee_id=emp.employee_id,
                     name=emp_data.get('name') or emp.name,
-                    bank=emp_data.get('bank') or '',
+                    bank=bank_for_payslip,
                     tin=emp_data.get('tin') or '',
                     department=emp.department,
                     position=emp.position,
@@ -901,7 +922,7 @@ def process_payroll(
                     'payment_snapshot': {
                         'id': emp_data['id'],
                         'name': emp_data.get('name') or emp.name,
-                        'bank': emp_data.get('bank') or '',
+                        'bank': bank_for_payslip,
                         'tin': emp_data.get('tin') or '',
                     }
                 }
